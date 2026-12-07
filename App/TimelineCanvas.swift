@@ -51,8 +51,11 @@ struct TimelineCanvas: View {
             }
 
             func drawBlock(_ b: TimelineBlock, x: CGFloat, w: CGFloat, radius: CGFloat, opacity: Double) {
-                let top = yd(b.start) + 1
-                let rect = CGRect(x: x, y: top, width: w, height: max(2, yd(b.end) - yd(b.start) - 1))
+                // A very short run still gets 2 pt to stay visible, but it grows upward from its end, so nothing
+                // is ever drawn past the moment it ended (in particular, below the now line).
+                let bottom = yd(b.end)
+                let top = min(yd(b.start) + 1, bottom - 2)
+                let rect = CGRect(x: x, y: top, width: w, height: bottom - top)
                 let shape = Path(roundedRect: rect, cornerRadius: radius)
                 if b.isAway {
                     ctx.drawLayer { l in
