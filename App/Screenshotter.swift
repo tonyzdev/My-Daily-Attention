@@ -64,13 +64,17 @@ final class Screenshotter {
         inFlight = true
         let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
         let bundle = front?.bundleIdentifier
+        let appName = front?.localizedName
+        // Same title the recorder would give this window (Claude session, Lark chat …), read now, at capture.
+        let title = front.flatMap { ActivityRecorder.windowTitle(of: $0) }
         let ocrRect = front.flatMap { Self.frontWindowRect(pid: $0.processIdentifier, displayID: displayID) }
         let pipeline = self.pipeline
         Task.detached(priority: .utility) {
             let r: Result<ScreenshotPipeline.Outcome, Error>
             do {
+                let at = Date()   // capture start, not when OCR finishes
                 let img = try await Self.capture(displayID: displayID)
-                r = .success(try await pipeline.process(img, at: Date(), bundleID: bundle, ocrRect: ocrRect))
+                r = .success(try await pipeline.process(img, at: at, bundleID: bundle, appName: appName, windowTitle: title, ocrRect: ocrRect))
             } catch { r = .failure(error) }
             await MainActor.run {
                 self.inFlight = false

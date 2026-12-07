@@ -106,15 +106,19 @@ public actor ScreenshotPipeline {
 
     /// - ocrRect: the part of the image to read text from (the front window), normalised, origin top-left.
     ///   The stored image stays the whole display.
-    public func process(_ img: CGImage, at: Date, bundleID: String?, ocrRect: CGRect? = nil, quality: Double = 0.5) throws -> Outcome {
+    /// - at: when the capture started (not when processing finished).
+    /// - appName / windowTitle: the front window at capture time, as the recorder would title it.
+    public func process(_ img: CGImage, at: Date, bundleID: String?, appName: String? = nil, windowTitle: String? = nil,
+                        ocrRect: CGRect? = nil, quality: Double = 0.5) throws -> Outcome {
+        let windowTitle = PrivacyRules.isSensitive(bundleID) ? nil : windowTitle
         let fp = Fingerprint.of(img)
         let id = IDs.new()
         if let last, fp.isNearDuplicate(of: last.fp) {
             try db.writer.write { db in
                 try db.execute(sql: """
-                    INSERT INTO screenshots (id, captured_at, width, height, phash, duplicate_of, app_bundle_id)
-                    VALUES (?,?,?,?,?,?,?)
-                    """, arguments: [id, at.unix, img.width, img.height, fp.dHash, last.id, bundleID])
+                    INSERT INTO screenshots (id, captured_at, width, height, phash, duplicate_of, app_bundle_id, app_name, window_title)
+                    VALUES (?,?,?,?,?,?,?,?,?)
+                    """, arguments: [id, at.unix, img.width, img.height, fp.dHash, last.id, bundleID, appName, windowTitle])
             }
             return Outcome(id: id, duplicate: true, ocrChars: 0)
         }
@@ -130,9 +134,9 @@ public actor ScreenshotPipeline {
         guard CGImageDestinationFinalize(dst) else { throw ImageDownscale.Failure.writeFailed }
         try db.writer.write { db in
             try db.execute(sql: """
-                INSERT INTO screenshots (id, captured_at, path, width, height, phash, ocr_text, app_bundle_id)
-                VALUES (?,?,?,?,?,?,?,?)
-                """, arguments: [id, at.unix, url.path, img.width, img.height, fp.dHash, text, bundleID])
+                INSERT INTO screenshots (id, captured_at, path, width, height, phash, ocr_text, app_bundle_id, app_name, window_title)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """, arguments: [id, at.unix, url.path, img.width, img.height, fp.dHash, text, bundleID, appName, windowTitle])
         }
         last = (id, fp)
         return Outcome(id: id, duplicate: false, ocrChars: text.count)
@@ -174,9 +178,11 @@ public struct ShotRow: Sendable, Equatable, FetchableRecord, Decodable {
     public var ocr_text: String?
     public var app_bundle_id: String?
     public var purged: Bool
+    /// Front window at capture time (nil on rows from before v7_shot_window).
+    public var window_title: String? = nil
 
     public static let select = """
-        SELECT s.id, s.captured_at, s.path, s.ocr_text, s.app_bundle_id,
+        SELECT s.id, s.captured_at, s.path, s.ocr_text, s.app_bundle_id, s.window_title,
                (s.id IN (SELECT screenshot_id FROM screenshot_purges)) AS purged
         FROM screenshots s WHERE s.duplicate_of IS NULL
         """
