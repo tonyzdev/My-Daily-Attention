@@ -18,7 +18,13 @@ import Testing
         // Same title elsewhere: the most recently active wins.
         try write("c", ["title": "实现 MDA", "cwd": "/u/old", "lastActivityAt": 1])
         try write("d", ["title": "实现 MDA2", "folderPlace": ["cwd": "/u/w/x", "origin": ["cwd": "/u/repo"]]])
+        // What the desktop app actually writes for worktree sessions: originCwd is the worktree too.
+        try write("e", ["title": "研究 wiki", "cwd": "/u/quant/.claude/worktrees/vigilant-1", "originCwd": "/u/quant/.claude/worktrees/vigilant-1",
+                        "folderPlace": ["cwd": "/u/quant/.claude/worktrees/vigilant-1", "origin": ["cwd": "/u/quant"]]])
+        try write("f", ["title": "只有路径", "originCwd": "/u/proj/.claude/worktrees/w-2"])
         let idx = ClaudeSessionIndex(roots: [root])
+        #expect(idx.workspace(forWindowTitle: "研究 wiki - Claude Code") == "quant")
+        #expect(idx.workspace(forWindowTitle: "只有路径 - Claude Code") == "proj")
         #expect(idx.workspace(forWindowTitle: "Wiki最新进展概览 - Claude Code") == "a-share-quant")
         #expect(idx.workspace(forWindowTitle: "实现 MDA - Claude Code") == "My-Daily-Attention")
         #expect(idx.workspace(forWindowTitle: "实现 MDA2 - Claude Code") == "repo")
