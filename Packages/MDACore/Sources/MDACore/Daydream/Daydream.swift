@@ -234,10 +234,16 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v1"
+    public static let promptVersion = "daydream_review.v2"
     public static let tier = LLMTier.deep
 
-    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String; public var next_step: String? }
+    public struct SphereRef: Codable, Sendable {
+        public var id: String; public var name: String; public var status: String; public var next_step: String?
+        /// Whole days since the line last had attributed work (nil = never).
+        public var days_since_active: Int? = nil
+        /// An "is it over?" question is already waiting for the user: don't ask again.
+        public var check_open: Bool = false
+    }
     public struct FactRef: Codable, Sendable { public var id: String; public var statement: String; public var confidence: Double; public var evidence_count: Int }
     public struct ShotRef: Codable, Sendable { public var ref: String; public var time: String; public var sphere: String; public var ocr: String }
     public struct Input: Codable, Sendable {
@@ -257,6 +263,7 @@ public struct DaydreamReview: LLMTask {
         public var fact_id: String?; public var statement: String; public var confidence: Double; public var evidence: [String]
     }
     public struct Suggestion: Codable, Sendable, Equatable { public var sphere_id: String?; public var text: String }
+    public struct LineCheck: Codable, Sendable, Equatable { public var sphere_id: String; public var kind: String; public var evidence: String }
     public struct Output: Codable, Sendable, Equatable {
         public var mismatch: String
         public var patterns: [Pattern]
@@ -264,12 +271,14 @@ public struct DaydreamReview: LLMTask {
         public var suggestions: [Suggestion]
         public var question: String?
         public var notes_for_planner: String
+        /// Optional only so review outputs stored before v2 still decode.
+        public var line_checks: [LineCheck]? = nil
     }
 
     public static let outputSchema = """
     {
       "type": "object", "additionalProperties": false,
-      "required": ["mismatch","patterns","profile_updates","suggestions","question","notes_for_planner"],
+      "required": ["mismatch","patterns","profile_updates","suggestions","question","notes_for_planner","line_checks"],
       "properties": {
         "mismatch": {"type": "string", "description": "计划与实际的错位，1–2 句，只用记录值"},
         "patterns": {"type": "array", "items": {
@@ -291,7 +300,10 @@ public struct DaydreamReview: LLMTask {
           "type": "object", "additionalProperties": false, "required": ["sphere_id","text"],
           "properties": {"sphere_id": {"type": ["string","null"]}, "text": {"type": "string"}}}},
         "question": {"type": ["string","null"]},
-        "notes_for_planner": {"type": "string"}
+        "notes_for_planner": {"type": "string"},
+        "line_checks": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["sphere_id","kind","evidence"],
+          "properties": {"sphere_id": {"type": "string"}, "kind": {"type": "string", "enum": ["maybe_done","stale"]}, "evidence": {"type": "string"}}}}
       }
     }
     """
@@ -312,6 +324,10 @@ public struct DaydreamReview: LLMTask {
         4. suggestions：给用户的建议，最多 3 条（会在晨报里标成「建议」）。如果某条搁置线（status=shelved）实际上今天花了不少时间，建议把它换上来。
         5. question：最多一个问题，问记录本身说不清、只有用户知道的事（例如长时间没有记录时是离开了还是在纸上工作）。没有就 null。
         6. notes_for_planner：给排明日计划那一步的要点（哪段时间适合难的事、哪条线需要保护、要避免什么），3–5 行。
+        7. line_checks：工作线是否已经结束，看的是"这件事做没做完"，不是几天没碰。只针对 status 为 active/shelved 且 check_open=false 的线：
+           - maybe_done：记录或截图里有完成的迹象（如投稿系统显示提交成功、比赛页显示已结束、发布成功），evidence 写看到的迹象和编号；
+           - stale：days_since_active ≥ 7 且没有任何完成迹象，只是问用户还在不在做，evidence 写"N 天没有记录"。
+           只是在等（截止日未到、等审稿、等下一轮）的迹象明显时不要问。没有就给 []。最多 2 条。用户会自己确认，不要据此改计划。
 
         对账里的「休息/娱乐」(sphere_id=leisure) 是固定类别，不是工作线：如实记录，不评价，不要建议减少它，排计划时也不为它排块。
         原则：数字只引用下面给出的记录值，不要自己编数字；不评价用户；截图里如有聊天、邮件等私人内容，只说活动类型，不转述内容、人名或数字。
@@ -551,6 +567,8 @@ public struct MorningReport: Codable, Sendable, Equatable {
     public var calls: [Call]
     public var wallSeconds: Double
     public var archiveDir: String?
+    /// "Is this line over?" questions raised tonight (answered in the widget). nil in reports before v2.
+    public var lineChecks: [String]? = nil
 }
 
 // MARK: - The step job
@@ -786,8 +804,14 @@ public struct DaydreamStepJob: JobHandler {
                 next[r["sphere_id"]] = r["text"]
             }
             let seen = Set(recon.rows.map(\.sphere_id))
+            var lastWork: [String: Double] = [:]
+            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, max(end_at) AS t FROM attributed_runs WHERE sphere_id IS NOT NULL AND start_at < ? GROUP BY sphere_id",
+                                      arguments: [run.end]) { lastWork[r["sphere_id"]] = r["t"] }
+            let openChecks = Set(try String.fetchAll(db, sql: "SELECT sphere_id FROM sphere_checks WHERE resolved_at IS NULL"))
             let spheres = all.filter { [.active, .shelved, .proposed].contains($0.status) || seen.contains($0.id) }
-                .map { DaydreamReview.SphereRef(id: $0.id, name: $0.name, status: $0.status.rawValue, next_step: next[$0.id]) }
+                .map { DaydreamReview.SphereRef(id: $0.id, name: $0.name, status: $0.status.rawValue, next_step: next[$0.id],
+                                                days_since_active: lastWork[$0.id].map { max(0, Int((run.end - $0) / 86_400)) },
+                                                check_open: openChecks.contains($0.id)) }
             let keyframes = try Row.fetchAll(db, sql: """
                 SELECT k.description, k.sphere_id, s.captured_at FROM keyframe_notes k JOIN screenshots s ON s.id = k.screenshot_id
                 WHERE s.captured_at >= ? AND s.captured_at < ? ORDER BY s.captured_at LIMIT 40
@@ -887,6 +911,14 @@ public struct DaydreamStepJob: JobHandler {
                     trace.append("偏好档案：「\(u.statement)」置信度 \(String(format: "%.2f", old.confidence)) → \(String(format: "%.2f", conf))")
                 } else {
                     trace.append("偏好档案：新增「\(u.statement)」(\(u.evidence.count) 条证据, 置信度 \(String(format: "%.2f", conf)))")
+                }
+            }
+            // "Is this line over?" — only questions; the user answers in the widget.
+            let eligible = Set(g.spheres.filter { ($0.status == "active" || $0.status == "shelved") && !$0.check_open }.map(\.id))
+            for c in (out.line_checks ?? []).prefix(2) where eligible.contains(c.sphere_id) && ["maybe_done", "stale"].contains(c.kind) {
+                if try SphereStore.addCheck(db, sphere: c.sphere_id, kind: c.kind, evidence: c.evidence, source: "daydream:\(run.id)", now: Date()) {
+                    let n = g.spheres.first { $0.id == c.sphere_id }?.name ?? "?"
+                    trace.append("工作线状态：「\(n)」\(c.kind == "maybe_done" ? "可能已完成" : "很久没动") → 等你确认（\(c.evidence)）")
                 }
             }
             return (trace, newIDs)
@@ -1006,7 +1038,13 @@ public struct DaydreamStepJob: JobHandler {
                 adjustments: plan.output?.adjustments ?? [],
                 plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: names[$0.sphere_id] ?? "?", title: $0.title, is_focus: $0.is_focus) },
                 suggestions: rev.review.suggestions.map(\.text), question: rev.review.question, trace: trace, calls: calls,
-                wallSeconds: Date().unix - run.startedAt, archiveDir: archive)
+                wallSeconds: Date().unix - run.startedAt, archiveDir: archive,
+                lineChecks: try Row.fetchAll(db, sql: """
+                    SELECT c.kind, c.evidence, s.name FROM sphere_checks c JOIN spheres s ON s.id = c.sphere_id WHERE c.source = ? ORDER BY c.created_at
+                    """, arguments: ["daydream:\(run.id)"]).map {
+                        ($0["kind"] as String) == "maybe_done" ? "「\($0["name"] as String)」看起来已经完成了？（\($0["evidence"] as String)）"
+                            : "「\($0["name"] as String)」\($0["evidence"] as String)，还在进行吗？"
+                    })
             let d = Derivation(kind: "daydream_report", producer: .daydream, promptVersion: "morning_report.v1",
                                scopeStart: run.d0, scopeEnd: run.d0 + 86_400, note: "daydream:\(run.id)")
             try d.insert(db)
