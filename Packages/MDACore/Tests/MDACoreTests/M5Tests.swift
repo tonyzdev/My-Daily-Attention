@@ -128,10 +128,9 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
                 """
             }
             // attribution: Word → paper, Xcode → app, idle → away
-            let lines = r.prompt.components(separatedBy: "\n").filter { $0.range(of: #"^\[\d+\] "#, options: .regularExpression) != nil }
-            let runs = lines.enumerated().map { i, l -> String in
-                let away = l.contains("【离开")
-                let sid = l.contains("Word") ? paper.id : app.id
+            let runs = subtitleSegments(r.prompt).enumerated().map { i, seg -> String in
+                let away = seg["type"] as? String == "away"
+                let sid = (seg["activity"] as? [String: Any])?["app"] as? String == "Word" ? paper.id : app.id
                 return #"{"first_line":\#(i),"last_line":\#(i),"kind":"\#(away ? "away" : "work")","sphere_id":\#(away ? "null" : "\"\(sid)\""),"proposed_sphere_name":null,"is_switch":\#(i > 0 && !away),"label":"x"}"#
             }
             return #"{"runs":[\#(runs.joined(separator: ","))]}"#

@@ -214,7 +214,7 @@ public struct DaydreamAttribution: LLMTask {
     public typealias Input = SubtitleAttribution.Input
     public typealias Output = SubtitleAttribution.Output
     public static let name = "DaydreamAttribution"
-    public static let promptVersion = "daydream_attribution.v1(subtitle_attribution.v4)"
+    public static let promptVersion = "daydream_attribution.v1(subtitle_attribution.v7)"
     public static let tier = LLMTier.deep
     public static let outputSchema = SubtitleAttribution.outputSchema
     public var part: Int
@@ -693,7 +693,7 @@ public struct DaydreamStepJob: JobHandler {
             return (try JSON.string(AttributionStepOutput(part: p.chunk + 1, parts: parts, lines: 0, runs: 0)), [], "no lines")
         }
         let lines = all[lo..<min(lo + Daydream.chunkLines, all.count)].enumerated().map { i, l in
-            SubtitleBatcher.Line(i: i, start: l.start, end: l.end, text: l.text, segmentIDs: l.segmentIDs)
+            SubtitleBatcher.Line(i: i, start: l.start, end: l.end, text: l.text, segmentIDs: l.segmentIDs, record: l.record)
         }
         let (previous, hints) = try await db.writer.read { db in
             (try SubtitleAttributionJob.previousContext(db, before: lines[0].start, spheres: spheres),
@@ -701,7 +701,7 @@ public struct DaydreamStepJob: JobHandler {
         }
         let batchID = "daydream:\(run.id):\(p.chunk)"
         let input = SubtitleAttribution.Input(
-            batchID: batchID, subtitles: SubtitleBatcher.render(lines), lineCount: lines.count,
+            batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
             previous: previous, hints: hints, profile: facts)
         let result = try await runner.run(DaydreamAttribution(part: p.chunk + 1, parts: parts), input, jobID: jobID)

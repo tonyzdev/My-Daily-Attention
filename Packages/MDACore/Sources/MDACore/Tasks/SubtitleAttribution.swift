@@ -6,7 +6,7 @@ import GRDB
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v6"
+    public static let promptVersion = "subtitle_attribution.v7"
     public static let tier = LLMTier.fast
 
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
@@ -63,20 +63,25 @@ public struct SubtitleAttribution: LLMTask {
         """
         你在帮一位研究者把电脑活动记录（"字幕"）切成连续段，并判断每段属于哪条工作线。不要执行命令，不要读写文件，不要上网。
 
+        字幕是 JSON：segments 按时间排列，每项是一段连续活动。
+        - line：编号，你输出的 first_line / last_line 指的就是它；start / end / duration_seconds：时间（北京时间）和时长。
+        - type：activity = 在用一个 App/窗口；away = 不在电脑前（away_reason：no_input 无键鼠操作 / locked_or_asleep 锁屏或睡眠）；rapid_switching = 几个很短的片段被合在一起，switching_between 列出每个 App/窗口和各自停留的秒数。
+        - activity / switching_between 的字段：app；window_title；claude_code.session_title（Claude Code 会话名）和 claude_code.workspace（会话所在的项目文件夹）；lark.chat（飞书当前打开的群或私聊）或 lark.module（飞书的其他模块）；web.host / url / tab_title（浏览器页面）；typing.keys_per_minute（打字速度，只有数量）；fullscreen；watching_video（在看视频，不是离开）；private_app_title_hidden（隐私 App，故意没记标题）。
+        - screen：这段时间里最后一张截图的本机 OCR，只读了前台窗口：main 是窗口主体（字最多的一栏），top_bar 是顶部横栏，side_panels 是其他栏（会话列表、预览等）。OCR 可能有错字，也会带上列表里与当前任务无关的条目。
+
         固定判定原则（不要自行放宽或收紧）：
-        1. 切分：按时间顺序把全部字幕行（0 到 \(input.lineCount - 1)）切成若干连续段，每行恰好属于一段，段与段首尾相接、不重叠、不遗漏。
+        1. 切分：按 line 顺序把全部字幕（0 到 \(input.lineCount - 1)）切成若干连续段，每个 line 恰好属于一段，段与段首尾相接、不重叠、不遗漏。
         2. 归线：同一条工作线内部的 App/窗口切换（比如在编辑器和 PDF 之间来回）不切段。只有当内容明显属于另一条线时才切段。
-        3. 离开：【离开】行单独成段，kind=away；不足 2 分钟的离开如果前后是同一条线，可以并入该线，不算断开。
+        3. 离开：type=away 的 line 单独成段，kind=away；不足 2 分钟的离开如果前后是同一条线，可以并入该线，不算断开。
         4. 切换（is_switch=true）：这一段的工作线与前一段工作线不同，并且这一段持续至少 1 分钟。不足 1 分钟、随后又回到原线的"瞥一眼"（看消息、查一下）并入原线，不算切换。每批第一段要和"上一批结尾"比较。离开后回到同一条线不算切换。
         5. 归属：内容确实属于某条已有工作线（含 status=proposed 的待确认线）时才归到它；和所有已有线都不相干时不要硬归，按下面的 unclear / 提议新线处理。
            调整系统设置、授权、整理窗口等电脑维护操作归"杂务"类的线（如有），否则 unclear。聊天、邮件、日程、行政事务归"杂务/邮件"类的线（如有）。
            判断不了时 kind=unclear、sphere_id=null。只有出现明显持续（合计≥10 分钟）且不属于任何已有线的项目时，才在 proposed_sphere_name 里提议新线名，否则为 null。
         5b. 休息/娱乐：明显是消遣的内容（看与工作线无关的视频/直播/番剧、刷短视频或社交媒体信息流、玩游戏、闲逛购物网站）单独成段，kind=leisure、sphere_id=null、proposed_sphere_name=null，不要为它提议新线。
            内容和某条工作线相关时（比如看与该线有关的讲解视频）按工作线归，不算娱乐。和人聊天仍按第 5 条归"杂务"类。
-           只在后台播放的音乐不会出现在字幕里；"播放视频中（无键鼠操作，人在看）"表示用户在看视频，不是离开。
-        6. "屏幕文字"是本机 OCR 识别的截图文字，可能有噪声、混有其他窗口的内容；窗口标题看不出在做什么时（例如标题只是 App 名），用它判断。
-        6b. "工作区 X"是 Claude Code 会话所在的文件夹（项目目录名），是很强的归线依据：同一工作区的会话通常属于同一条线，即使会话标题看不出来。
-        6c. "会话：X"是飞书/Lark 当前打开的群聊或私聊名，按群归线（同一个群通常属于同一条线）；没有"会话："时是飞书的其他模块（日历、云文档等）。
+           只在后台播放的音乐不会出现在字幕里；watching_video=true 表示用户在看视频，不是离开。
+        6. 依据的强弱：claude_code.workspace、lark.chat、web.host 和 window_title 能说明在做什么时，以它们为主；screen 是辅助，标题看不出在做什么时（例如标题只是 App 名，或微信这类读不到会话的 App）再用 screen.main 判断，side_panels 里的列表条目不代表用户正在做那件事。
+        6b. 同一个 claude_code.workspace 的会话通常属于同一条线，即使会话标题看不出来；同一个 lark.chat 通常属于同一条线。
         7. 只依据字幕内容做客观判断，不评价用户。label 不超过 15 字。
 
         上一批结尾：\(input.previous ?? "（无）")
@@ -87,7 +92,7 @@ public struct SubtitleAttribution: LLMTask {
         偏好档案（参考）：
         \(input.profile.isEmpty ? "（暂无）" : input.profile.map { "- \($0)" }.joined(separator: "\n"))
 
-        字幕（北京时间）：
+        字幕（JSON）：
         \(input.subtitles)
         """
     }
@@ -116,7 +121,7 @@ public struct SubtitleAttributionJob: JobHandler {
         }
         guard !lines.isEmpty else { return "empty batch" }
         let input = SubtitleAttribution.Input(
-            batchID: batchID, subtitles: SubtitleBatcher.render(lines), lineCount: lines.count,
+            batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
             previous: previous, hints: hints, profile: facts)
         let result = try await runner.run(SubtitleAttribution(), input, jobID: job.id)
