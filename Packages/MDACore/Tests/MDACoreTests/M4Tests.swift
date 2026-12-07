@@ -168,3 +168,39 @@ func solidImage(_ w: Int, _ h: Int, gray: CGFloat, box: CGRect? = nil) -> CGImag
         #expect(OCRLayout.flatten("【正文】\n【淘宝】\n限时低价", budget: 200) == "正文：【淘宝】 / 限时低价")
     }
 }
+
+@Suite struct SubtitleRecordTests {
+    func seg(_ a: Double, _ b: Double, _ bundle: String, _ app: String, _ title: String?, extra: [String: String] = [:], event: String? = "start") -> SegmentRow {
+        SegmentRow(id: IDs.new(), start_at: a, end_at: b, app_bundle_id: bundle, app_name: app, window_title: title, url: nil, tab_title: nil,
+                   event: event, extra: extra.isEmpty ? nil : try! JSON.string(extra))
+    }
+
+    @Test func llmJSONNamesEveryFact() throws {
+        let segs = [
+            seg(1000, 1300, "com.anthropic.claudefordesktop", "Claude", "实现 App - Claude Code", extra: ["workspace": "My-Daily-Attention", "keys": "300"]),
+            seg(1300, 1303, "com.larksuite.larkApp", "Lark", "会话：项目群"),
+            seg(1303, 1305, "com.tencent.xinWeChat", "微信", "微信"),
+            seg(1305, 1600, "x", nil ?? "x", nil, event: "idle"),
+        ]
+        let shot = ShotRow(id: "s", captured_at: 1200, path: nil, ocr_text: "【正文】\n第一行\n【侧栏】\n会话列表", app_bundle_id: nil, purged: false)
+        let lines = SubtitleBatcher.lines(segs, shots: [shot])
+        let doc = try JSONSerialization.jsonObject(with: Data(SubtitleBatcher.llmJSON(lines).utf8)) as! [String: Any]
+        let s = doc["segments"] as! [[String: Any]]
+        let a = s[0]["activity"] as! [String: Any]
+        #expect(s[0]["type"] as? String == "activity" && s[0]["line"] as? Int == 0)
+        #expect((a["claude_code"] as! [String: String]) == ["session_title": "实现 App", "workspace": "My-Daily-Attention"])
+        #expect((a["typing"] as! [String: Int])["keys_per_minute"] == 60)
+        #expect((s[0]["screen"] as! [String: Any])["main"] as? [String] == ["第一行"])
+        #expect((s[0]["screen"] as! [String: Any])["side_panels"] as? [[String]] == [["会话列表"]])
+        let sw = s[1]["switching_between"] as? [[String: Any]] ?? [(s[1]["activity"] as? [String: Any]) ?? [:]]
+        #expect(sw.contains { ($0["lark"] as? [String: String])?["chat"] == "项目群" })
+        #expect(s.last?["type"] as? String == "away" && s.last?["away_reason"] as? String == "no_input")
+    }
+}
+
+/// The segments of the subtitle JSON inside an attribution prompt (for fake backends).
+func subtitleSegments(_ prompt: String) -> [[String: Any]] {
+    guard let r = prompt.range(of: "字幕（JSON）：\n"),
+          let doc = try? JSONSerialization.jsonObject(with: Data(prompt[r.upperBound...].utf8)) as? [String: Any] else { return [] }
+    return doc["segments"] as? [[String: Any]] ?? []
+}

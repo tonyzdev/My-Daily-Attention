@@ -105,7 +105,7 @@ import Testing
             try seg(db, base + 600, base + 900, nil, nil, event: "idle")
         }
         let backend = FakeBackend { r in
-            #expect(r.prompt.contains("[0]") && r.prompt.contains("[1]"))
+            #expect(subtitleSegments(r.prompt).map { $0["line"] as? Int } == [0, 1])
             return #"{"runs":[{"first_line":0,"last_line":0,"kind":"work","sphere_id":"\#(paper.id)","proposed_sphere_name":null,"is_switch":false,"label":"写论文"},{"first_line":1,"last_line":1,"kind":"away","sphere_id":null,"proposed_sphere_name":null,"is_switch":false,"label":"离开"}]}"#
         }
         let core = await AppCore(db: db, backend: backend, archiveRoot: nil)

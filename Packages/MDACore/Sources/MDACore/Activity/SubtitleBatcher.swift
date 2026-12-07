@@ -31,6 +31,8 @@ public enum SubtitleBatcher {
         public var end: Double
         public var text: String
         public var segmentIDs: [String]
+        /// The same stretch as structured data (what the model reads; see SubtitleRecord).
+        public var record: SubtitleRecord? = nil
     }
 
     static let maxLines = 300
@@ -60,8 +62,9 @@ public enum SubtitleBatcher {
         return groups.enumerated().map { i, g in
             let start = g.first!.start_at, end = g.map(\.end_at).max()!
             var text = describe(g)
-            if !g[0].isAway, let o = screenText(sortedShots, start, end) { text += " | 屏幕文字：" + o }
-            return Line(i: i, start: start, end: end, text: text, segmentIDs: g.map(\.id))
+            let shot = g[0].isAway ? nil : lastShot(sortedShots, start, end)
+            if let raw = shot?.ocr_text, let o = OCRLayout.flatten(raw, budget: 240) { text += " | 屏幕文字：" + o }
+            return Line(i: i, start: start, end: end, text: text, segmentIDs: g.map(\.id), record: SubtitleRecord.make(g, shot: shot))
         }
     }
 
@@ -91,11 +94,9 @@ public enum SubtitleBatcher {
         return parts.joined(separator: " | ")
     }
 
-    /// OCR of the last kept screenshot inside the stretch, collapsed to one line (local OCR, noisy).
-    static func screenText(_ shots: [ShotRow], _ a: Double, _ b: Double) -> String? {
-        guard let shot = shots.last(where: { $0.captured_at >= a && $0.captured_at <= b && !($0.ocr_text ?? "").isEmpty }),
-              let raw = shot.ocr_text else { return nil }
-        return OCRLayout.flatten(raw, budget: 240)
+    /// The last kept screenshot with text inside the stretch (local OCR, noisy).
+    static func lastShot(_ shots: [ShotRow], _ a: Double, _ b: Double) -> ShotRow? {
+        shots.last { $0.captured_at >= a && $0.captured_at <= b && !($0.ocr_text ?? "").isEmpty }
     }
 
     static func extraValue(_ s: SegmentRow, _ k: String) -> String? {
