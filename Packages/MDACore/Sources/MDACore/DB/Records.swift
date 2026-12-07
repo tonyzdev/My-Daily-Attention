@@ -87,6 +87,8 @@ public struct Sphere: Codable, Sendable, Equatable, FetchableRecord, Persistable
     public var updatedAt: Double
     public var confirmedAt: Double?
     public var shelvedUnseen: Int
+    /// Set when the user completed the line (status archived). nil for rejected / never finished.
+    public var completedAt: Double?
 
     public init(id: String = IDs.new(), name: String, status: Status, slot: Int? = nil, color: String? = nil,
                 now: Date = Date()) {
@@ -97,7 +99,7 @@ public struct Sphere: Codable, Sendable, Equatable, FetchableRecord, Persistable
     enum CodingKeys: String, CodingKey {
         case id, name, status, slot, color
         case createdAt = "created_at", updatedAt = "updated_at", confirmedAt = "confirmed_at"
-        case shelvedUnseen = "shelved_unseen"
+        case shelvedUnseen = "shelved_unseen", completedAt = "completed_at"
     }
 }
 

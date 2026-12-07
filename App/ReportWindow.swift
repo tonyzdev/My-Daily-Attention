@@ -106,6 +106,15 @@ struct ReportView: View {
                         }
                     }
 
+                    if let checks = r.lineChecks, !checks.isEmpty {
+                        Section("工作线状态") {
+                            ForEach(Array(checks.enumerated()), id: \.offset) { _, c in
+                                Text(c).font(.system(size: 12)).foregroundStyle(Theme.ink)
+                            }
+                            Text("在小组件里回答：完成归档、搁置，或者还在做。不回答就什么都不变。").font(.system(size: 10)).foregroundStyle(Theme.faint)
+                        }
+                    }
+
                     if let q = r.question {
                         Section("一个问题") {
                             Text(q).font(.system(size: 12)).foregroundStyle(Theme.ink)

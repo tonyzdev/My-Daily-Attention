@@ -37,6 +37,28 @@ public struct SphereCard: Sendable, Equatable, Identifiable {
     public var actualSeconds: Double
     public var longestRunSeconds: Double
     public var switchAways: Int
+    /// active / shelved / archived (completed) / proposed — non-active only appear when browsing a day.
+    public var status: String = "active"
+    /// Steps ticked off on the snapshot's day (newest first).
+    public var doneSteps: [DoneStep] = []
+}
+
+public struct DoneStep: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var text: String
+    public var at: Date
+    /// Set when the completion came from something the user typed/pasted ("回复了…").
+    public var saidEntryID: String?
+}
+
+/// "Is this line over?" — from the user's own words (said_done) or the nightly review (maybe_done / stale).
+public struct SphereCheck: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var sphereId: String
+    public var sphereName: String
+    public var kind: String
+    public var evidence: String
+    public var createdAt: Date
 }
 
 public struct ProposedSphere: Sendable, Equatable, Identifiable {
@@ -54,6 +76,8 @@ public struct TidiedItem: Sendable, Equatable, Identifiable {
     public var sphereName: String?
     public var sphereStatus: String?
     public var contentRead: Bool
+    /// Steps this entry ticked off ("贡献数据邮件已回复" → 回复 contribution data).
+    public var completed: [DoneStep] = []
 }
 
 public struct ShelvedSphere: Sendable, Equatable, Identifiable {
@@ -117,6 +141,11 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var perSphere: [String: SphereDayStats] = [:]
     /// Effective (resolved) runs of the day, for the daydream timeline.
     public var runs: [TodayReader.RunRow] = []
+    /// Non-active lines (shelved / completed / proposed) that had plan, activity or a ticked step on this day.
+    public var dayLines: [SphereCard] = []
+    /// Open "is this line over?" checks (current state, not per day).
+    public var checks: [SphereCheck] = []
+    public var completedCount: Int = 0
 }
 
 public enum TodayReader {
@@ -230,9 +259,10 @@ public enum TodayReader {
         let day = DayKey.string(for: now)
         let nowU = now.unix
 
-        let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status != 'archived' ORDER BY slot, created_at")
+        let allSpheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres ORDER BY slot, created_at")
+        let spheres = allSpheres.filter { $0.status != .archived }
         var color: [String: String] = [:]
-        for s in spheres {
+        for s in allSpheres {
             switch s.status {
             case .active: color[s.id] = s.color ?? SphereStore.activeColors[min(max(s.slot ?? 0, 0), SphereStore.maxActive - 1)]
             default: color[s.id] = s.color ?? "s4"
@@ -324,14 +354,38 @@ public enum TodayReader {
         var nextStepID: [String: String] = [:]
         for r in steps { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
 
-        let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map { s in
+        // Steps ticked off on this day.
+        var doneBySphere: [String: [DoneStep]] = [:]
+        var doneByEntry: [String: [DoneStep]] = [:]
+        for r in try Row.fetchAll(db, sql: """
+            SELECT id, sphere_id, text, done_at, done_entry_id FROM next_steps
+            WHERE done_at >= ? AND done_at < ? AND sphere_id IS NOT NULL ORDER BY done_at DESC
+            """, arguments: [d0.unix, d1.unix]) {
+            let d = DoneStep(id: r["id"], text: r["text"], at: Date(timeIntervalSince1970: r["done_at"]), saidEntryID: r["done_entry_id"])
+            doneBySphere[r["sphere_id"], default: []].append(d)
+            if let e = d.saidEntryID { doneByEntry[e, default: []].append(d) }
+        }
+
+        func card(_ s: Sphere) -> SphereCard {
             SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id,
-                       nextStep: nextStep[s.id], nextStepID: nextStepID[s.id],
+                       nextStep: s.status == .archived ? nil : nextStep[s.id], nextStepID: s.status == .archived ? nil : nextStepID[s.id],
                        plannedSeconds: plan.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
                        actualSeconds: work.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end - $1.start },
                        longestRunSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                       switchAways: aways[s.id] ?? 0)
+                       switchAways: aways[s.id] ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [])
         }
+        let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
+        let dayLines = allSpheres.filter { $0.status != .active }.map(card)
+            .filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty }
+            .sorted { $0.actualSeconds > $1.actualSeconds }
+        let names = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0.name) })
+        let checks = try Row.fetchAll(db, sql: """
+            SELECT c.* FROM sphere_checks c JOIN spheres s ON s.id = c.sphere_id
+            WHERE c.resolved_at IS NULL AND s.status IN ('active','shelved') ORDER BY c.created_at DESC
+            """).map { r in
+                SphereCheck(id: r["id"], sphereId: r["sphere_id"], sphereName: names[r["sphere_id"] as String] ?? "?", kind: r["kind"],
+                            evidence: r["evidence"], createdAt: Date(timeIntervalSince1970: r["created_at"]))
+            }
         let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
 
         let focus: FocusBlockState? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
@@ -347,13 +401,16 @@ public enum TodayReader {
             WHERE d.created_at = (SELECT max(d2.created_at) FROM entry_tidies t2 JOIN derivations d2 ON d2.id = t2.derivation_id
                                   WHERE t2.entry_id = t.entry_id)
             """
-        let byID = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, $0) })
-        let recent = try Row.fetchAll(db, sql: latestTidy + " ORDER BY e.created_at DESC LIMIT 3").map { r -> TidiedItem in
+        let byID = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0) })
+        // This day's pasted material only (browsing another day shows that day's).
+        let recent = try Row.fetchAll(db, sql: latestTidy + " AND e.created_at >= ? AND e.created_at < ? ORDER BY e.created_at DESC LIMIT 3",
+                                      arguments: [d0.unix, d1.unix]).map { r -> TidiedItem in
             let sid: String? = r["sphere_id"]
             let tags = (try? JSON.decode([String].self, r["tags"] as String? ?? "[]")) ?? []
             return TidiedItem(id: r["entry_id"], at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
                               materialType: r["material_type"] ?? "other", sphereName: sid.flatMap { byID[$0]?.name },
-                              sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"))
+                              sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"),
+                              completed: doneByEntry[r["entry_id"] as String] ?? [])
         }
         var evidence: [String: [String]] = [:]
         for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {
@@ -382,6 +439,9 @@ public enum TodayReader {
             focus: focus, band: nil)
         snap.perSphere = perSphere
         snap.runs = effective
+        snap.dayLines = dayLines
+        snap.checks = checks
+        snap.completedCount = allSpheres.filter { $0.completedAt != nil }.count
         return snap
     }
 }

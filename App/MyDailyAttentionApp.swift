@@ -353,7 +353,45 @@ final class AppModel {
     func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) } }
     func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
     func markShelvedSeen() { sphereOp { try $0.markShelvedSeen() } }
-    func completeStep(_ id: String) { sphereOp { try $0.completeNextStep(id, now: now()) } }
+    func completeStep(_ id: String, text: String) {
+        sphereOp { try $0.completeNextStep(id, now: now()) }
+        offerUndo("已完成「\(text)」") { [weak self] in self?.reopenStep(id) }
+    }
+    func reopenStep(_ id: String) { sphereOp { try $0.reopenNextStep(id) } }
+    func completeSphere(_ id: String, name: String) {
+        sphereOp { try $0.complete(id, now: now()) }
+        offerUndo("「\(name)」已完成并归档") { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
+    }
+    func answerCheck(_ check: SphereCheck, _ a: SphereStore.CheckAnswer) {
+        sphereOp { try $0.answerCheck(check.id, a, now: now()) }
+        if a == .completed {
+            offerUndo("「\(check.sphereName)」已完成并归档") { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
+        }
+    }
+
+    // MARK: Undo bar (5 s)
+
+    struct UndoOffer: Identifiable { let id = UUID(); let text: String; let action: () -> Void }
+    var undo: UndoOffer?
+    func offerUndo(_ text: String, _ action: @escaping () -> Void) {
+        let o = UndoOffer(text: text, action: action)
+        undo = o
+        SelfTest.log("undo offer: \(text)")
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.undo?.id == o.id { self?.undo = nil }
+        }
+    }
+    func performUndo() { let o = undo; undo = nil; o?.action() }
+
+    /// Steps that the tidy just ticked off because the user said they were done (not by clicking ○).
+    private func announceSaidDone(old: TodaySnapshot?, new: TodaySnapshot) {
+        guard let old, old.day == new.day else { return }
+        let before = Set(old.active.flatMap(\.doneSteps).map(\.id))
+        for d in new.active.flatMap(\.doneSteps) where d.saidEntryID != nil && !before.contains(d.id) {
+            offerUndo("你说做完了：已勾掉「\(d.text)」") { [weak self] in self?.reopenStep(d.id) }
+        }
+    }
 
     var isCollapsed: Bool {
         guard collapseOnFocus, !forceExpanded, let f = snapshot?.focus else { return false }
@@ -435,7 +473,7 @@ final class AppModel {
         do {
             var s = try await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
             if isDemo, showBand { s.band = DemoSeed.band() }
-            if s != snapshot { snapshot = s }
+            if s != snapshot { announceSaidDone(old: snapshot, new: s); snapshot = s }
         } catch {
             lastError = "\(error)"
         }

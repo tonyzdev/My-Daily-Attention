@@ -323,6 +323,25 @@ public enum Schema {
                     """)
             }
         }
+        // Completion: a step remembers which pasted entry said it was done; a line can be completed (archived
+        // with completed_at); "is this line over?" questions live in sphere_checks until the user answers.
+        m.registerMigration("v5_completion") { db in
+            try db.execute(sql: """
+            ALTER TABLE next_steps ADD COLUMN done_entry_id TEXT;
+            ALTER TABLE spheres ADD COLUMN completed_at REAL;
+            CREATE TABLE sphere_checks (
+                id TEXT PRIMARY KEY,
+                sphere_id TEXT NOT NULL REFERENCES spheres(id),
+                kind TEXT NOT NULL CHECK (kind IN ('said_done','maybe_done','stale')),
+                evidence TEXT NOT NULL,
+                source TEXT NOT NULL,            -- entry:<id> / daydream:<run id>
+                created_at REAL NOT NULL,
+                resolved_at REAL,
+                resolution TEXT                  -- completed / shelved / ongoing / waiting
+            );
+            CREATE INDEX sphere_checks_open ON sphere_checks(resolved_at);
+            """)
+        }
         return m
     }
 }

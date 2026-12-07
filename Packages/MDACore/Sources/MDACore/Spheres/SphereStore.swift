@@ -101,6 +101,74 @@ public struct SphereStore: Sendable {
         }
     }
 
+    /// Undo a completion (manual tick or one detected from what the user typed).
+    public func reopenNextStep(_ stepID: String) throws {
+        try db.writer.write { db in
+            try db.execute(sql: "UPDATE next_steps SET done_at = NULL, done_entry_id = NULL WHERE id = ?", arguments: [stepID])
+        }
+    }
+
+    /// The line is finished: archived with `completed_at`, its open checks are resolved. Not the same as shelving
+    /// (paused, may come back). Undo with `reopen`.
+    public func complete(_ id: String, now: Date = Date()) throws {
+        try db.writer.write { db in
+            var s = try Self.fetch(db, id)
+            guard s.status == .active || s.status == .shelved else { throw Failure.invalidState("not active or shelved") }
+            s.status = .archived; s.slot = nil; s.completedAt = now.unix; s.updatedAt = now.unix
+            try s.update(db)
+            try Self.event(db, id, "completed", [:], now)
+            try Self.resolveChecks(db, sphere: id, as: "completed", now: now)
+        }
+    }
+
+    /// Undo `complete`: back to the active area if there is room, otherwise the shelf.
+    public func reopen(_ id: String, now: Date = Date()) throws {
+        try db.writer.write { db in
+            var s = try Self.fetch(db, id)
+            guard s.status == .archived, s.completedAt != nil else { throw Failure.invalidState("not completed") }
+            s.completedAt = nil
+            if try Self.activeCount(db) < Self.maxActive { try Self.makeActive(db, &s, now: now) } else { s.status = .shelved }
+            s.updatedAt = now.unix
+            try s.update(db)
+            try Self.event(db, id, "reopened", [:], now)
+        }
+    }
+
+    public enum CheckAnswer: String, Sendable { case completed, shelved, ongoing, waiting }
+
+    /// Answer an "is this line over?" check. Only `completed` / `shelved` change the line.
+    public func answerCheck(_ checkID: String, _ answer: CheckAnswer, now: Date = Date()) throws {
+        let sid = try db.writer.read { try String.fetchOne($0, sql: "SELECT sphere_id FROM sphere_checks WHERE id = ?", arguments: [checkID]) }
+        guard let sid else { throw Failure.notFound }
+        switch answer {
+        case .completed: try complete(sid, now: now)
+        case .shelved:
+            if try db.writer.read({ try Self.fetch($0, sid).status }) == .active { try shelve(sid, now: now) }
+            fallthrough
+        default:
+            try db.writer.write { db in try Self.resolveChecks(db, sphere: sid, as: answer.rawValue, now: now) }
+        }
+    }
+
+    static func resolveChecks(_ db: Database, sphere: String, as resolution: String, now: Date) throws {
+        try db.execute(sql: "UPDATE sphere_checks SET resolved_at = ?, resolution = ? WHERE sphere_id = ? AND resolved_at IS NULL",
+                       arguments: [now.unix, resolution, sphere])
+    }
+
+    /// Adds an open check unless one is already open for the line (the user's own words replace an AI guess).
+    /// Returns false when skipped.
+    @discardableResult
+    public static func addCheck(_ db: Database, sphere: String, kind: String, evidence: String, source: String, now: Date) throws -> Bool {
+        if kind == "said_done" {
+            try db.execute(sql: "UPDATE sphere_checks SET resolved_at = ?, resolution = 'superseded' WHERE sphere_id = ? AND resolved_at IS NULL AND kind != 'said_done'",
+                           arguments: [now.unix, sphere])
+        }
+        guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM sphere_checks WHERE sphere_id = ? AND resolved_at IS NULL)", arguments: [sphere]) == false else { return false }
+        try db.execute(sql: "INSERT INTO sphere_checks (id, sphere_id, kind, evidence, source, created_at) VALUES (?,?,?,?,?,?)",
+                       arguments: [IDs.new(), sphere, kind, evidence, source, now.unix])
+        return true
+    }
+
     // MARK: helpers
 
     static func fetch(_ db: Database, _ id: String) throws -> Sphere {
