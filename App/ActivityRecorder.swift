@@ -120,6 +120,7 @@ final class ActivityRecorder {
     /// Window title; for Electron apps whose window title is just the app name (Claude, …), the title of the
     /// web content instead (Claude: the current session, e.g. "理解当前仓库 - Claude Code").
     static func windowTitle(of app: NSRunningApplication) -> String? {
+        if let b = app.bundleIdentifier, LarkChat.bundles.contains(b), let v = LarkChat.view(pid: app.processIdentifier) { return v }
         let t = focusedWindowTitle(pid: app.processIdentifier)
         guard t == nil || t == app.localizedName, isElectron(app) else { return t }
         return webAreaTitle(pid: app.processIdentifier) ?? t
@@ -213,3 +214,69 @@ final class ActivityRecorder {
         return AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, ask)
     }
 }
+
+/// Lark / Feishu (Chromium inside): the window title is always "Lark". With AXManualAccessibility on, the
+/// page exposes DOM class names; the open chat's name sits in `.chatWindow_chatName`, the left rail's
+/// selected AXTabButton says which module is open (消息 / 日历 / 云文档 …). Only that name is read —
+/// never message text. The found element is cached; the tree (~1.5k nodes, ~0.1 s) is walked again
+/// only when the cached one stops answering, or every 30 s in case Lark re-rendered.
+@MainActor
+enum LarkChat {
+    static let bundles: Set<String> = ["com.larksuite.larkApp", "com.bytedance.macos.feishu"]
+    private static var enabled: Set<pid_t> = []
+    private static var cache: (pid: pid_t, name: AXUIElement?, tab: AXUIElement?, at: Date)?
+
+    /// "会话：<chat name>" in a chat, the module name elsewhere ("日历"), nil when nothing is readable.
+    static func view(pid: pid_t, now: Date = Date()) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        if !enabled.contains(pid) {
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            enabled.insert(pid)
+        }
+        if cache?.pid != pid || now.timeIntervalSince(cache!.at) > 30 || (cache?.tab).map({ text($0) == nil }) ?? true {
+            cache = walk(app).map { (pid, $0.name, $0.tab, now) }
+        }
+        guard let c = cache else { return nil }
+        let tab = c.tab.flatMap(text)
+        if tab == nil || tab == "消息" || tab == "Messenger", let n = c.name.flatMap(text) { return "会话：" + n }
+        if tab == "消息" || tab == "Messenger" {
+            // The chat may have been opened after the last walk.
+            if let fresh = walk(app) { cache = (pid, fresh.name, fresh.tab, now); if let n = fresh.name.flatMap(text) { return "会话：" + n } }
+        }
+        return tab
+    }
+
+    private static func attr(_ e: AXUIElement, _ a: String) -> AnyObject? { var v: AnyObject?; return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil }
+
+    /// Title / value of the element or of its first text descendant (two levels).
+    private static func text(_ e: AXUIElement) -> String? {
+        func own(_ e: AXUIElement) -> String? {
+            for k in [kAXTitleAttribute, kAXValueAttribute] { if let s = attr(e, k) as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty { return s } }
+            return nil
+        }
+        guard attr(e, kAXRoleAttribute) != nil else { return nil }   // element is gone
+        if let s = own(e) { return s }
+        for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            if let s = own(c) { return s }
+            for g in attr(c, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let s = own(g) { return s } }
+        }
+        return nil
+    }
+
+    private static func walk(_ app: AXUIElement) -> (name: AXUIElement?, tab: AXUIElement?)? {
+        let wins = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        guard let w = (attr(app, kAXFocusedWindowAttribute) as! AXUIElement?) ?? wins.first else { return nil }
+        var name: AXUIElement?, tab: AXUIElement?
+        var stack = [w], visited = 0
+        while let e = stack.popLast(), visited < 4000, name == nil || tab == nil {
+            visited += 1
+            if name == nil, let cls = attr(e, "AXDOMClassList") as? [String], cls.contains("chatWindow_chatName") { name = e; continue }
+            if tab == nil, attr(e, kAXSubroleAttribute) as? String == "AXTabButton", (attr(e, kAXSelectedAttribute) as? Bool) == true { tab = e; continue }
+            stack += (attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed()
+        }
+        return name == nil && tab == nil ? nil : (name, tab)
+    }
+}
+
