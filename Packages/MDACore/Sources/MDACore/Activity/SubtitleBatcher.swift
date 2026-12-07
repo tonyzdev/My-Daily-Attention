@@ -95,9 +95,7 @@ public enum SubtitleBatcher {
     static func screenText(_ shots: [ShotRow], _ a: Double, _ b: Double) -> String? {
         guard let shot = shots.last(where: { $0.captured_at >= a && $0.captured_at <= b && !($0.ocr_text ?? "").isEmpty }),
               let raw = shot.ocr_text else { return nil }
-        let flat = raw.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.count >= 2 }.joined(separator: " / ")
-        return flat.isEmpty ? nil : trim(flat, 200)
+        return OCRLayout.flatten(raw, budget: 240)
     }
 
     static func extraValue(_ s: SegmentRow, _ k: String) -> String? {

@@ -141,3 +141,30 @@ func solidImage(_ w: Int, _ h: Int, gray: CGFloat, box: CGRect? = nil) -> CGImag
         #expect(SchemaCheck.strictProblems(try JSONSerialization.jsonObject(with: Data(KeyframeDescribe.outputSchema.utf8))).isEmpty)
     }
 }
+
+@Suite struct OCRLayoutTests {
+    @Test func sidebarAndMainPaneAreSeparatedAndMainComesFirst() {
+        var boxes: [OCRLayout.Box] = [OCRLayout.Box("Claude Code 实现 My Daily Attention", x: 0.1, y: 0.01, w: 0.8, h: 0.02)]
+        // Sidebar rows and main-pane rows at the same heights: the old top-to-bottom order interleaved them.
+        for i in 0..<12 {
+            let y = 0.1 + Double(i) * 0.06
+            boxes.append(.init("会话 \(i)", x: 0.02, y: y, w: 0.15, h: 0.025))
+            boxes.append(.init("正文第\(i)行的内容", x: 0.3, y: y, w: 0.4, h: 0.025))
+        }
+        boxes.append(.init("跨栏", x: 0.12, y: 0.9, w: 0.3, h: 0.02))   // one straddler doesn't merge the columns
+        let r = OCRLayout.regions(boxes)
+        #expect(r.map(\.title) == ["正文", "顶栏", "侧栏"])
+        #expect(r[0].lines.first == "正文第0行的内容")
+        #expect(r[2].lines.first == "会话 0" && !r[2].lines.contains { $0.contains("正文") })
+        #expect(OCRLayout.decode(OCRLayout.encode(r)) == r)
+        let flat = OCRLayout.flatten(OCRLayout.encode(r), budget: 120)!
+        #expect(flat.hasPrefix("正文：正文第0行的内容 / 正文第1行的内容") && flat.contains(" ｜ 侧栏：会话 0"))
+    }
+
+    @Test func sameLineJoinedLeftToRightAndOldFlatTextStillReads() {
+        let r = OCRLayout.regions([.init("右边", x: 0.5, y: 0.5, w: 0.1, h: 0.03), .init("左边", x: 0.3, y: 0.505, w: 0.1, h: 0.03)])
+        #expect(r.first?.lines == ["左边 右边"])
+        #expect(OCRLayout.flatten("注意力残留\n实验二 预注册", budget: 200) == "注意力残留 / 实验二 预注册")
+        #expect(OCRLayout.flatten("【正文】\n【淘宝】\n限时低价", budget: 200) == "正文：【淘宝】 / 限时低价")
+    }
+}

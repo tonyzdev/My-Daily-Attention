@@ -873,8 +873,8 @@ public struct DaydreamStepJob: JobHandler {
                 .appendingPathComponent(s.id + ".jpg")
             if !FileManager.default.fileExists(atPath: up.path) { try ImageDownscale.uploadCopy(of: URL(fileURLWithPath: s.path!), to: up) }
             paths.append(up.path); shotIDs.append(s.id)
-            let ocr = (s.ocr_text ?? "").replacingOccurrences(of: "\n", with: " / ")
-            shotRefs.append(.init(ref: "S\(paths.count)", time: Daydream.hm(s.captured_at), sphere: sphere, ocr: String(ocr.prefix(120))))
+            let ocr = OCRLayout.flatten(s.ocr_text ?? "", budget: 120) ?? ""
+            shotRefs.append(.init(ref: "S\(paths.count)", time: Daydream.hm(s.captured_at), sphere: sphere, ocr: ocr))
         }
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
                                          facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs, imagePaths: paths)

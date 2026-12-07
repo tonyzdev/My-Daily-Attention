@@ -74,15 +74,19 @@ public struct Fingerprint: Sendable, Equatable {
 }
 
 public enum OCR {
-    /// Vision text recognition (zh-Hans + en). Returns lines top-to-bottom.
+    /// Vision text recognition (zh-Hans + en), grouped into regions (OCRLayout's stored form).
     public static func text(_ img: CGImage) -> String {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.recognitionLanguages = ["zh-Hans", "en-US"]
         req.usesLanguageCorrection = true
         try? VNImageRequestHandler(cgImage: img, options: [:]).perform([req])
-        let obs = (req.results ?? []).sorted { $0.boundingBox.minY > $1.boundingBox.minY }
-        return obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        let boxes = (req.results ?? []).compactMap { o -> OCRLayout.Box? in
+            guard let s = o.topCandidates(1).first?.string else { return nil }
+            let r = o.boundingBox   // Vision: normalised, origin bottom-left
+            return OCRLayout.Box(s, x: r.minX, y: 1 - r.maxY, w: r.width, h: r.height)
+        }
+        return OCRLayout.encode(OCRLayout.regions(boxes))
     }
 }
 
@@ -100,7 +104,9 @@ public actor ScreenshotPipeline {
         self.db = db; self.dir = dir; self.ocr = ocr
     }
 
-    public func process(_ img: CGImage, at: Date, bundleID: String?, quality: Double = 0.5) throws -> Outcome {
+    /// - ocrRect: the part of the image to read text from (the front window), normalised, origin top-left.
+    ///   The stored image stays the whole display.
+    public func process(_ img: CGImage, at: Date, bundleID: String?, ocrRect: CGRect? = nil, quality: Double = 0.5) throws -> Outcome {
         let fp = Fingerprint.of(img)
         let id = IDs.new()
         if let last, fp.isNearDuplicate(of: last.fp) {
@@ -112,7 +118,7 @@ public actor ScreenshotPipeline {
             }
             return Outcome(id: id, duplicate: true, ocrChars: 0)
         }
-        let text = ocr(img)
+        let text = ocr(Self.crop(img, ocrRect))
         let day = DayKey.string(for: at)
         let folder = dir.appendingPathComponent(day, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -130,6 +136,13 @@ public actor ScreenshotPipeline {
         }
         last = (id, fp)
         return Outcome(id: id, duplicate: false, ocrChars: text.count)
+    }
+
+    static func crop(_ img: CGImage, _ r: CGRect?) -> CGImage {
+        guard let r = r?.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), r.width > 0.05, r.height > 0.05 else { return img }
+        let px = CGRect(x: r.minX * Double(img.width), y: r.minY * Double(img.height),
+                        width: r.width * Double(img.width), height: r.height * Double(img.height)).integral
+        return img.cropping(to: px) ?? img
     }
 
     /// Delete original images older than `keep` (default 7 days). Deletion is appended to
