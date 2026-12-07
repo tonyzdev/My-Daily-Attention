@@ -50,7 +50,7 @@ struct SubtitleView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button { dayOffset -= 1 } label: { Image(systemName: "chevron.left") }
-                Text(Fmt.dateBar(dayStart) + (dayOffset == 0 ? "（今天）" : "")).font(Theme.mono(12)).frame(minWidth: 130)
+                Text(Fmt.dateBar(dayStart) + (dayOffset == 0 ? "（今天）" : "")).font(Theme.num(.title)).frame(minWidth: 130)
                 Button { dayOffset += 1 } label: { Image(systemName: "chevron.right") }.disabled(dayOffset >= 0)
                 TextField("搜索 App、标题、工作线", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
                 Toggle("隐藏离开", isOn: $hideAway).toggleStyle(.checkbox)
@@ -66,16 +66,16 @@ struct SubtitleView: View {
                 ScrollViewReader { proxy in
                     List(shown) { r in
                         HStack(alignment: .top, spacing: 8) {
-                            Text("\(Fmt.hm(r.start))–\(Fmt.hm(r.end))").font(Theme.mono(11)).foregroundStyle(.secondary)
-                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.mono(10)).foregroundStyle(.tertiary).frame(width: 46, alignment: .trailing)
+                            Text("\(Fmt.hm(r.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(.secondary)
+                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(.tertiary).frame(width: 46, alignment: .trailing)
                             RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : Theme.sphere(r.colorToken)).frame(width: 4)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(r.text).font(.system(size: 12)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
+                                Text(r.text).font(Theme.font(.title)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
                                 if let n = r.sphereName {
                                     Text(n + (r.source == "rule_live" ? "（粗略，待 AI 归线）" : r.source == "daydream" ? "（日梦）" : ""))
-                                        .font(.system(size: 10)).foregroundStyle(Theme.sphere(r.colorToken))
+                                        .font(Theme.font(.caption)).foregroundStyle(Theme.sphere(r.colorToken))
                                 } else if !r.isAway {
-                                    Text("未归线").font(.system(size: 10)).foregroundStyle(.tertiary)
+                                    Text("未归线").font(Theme.font(.caption)).foregroundStyle(.tertiary)
                                 }
                             }
                         }
@@ -86,7 +86,7 @@ struct SubtitleView: View {
                 }
             }
             Text("字幕由窗口片段和截图 OCR 生成，和 AI 归线时看到的一样；进行中的一段每分钟写入一次。")
-                .font(.system(size: 10)).foregroundStyle(.tertiary).padding(6)
+                .font(Theme.font(.caption)).foregroundStyle(.tertiary).padding(6)
         }
         .frame(minWidth: 560, minHeight: 360)
         .task(id: dayOffset) { await load() }
