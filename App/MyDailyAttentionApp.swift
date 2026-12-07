@@ -197,6 +197,7 @@ final class AppModel {
         var d = s.tabTitle ?? s.windowTitle
         if d == app { d = nil }
         if PrivacyRules.isSensitive(s.bundleID) { d = nil }
+        if let w = s.workspace { d = (ClaudeSessionIndex.sessionTitle(fromWindowTitle: d) ?? d ?? "") + " · " + w }
         if s.watching { d = "看视频" + (d.map { " · " + $0 } ?? "") }
         return .init(app: app, detail: d)
     }
@@ -436,7 +437,7 @@ final class AppModel {
                 try await core.start()
             }
             aiPaused = core?.settings.get(SettingKey.aiPaused, default: false) ?? false
-            if isDemo { recording = true; recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention - Claude Code") }
+            if isDemo { recording = true; recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention") }
             if let st = core?.settings {
                 let d = DaydreamSettings.load(st)
                 ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes

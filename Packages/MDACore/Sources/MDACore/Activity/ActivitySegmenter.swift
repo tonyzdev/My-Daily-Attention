@@ -17,6 +17,8 @@ public struct ActivitySample: Sendable, Equatable {
     public var mediaPlaying: Bool
     /// Key presses since the previous sample (count only; which keys is never recorded).
     public var keys: Int = 0
+    /// Claude Code session's folder name ("a-share-quant"), from the desktop app's session list.
+    public var workspace: String?
     public init(at: Date, bundleID: String?, appName: String?, windowTitle: String? = nil, url: String? = nil,
                 tabTitle: String? = nil, idleSeconds: Double = 0, locked: Bool = false, fullScreen: Bool = false,
                 mouse: [Double]? = nil, mediaPlaying: Bool = false) {
@@ -165,6 +167,7 @@ public struct ActivitySegmenter: Sendable {
         if o.watched { extra["watching"] = "1" }
         if o.keys > 0 { extra["keys"] = "\(o.keys)" }
         if let m = o.sample.mouse, m.count == 2 { extra["mouse"] = "\(Int(m[0])),\(Int(m[1]))" }
+        if let w = o.sample.workspace { extra["workspace"] = w }
         switch o.key {
         case .away(let r):
             return SegmentDraft(start: o.start, end: end, bundleID: nil, appName: nil, windowTitle: nil, url: nil, tabTitle: nil,

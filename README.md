@@ -11,7 +11,7 @@
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
 ![SwiftUI](https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-0A84FF)
 ![Local first](https://img.shields.io/badge/data-local--first-34C759)
-![Tests](https://img.shields.io/badge/tests-62%20passing-34C759)
+![Tests](https://img.shields.io/badge/tests-64%20passing-34C759)
 
 </div>
 
