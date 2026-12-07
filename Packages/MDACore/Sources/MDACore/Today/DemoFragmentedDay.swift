@@ -158,6 +158,26 @@ public enum DemoFragmentedDay {
             }
             try Inbox.entry(forText: "播客第 3 期的剪辑时间线草稿", source: "demo", now: now.addingTimeInterval(-8))!.insert(db)
 
+            // Completions: one ticked by clicking ○, one ticked because the user typed that it was done.
+            func doneStep(_ tok: String, _ text: String, created: Double, done: Double, entry: String?) throws {
+                guard done < nowH else { return }
+                try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, done_at, done_entry_id) VALUES (?,?,?,?,?,?)",
+                               arguments: [IDs.new(), ids[tok], text, t(created), t(done), entry])
+            }
+            try doneStep("s6", "整理回测样本", created: 9, done: 15.4, entry: nil)
+            if 11.3 < nowH {
+                let said = Entry(createdAt: Date(timeIntervalSince1970: t(11.3)), kind: .text, text: "导师的邮件回了", source: "demo")
+                try said.insert(db)
+                try db.execute(sql: """
+                    INSERT INTO entry_tidies (id, derivation_id, entry_id, sphere_id, material_type, title, summary, tags)
+                    VALUES (?,?,?,?,'task','导师邮件已回复','导师邮件已回复','[]')
+                    """, arguments: [IDs.new(), tidy.id, said.id, ids["s3"]])
+                try doneStep("s3", "回复导师邮件", created: 8.7, done: 11.3, entry: said.id)
+            }
+            // Last night's review thinks the Kaggle competition may be over: a question, nothing archived.
+            try SphereStore.addCheck(db, sphere: ids["s2"]!, kind: "maybe_done", evidence: "排行榜页显示「Competition ended」，之后没有新提交（R54）",
+                                     source: "daydream:demo", now: d0)
+
             // Last night's morning report.
             let rows: [MorningReport.Row] = [
                 .init(name: "ARC 论文复现", status: "active", planned_min: 180, actual_min: 104, longest_min: 21, switch_aways: 14),
@@ -201,7 +221,8 @@ public enum DemoFragmentedDay {
                     .init(id: "demo-p1", task: "DaydreamPlan", model: "gpt-6.2-astra/high", seconds: 15, status: "ok"),
                     .init(id: "demo-p2", task: "DaydreamPlan", model: "gpt-6.2-astra/high", seconds: 13, status: "ok"),
                 ],
-                wallSeconds: 263, archiveDir: nil)
+                wallSeconds: 263, archiveDir: nil,
+                lineChecks: ["「Kaggle 竞赛」看起来已经完成了？（排行榜页显示「Competition ended」，之后没有新提交（R54））"])
             try db.execute(sql: "INSERT INTO daydream_reports (id, day, created_at, report_json, shown_at) VALUES (?,?,?,?,?)",
                            arguments: [IDs.new(), yesterday, d0.unix + 1.2 * 3600, try JSON.string(report), d0.unix + 8 * 3600])
         }

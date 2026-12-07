@@ -113,37 +113,107 @@ struct RightColumn: View {
     let model: AppModel
     let snap: TodaySnapshot
     var body: some View {
+        // Record of the viewed day (follows the left timeline); proposals, checks, shelf and paste box are "now".
+        let day = model.timelineSnapshot(today: snap)
+        let off = model.viewOffset
+        let cards = Self.cards(day: day, off: off)
+        let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                SectionLabel(left: "今天到目前为止（记录值）")
+                SectionLabel(left: off == 0 ? "今天到目前为止（记录值）" : off > 0 ? "\(Fmt.dateBar(day.dayStart)) · 计划" : "\(Fmt.dateBar(day.dayStart)) 的记录值")
                 HStack(spacing: 6) {
-                    StatTile(value: Fmt.hours(snap.stats.atComputerSeconds), label: "在电脑前")
-                    StatTile(value: Fmt.minutes(snap.stats.longestRunSeconds), label: "最长连续段")
-                    StatTile(value: "\(snap.stats.switches)", label: "工作线切换")
+                    StatTile(value: off > 0 ? "—" : Fmt.hours(day.stats.atComputerSeconds), label: "在电脑前")
+                    StatTile(value: off > 0 ? "—" : Fmt.minutes(day.stats.longestRunSeconds), label: "最长连续段")
+                    StatTile(value: off > 0 ? "—" : "\(day.stats.switches)", label: "工作线切换")
                 }
             }
-            SectionLabel(left: "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)", right: "计划 ┃ 实际").padding(.bottom, -6)
+            .contentTransition(.numericText())
+            SectionLabel(left: off == 0 ? "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)",
+                         right: "计划 ┃ 实际").padding(.bottom, -6)
             // Up to 10 lines: the cards scroll when they don't fit.
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(snap.active) { SphereCardView(model: model, card: $0) }
+                    ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0) }
+                    if !untouched.isEmpty {
+                        Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
+                            .font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(2)
+                    }
                 }
+                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
             }
             .scrollIndicators(.automatic)
-            .frame(maxHeight: snap.active.count > 3 ? .infinity : nil)
-            .fixedSize(horizontal: false, vertical: snap.active.count <= 3)
+            .frame(maxHeight: cards.count > 3 ? .infinity : nil)
+            .fixedSize(horizontal: false, vertical: cards.count <= 3)
             .layoutPriority(1)
-            if snap.active.isEmpty {
+            if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(.system(size: 11)).foregroundStyle(Theme.faint)
             }
+            ForEach(snap.checks) { CheckRow(model: model, check: $0) }
             ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
             ParkedLine(model: model, snap: snap)
             Spacer(minLength: 0)
-            CaptureArea(model: model, snap: snap)
+            if let u = model.undo {
+                UndoBar(offer: u) { model.performUndo() }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.undo?.id)
         .padding(.horizontal, 12).padding(.top, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Today: the active lines. Another day: every line that had plan, activity or a ticked step that day
+    /// (incl. since-shelved or completed ones), most time first; planned-but-untouched lines stay (that's the mismatch).
+    static func cards(day: TodaySnapshot, off: Int) -> [SphereCard] {
+        if off == 0 { return day.active }
+        let all = (day.active + day.dayLines).filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty }
+        return all.sorted { off > 0 ? $0.plannedSeconds > $1.plannedSeconds : ($0.actualSeconds, $0.plannedSeconds) > ($1.actualSeconds, $1.plannedSeconds) }
+    }
+}
+
+struct UndoBar: View {
+    let offer: AppModel.UndoOffer
+    let action: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.sphere("s3"))
+            Text(offer.text).foregroundStyle(Theme.ink).lineLimit(1)
+            Spacer(minLength: 4)
+            Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
+        }
+        .font(.system(size: 11))
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Capsule().fill(Color.black.opacity(0.45)))
+    }
+}
+
+/// "Is this line over?" — from what the user said, or the nightly review. Nothing changes until answered.
+struct CheckRow: View {
+    let model: AppModel
+    let check: SphereCheck
+    var body: some View {
+        let title = switch check.kind {
+        case "said_done": "你说「\(check.sphereName)」结束了"
+        case "maybe_done": "「\(check.sphereName)」看起来已经完成了？"
+        default: "「\(check.sphereName)」还在进行吗？"
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            Text("依据：" + check.evidence).font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(2)
+            HStack(spacing: 5) {
+                if check.kind == "stale" {
+                    Button("在等") { model.answerCheck(check, .waiting) }.buttonStyle(MiniButton(color: Theme.dim))
+                }
+                Button("还在做") { model.answerCheck(check, .ongoing) }.buttonStyle(MiniButton(color: Theme.dim))
+                Button("搁置") { model.answerCheck(check, .shelved) }.buttonStyle(MiniButton(color: Theme.dim))
+                Spacer()
+                Button("完成归档") { model.answerCheck(check, .completed) }.buttonStyle(MiniButton(color: Theme.sphere("s3")))
+            }
+        }
+        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.sphere("s3").opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
     }
 }
 
@@ -219,22 +289,29 @@ struct StatTile: View {
 struct SphereCardView: View {
     let model: AppModel
     let card: SphereCard
+    var isToday = true
     @State private var dropTarget = false
     var body: some View {
         let c = Theme.sphere(card.colorToken)
+        let current = isToday && card.isCurrent
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(card.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                if card.isCurrent { Text("● 现在").font(.system(size: 10)).foregroundStyle(Theme.now) }
-            }
-            if let step = card.nextStep {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if let sid = card.nextStepID {
-                        Button { model.completeStep(sid) } label: { Image(systemName: "circle").font(.system(size: 9)) }
-                            .buttonStyle(.plain).foregroundStyle(Theme.faint).help("勾掉（完成）")
-                    }
-                    Text("下一步（你写的）：\(step)").font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(2)
+                if current { Text("● 现在").font(.system(size: 10)).foregroundStyle(Theme.now) }
+                if card.status != "active" {
+                    Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
+                        .font(.system(size: 9.5)).foregroundStyle(Theme.dim)
+                        .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Color.white.opacity(0.07)))
                 }
+            }
+            // Ticked on this day (today: the last two, so "done" stays visible instead of the card looking empty).
+            ForEach(isToday ? Array(card.doneSteps.prefix(2)) : card.doneSteps) { d in
+                DoneStepRow(step: d, color: c)
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity))
+            }
+            if isToday, let step = card.nextStep, let sid = card.nextStepID {
+                StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
+                    .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
             }
             HStack(spacing: 6) {
                 Text(card.plannedSeconds > 0 ? Fmt.hours(card.plannedSeconds) : "—")
@@ -244,17 +321,68 @@ struct SphereCardView: View {
             }
             .font(.system(size: 10)).foregroundStyle(Theme.faint)
         }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.doneSteps)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.nextStepID)
         .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : card.isCurrent ? c.opacity(0.10) : .clear)
+        .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : current ? c.opacity(0.10) : .clear)
         .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 8, topTrailingRadius: 8))
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 3) }
-        .contextMenu { Button("搁置这条线") { model.shelveSphere(card.id) } }
+        .opacity(card.status == "active" ? 1 : 0.75)
+        .contextMenu {
+            if card.status == "active" || card.status == "shelved" {
+                Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
+            }
+            if card.status == "active" { Button("搁置这条线") { model.shelveSphere(card.id) } }
+        }
         // Drop a shelved line here: it comes in, this one goes to the shelf.
         .dropDestination(for: String.self) { ids, _ in
-            guard let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
+            guard isToday, let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
             model.activateSphere(id, replacing: card.id); return true
-        } isTargeted: { dropTarget = $0 }
+        } isTargeted: { dropTarget = isToday && $0 }
+    }
+}
+
+/// An open next step: click the circle → it fills with a tick, the text is struck through, then it is completed
+/// (an undo bar appears for a few seconds).
+struct StepRow: View {
+    let model: AppModel
+    let stepID: String
+    let text: String
+    let color: Color
+    @State private var ticked = false
+    @State private var hover = false
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Button {
+                guard !ticked else { return }
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { ticked = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { model.completeStep(stepID, text: text) }
+            } label: {
+                Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(ticked ? color : hover ? Theme.ink : Theme.faint)
+                    .scaleEffect(ticked ? 1.15 : 1)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover { hover = $0 }.help("做完了，勾掉")
+            Text("下一步：\(text)").font(.system(size: 11)).foregroundStyle(ticked ? Theme.faint : Theme.dim)
+                .strikethrough(ticked, color: Theme.faint).lineLimit(2)
+        }
+    }
+}
+
+struct DoneStepRow: View {
+    let step: DoneStep
+    let color: Color
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(color.opacity(0.8)).frame(width: 16)
+            Text(step.text).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
+            Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.mono(9.5)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
+        }
+        .font(.system(size: 10.5))
     }
 }
 
@@ -300,6 +428,7 @@ struct ParkedLine: View {
                         if s.unseen > 0 { Text(" \(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.mono(10)) }
                     }
                     if !snap.shelved.isEmpty { Text(open ? "  ▾" : "  ›") }
+                    if snap.completedCount > 0 { Text("   已完成 \(snap.completedCount)") }
                 }
                 .lineLimit(1).contentShape(Rectangle())
             }
@@ -330,18 +459,33 @@ struct ParkedLine: View {
 struct CaptureArea: View {
     let model: AppModel
     let snap: TodaySnapshot
+    /// The viewed day: its pasted material is listed; the box always pastes into today.
+    var day: TodaySnapshot
+    var isToday = true
     @State private var pulse = false
     @State private var draft = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -12).padding(.bottom, 4)
-            ForEach(snap.recent.reversed()) { r in
+            if !isToday, day.recent.isEmpty {
+                Text("这天没有粘贴的内容").font(.system(size: 10)).foregroundStyle(Theme.faint)
+            }
+            ForEach(day.recent.reversed()) { r in
                 HStack(spacing: 4) {
                     Text(Fmt.hm(r.at)).font(Theme.mono(9.5)).foregroundStyle(Theme.faint)
-                    Text(r.sphereName.map { "→「\($0)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")" } ?? "→ 未归线")
-                        .foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                    Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
-                    if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
+                    if let d = r.completed.first {
+                        // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
+                        Text("✓ 完成「\(d.text)」").foregroundStyle(Theme.sphere("s3")).lineLimit(1)
+                        Spacer(minLength: 2)
+                        if isToday, r.completed.count == 1 {
+                            Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                        }
+                    } else {
+                        Text(r.sphereName.map { "→「\($0)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")" } ?? "→ 未归线")
+                            .foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                        Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
+                        if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
+                    }
                 }
                 .font(.system(size: 10))
             }
@@ -354,7 +498,7 @@ struct CaptureArea: View {
                 }
             }
             if let e = model.inboxError { Text(e).font(.system(size: 10)).foregroundStyle(Theme.now).lineLimit(2) }
-            TextField("粘贴想法、链接、图片…  ⌘V", text: $draft, axis: .vertical)
+            TextField(isToday ? "粘贴想法、链接、图片，或写「…做完了」 ⌘V" : "粘贴到今天…  ⌘V", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...4)
                 .font(.system(size: 11)).foregroundStyle(Theme.ink)
                 .padding(.horizontal, 10).padding(.vertical, 8)

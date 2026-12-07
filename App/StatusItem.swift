@@ -41,6 +41,7 @@ final class StatusItemController: NSObject {
 struct StatusMenu: View {
     @Bindable var model: AppModel
     let widget: WidgetController
+    @State private var theme = ThemeStore.shared
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
 
@@ -58,9 +59,16 @@ struct StatusMenu: View {
             Text("小组件").font(.caption).foregroundStyle(.secondary)
             Toggle("显示小组件", isOn: $model.widgetVisible).onChange(of: model.widgetVisible) { widget.show() }
             HStack {
-                Text("不透明度")
+                Text("整体不透明度")
                 Slider(value: $model.opacity, in: 0.3...1).onChange(of: model.opacity) { widget.applyPrefs() }
             }
+            .help("文字、色块和背景一起变淡")
+            HStack {
+                Text("只调背景")
+                Slider(value: $theme.bgOpacity, in: 0...1)
+                Toggle("毛玻璃", isOn: $theme.bgBlur).toggleStyle(.checkbox)
+            }
+            .help("文字和色块保持不变，只让背景变透明。想完全透出桌面，把毛玻璃也关掉。")
             Picker("层级", selection: $model.layer) {
                 ForEach(WidgetLayer.allCases) { Text($0.title).tag($0) }
             }

@@ -37,11 +37,13 @@ struct TimelineCanvas: View {
                 ctx.fill(p, with: .color(Color(hex: 0x7AA2FF, alpha: 0.14)))
             }
 
-            // Ticks every 2 h.
+            // Ticks every 2 h. An hour label the now arrow/line would cross is left out (the arrow says the time).
+            let nowYForLabels: CGFloat? = isToday ? y(min(max(snap.now.timeIntervalSince(snap.dayStart) / 3600, Self.startHour), Self.endHour)) : nil
             for h in stride(from: Self.startHour, through: Self.endHour, by: 2) {
                 let yy = y(h)
                 var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
                 ctx.stroke(line, with: .color(.white.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                if let ny = nowYForLabels, ny > yy - 8, ny < yy + 20 { continue }
                 if h < Self.endHour {
                     ctx.draw(Text(String(format: "%02d:00", Int(h))).font(Theme.mono(10)).foregroundStyle(Theme.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
@@ -64,13 +66,7 @@ struct TimelineCanvas: View {
                 }
                 ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
                 if b.source == "user" { ctx.stroke(shape, with: .color(Theme.ink.opacity(0.7)), lineWidth: 1) }
-                if let t = b.title, !t.isEmpty, rect.height >= 12 {
-                    ctx.drawLayer { l in
-                        l.clip(to: shape)
-                        l.draw(Text(t).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Theme.blockText),
-                               at: CGPoint(x: rect.minX + 4, y: rect.minY + 2), anchor: .topLeading)
-                    }
-                }
+                // No text in blocks: the lanes are too narrow for it; colour says which line.
             }
             for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4, opacity: 0.95) }
             for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2, opacity: 0.8) }

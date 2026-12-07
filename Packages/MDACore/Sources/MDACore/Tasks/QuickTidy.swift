@@ -5,7 +5,7 @@ import GRDB
 /// step only if the user explicitly wrote one. Reads the profile from day one.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v2"
+    public static let promptVersion = "quick_tidy.v3"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -17,10 +17,13 @@ public struct QuickTidy: LLMTask {
         public var imageIndex: Int?
     }
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
+    /// An open next step the user wrote earlier (so "做完了 X" can tick it off).
+    public struct StepRef: Codable, Sendable { public var id: String; public var sphere_id: String; public var text: String }
     public struct Input: Codable, Sendable {
         public var now: String
         public var items: [Item]
         public var spheres: [SphereRef]
+        public var openSteps: [StepRef] = []
         public var profile: [String]
         public var imagePaths: [String]
     }
@@ -34,6 +37,10 @@ public struct QuickTidy: LLMTask {
         public var next_step: String?
         public var tags: [String]
         public var content_read: Bool
+        /// Open steps this entry explicitly says are done. Optional only so older archived outputs still decode.
+        public var completed_step_ids: [String]? = nil
+        /// The user explicitly says the whole line is finished (asks them to confirm; never applied directly).
+        public var completes_sphere_id: String? = nil
     }
     public struct Output: Codable, Sendable { public var items: [OutItem] }
 
@@ -48,7 +55,7 @@ public struct QuickTidy: LLMTask {
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["entry_id","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read"],
+            "required": ["entry_id","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id"],
             "properties": {
               "entry_id": {"type": "string"},
               "sphere_id": {"type": ["string","null"], "description": "id of an existing sphere, or null"},
@@ -58,7 +65,9 @@ public struct QuickTidy: LLMTask {
               "summary": {"type": "string"},
               "next_step": {"type": ["string","null"], "description": "only if the user explicitly wrote a next step"},
               "tags": {"type": "array", "items": {"type": "string"}},
-              "content_read": {"type": "boolean", "description": "true only if you actually opened the link / looked at the image"}
+              "content_read": {"type": "boolean", "description": "true only if you actually opened the link / looked at the image"},
+              "completed_step_ids": {"type": "array", "items": {"type": "string"}, "description": "ids from open_steps the user explicitly says are done"},
+              "completes_sphere_id": {"type": ["string","null"], "description": "only if the user explicitly says the whole line is finished"}
             }
           }
         }
@@ -79,10 +88,16 @@ public struct QuickTidy: LLMTask {
         4. next_step：只有用户在内容里明确写了自己的下一步才提取，否则为 null。不要替用户编下一步。
         5. 每个输入条目恰好输出一项，entry_id 原样返回。
         6. 优先归到已有的线（包括 status 为 proposed 的待确认线），不要为相近的内容重复提议新线。
+        7. completed_step_ids：用户明确说某件事已经做完（"做完了""已回复""交了""搞定"等），且对应下面"未完成的下一步"里的某一条时，填那条的 id。
+           只填用户明说完成的；"在做""准备做""明天做"都不算。对不上任何一条时给 []。这种内容照常归线、写 title。
+        8. completes_sphere_id：只有用户明确说整条工作线结束了（例如"比赛结束了""论文投出去了，这条线完了"），才填那条线的 id，否则 null。
+           只做完一个下一步不算整条线结束。
 
         现在（北京时间）：\(input.now)
         已有工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
+        未完成的下一步：
+        \(input.openSteps.isEmpty ? "（无）" : ((try? JSON.string(input.openSteps)) ?? "[]"))
         偏好档案（参考）：
         \(input.profile.isEmpty ? "（暂无）" : input.profile.map { "- \($0)" }.joined(separator: "\n"))
         粘贴内容：
@@ -104,13 +119,17 @@ public struct QuickTidyJob: JobHandler {
     public init(db: AppDatabase, runner: LLMRunner) { self.db = db; self.runner = runner }
 
     public func handle(_ job: Job) async throws -> String? {
-        let (entries, spheres, facts) = try await db.writer.read { db in
+        let (entries, spheres, facts, steps) = try await db.writer.read { db in
             let entries = try Entry.fetchAll(db, sql: """
                 SELECT * FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies) ORDER BY created_at LIMIT 20
                 """)
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status IN ('active','shelved','proposed') ORDER BY created_at")
             let facts = try String.fetchAll(db, sql: "SELECT statement FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
-            return (entries, spheres, facts)
+            let steps = try Row.fetchAll(db, sql: """
+                SELECT n.id, n.sphere_id, n.text FROM next_steps n JOIN spheres s ON s.id = n.sphere_id
+                WHERE n.done_at IS NULL AND s.status IN ('active','shelved') ORDER BY n.created_at
+                """).map { QuickTidy.StepRef(id: $0["id"], sphere_id: $0["sphere_id"], text: $0["text"]) }
+            return (entries, spheres, facts, steps)
         }
         guard !entries.isEmpty else { return "nothing to tidy" }
         // Upload copies: long edge ≤ 1280 px, JPEG, next to the original (original never leaves the Mac).
@@ -129,6 +148,7 @@ public struct QuickTidyJob: JobHandler {
             now: BeijingTime.iso(Date()),
             items: entries.map { .init(entryId: $0.id, kind: $0.kind.rawValue, text: $0.text, url: $0.url, imageIndex: index[$0.id]) },
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
+            openSteps: steps,
             profile: facts,
             imagePaths: uploads)
         let result = try await runner.run(QuickTidy(), input, jobID: job.id)
@@ -171,6 +191,16 @@ public struct QuickTidyJob: JobHandler {
                               proposedSphereName: item.proposed_sphere_name, materialType: item.material_type,
                               title: item.title, summary: item.summary, nextStep: item.next_step,
                               tags: try JSON.string(item.tags + (item.content_read || !hasContent[item.entry_id, default: false] ? [] : ["未读到内容"]))).insert(db)
+                // The user said something is done: tick off those open steps (undoable in the widget).
+                for stepID in Set(item.completed_step_ids ?? []) {
+                    try db.execute(sql: "UPDATE next_steps SET done_at = ?, done_entry_id = ? WHERE id = ? AND done_at IS NULL",
+                                   arguments: [now.unix, item.entry_id, stepID])
+                }
+                // …or that a whole line is over: ask (never archive on the AI's reading alone).
+                if let lid = item.completes_sphere_id, validSphere.contains(lid),
+                   spheres.first(where: { $0.id == lid }).map({ $0.status == .active || $0.status == .shelved }) == true {
+                    try SphereStore.addCheck(db, sphere: lid, kind: "said_done", evidence: item.title, source: "entry:\(item.entry_id)", now: now)
+                }
                 if let step = item.next_step?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
                     try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, source_entry_id) VALUES (?, ?, ?, ?, ?)",
                                    arguments: [IDs.new(), sphereID, step, now.unix, item.entry_id])
