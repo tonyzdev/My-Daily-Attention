@@ -43,16 +43,19 @@ struct TimelineCanvas: View {
                 let yy = y(h)
                 var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
                 ctx.stroke(line, with: .color(.white.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                if let ny = nowYForLabels, ny > yy - 8, ny < yy + 20 { continue }
+                if let ny = nowYForLabels, ny > yy - 8, ny < yy + 32 { continue }   // arrow line or the time label above it
                 if h < Self.endHour {
-                    ctx.draw(Text(String(format: "%02d:00", Int(h))).font(Theme.mono(10)).foregroundStyle(Theme.faint),
+                    ctx.draw(Text(String(format: "%02d:00", Int(h))).font(Theme.num(.caption)).foregroundStyle(Theme.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
                 }
             }
 
             func drawBlock(_ b: TimelineBlock, x: CGFloat, w: CGFloat, radius: CGFloat, opacity: Double) {
-                let top = yd(b.start) + 1
-                let rect = CGRect(x: x, y: top, width: w, height: max(2, yd(b.end) - yd(b.start) - 1))
+                // A very short run still gets 2 pt to stay visible, but it grows upward from its end, so nothing
+                // is ever drawn past the moment it ended (in particular, below the now line).
+                let bottom = yd(b.end)
+                let top = min(yd(b.start) + 1, bottom - 2)
+                let rect = CGRect(x: x, y: top, width: w, height: bottom - top)
                 let shape = Path(roundedRect: rect, cornerRadius: radius)
                 if b.isAway {
                     ctx.drawLayer { l in
@@ -95,8 +98,9 @@ struct TimelineCanvas: View {
             var tri = Path()
             tri.move(to: CGPoint(x: 0, y: ny - 6)); tri.addLine(to: CGPoint(x: 9, y: ny)); tri.addLine(to: CGPoint(x: 0, y: ny + 6)); tri.closeSubpath()
             ctx.fill(tri, with: .color(Theme.now))
-            ctx.draw(Text(Fmt.hm(snap.now)).font(Theme.mono(10, .semibold)).foregroundStyle(Theme.now),
-                     at: CGPoint(x: W - 8, y: ny - 3), anchor: .bottomTrailing)
+            // Time on the left, just above the arrow (the right edge is where the white curve runs).
+            ctx.draw(Text(Fmt.hm(snap.now)).font(Theme.num(.caption, .semibold)).foregroundStyle(Theme.now),
+                     at: CGPoint(x: 2, y: ny - 7), anchor: .bottomLeading)
         }
     }
 }
