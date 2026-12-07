@@ -64,12 +64,13 @@ final class Screenshotter {
         inFlight = true
         let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
         let bundle = front?.bundleIdentifier
+        let ocrRect = front.flatMap { Self.frontWindowRect(pid: $0.processIdentifier, displayID: displayID) }
         let pipeline = self.pipeline
         Task.detached(priority: .utility) {
             let r: Result<ScreenshotPipeline.Outcome, Error>
             do {
                 let img = try await Self.capture(displayID: displayID)
-                r = .success(try await pipeline.process(img, at: Date(), bundleID: bundle))
+                r = .success(try await pipeline.process(img, at: Date(), bundleID: bundle, ocrRect: ocrRect))
             } catch { r = .failure(error) }
             await MainActor.run {
                 self.inFlight = false
@@ -94,6 +95,47 @@ final class Screenshotter {
         cfg.height = display.height * max(scale, 1)
         cfg.showsCursor = false
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+    }
+
+    /// The front app's focused window on that display, normalised to the display (origin top-left), so OCR
+    /// reads that window only — not the menu bar, the clock or windows behind it. nil: read the whole image.
+    static func frontWindowRect(pid: pid_t, displayID: CGDirectDisplayID) -> CGRect? {
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }   // our own windows aren't in the image
+        var frame: CGRect?
+        if AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            var w: AnyObject?, p: AnyObject?, s: AnyObject?
+            if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success, let win = w {
+                let e = win as! AXUIElement
+                var pt = CGPoint.zero, sz = CGSize.zero
+                if AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &p) == .success,
+                   AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &s) == .success,
+                   AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) {
+                    frame = CGRect(origin: pt, size: sz)   // global, top-left origin (same as CG)
+                }
+            }
+        }
+        let db = CGDisplayBounds(displayID)
+        if frame == nil || frame!.width < 200 || frame!.height < 150 {
+            // The front app's own window; failing that (a player with no window up front, …) the topmost
+            // normal window on this display — what the user is looking at. List order is front to back.
+            let me = ProcessInfo.processInfo.processIdentifier
+            let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]) ?? []
+            let wins: [(pid: Int32, r: CGRect)] = list.compactMap { w in
+                guard let p = w[kCGWindowOwnerPID as String] as? Int32, p != me, (w[kCGWindowLayer as String] as? Int) == 0,
+                      (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                      let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d),
+                      r.width >= 200, r.height >= 150, r.intersects(db) else { return nil }
+                return (p, r)
+            }
+            frame = (wins.first { $0.pid == pid } ?? wins.first)?.r
+        }
+        guard let f = frame else { return nil }
+        guard db.width > 0, db.height > 0 else { return nil }
+        let r = CGRect(x: (f.minX - db.minX) / db.width, y: (f.minY - db.minY) / db.height,
+                       width: f.width / db.width, height: f.height / db.height).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        return r.isNull || r.width < 0.05 || r.height < 0.05 ? nil : r
     }
 
     static func targetScreen(frontPID: pid_t?) -> NSScreen {
