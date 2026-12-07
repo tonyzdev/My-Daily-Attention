@@ -1,0 +1,41 @@
+name: MyDailyAttention
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+packages:
+  MDACore:
+    path: Packages/MDACore
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    ENABLE_HARDENED_RUNTIME: NO
+targets:
+  MyDailyAttention:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - package: MDACore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: My Daily Attention
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSUIElement: true
+        LSMinimumSystemVersion: "27.0"
+        NSAppleEventsUsageDescription: 读取浏览器（ego lite）当前标签页的标题和网址，用于记录你在做什么。
+        NSScreenCaptureUsageDescription: 定时截屏并在本机识别文字，用于判断活动归属。
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    entitlements:
+      path: App/MyDailyAttention.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MDA_BUNDLE_ID)
+        PRODUCT_NAME: MyDailyAttention

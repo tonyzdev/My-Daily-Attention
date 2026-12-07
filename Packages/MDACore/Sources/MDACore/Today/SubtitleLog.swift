@@ -1,0 +1,35 @@
+import Foundation
+import GRDB
+
+/// "字幕" for one day as the user can read it: the same lines the AI sees (recomputed from raw segments + OCR),
+/// each with the attribution currently in effect at its midpoint (daydream > quick > live rule).
+public struct SubtitleLogRow: Sendable, Equatable, Identifiable {
+    public var id: Int
+    public var start: Date
+    public var end: Date
+    public var text: String
+    public var sphereName: String?
+    public var colorToken: String?
+    public var isAway: Bool
+    public var source: String?
+}
+
+public enum SubtitleLog {
+    public static func day(_ db: Database, dayStart: Date, now: Date) throws -> [SubtitleLogRow] {
+        let d0 = dayStart.unix, d1 = d0 + 86_400
+        let to = min(d1, now.unix)
+        guard to > d0 else { return [] }
+        let lines = try Daydream.dayLines(db, from: d0, to: to)
+        let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: to - 1))
+        var names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
+        names[Leisure.id] = Leisure.name
+        return lines.map { l in
+            let mid = (l.start + l.end) / 2
+            let b = snap.actual.first { $0.start.unix <= mid && mid < $0.end.unix }
+            let away = l.text.hasPrefix("【离开")
+            return SubtitleLogRow(id: l.i, start: Date(timeIntervalSince1970: l.start), end: Date(timeIntervalSince1970: l.end),
+                                  text: l.text, sphereName: away ? nil : b?.sphereId.flatMap { names[$0] },
+                                  colorToken: away ? nil : b?.colorToken, isAway: away, source: b?.source)
+        }
+    }
+}

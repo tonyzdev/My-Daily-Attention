@@ -1,0 +1,9 @@
+// Public defaults: ad-hoc signing, placeholder bundle id. Anyone can build.
+// To sign with your own certificate (recommended: macOS keeps Accessibility / Screen Recording
+// grants only for a stable signature), copy Local.example.xcconfig to Local.xcconfig (git-ignored).
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+MDA_BUNDLE_ID = com.example.MyDailyAttention
+
+#include? "Local.xcconfig"

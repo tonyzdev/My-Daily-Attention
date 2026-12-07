@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>My Daily Attention · B+C 合并版</title>
+<style>
+  :root{
+    --ink:#ecebe6; --dim:#9a9a94; --faint:#5d5f63;
+    --glass:rgba(32,34,40,.74); --line:rgba(255,255,255,.08);
+    --now:#ff6b4a; --s1:#7aa2ff; --s2:#e78fb3; --s3:#8fd18b; --s4:#d8c27a;
+    --font:-apple-system,"SF Pro Text","PingFang SC",sans-serif; --mono:"SF Mono",ui-monospace,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font);color:var(--ink);
+    background:radial-gradient(1200px 700px at 20% 10%,#3a4a5e 0,#1d232c 45%,#121418 100%);min-height:100vh}
+  header,main,section{max-width:1280px;margin:auto;padding:0 40px}
+  header{padding-top:32px}
+  h1{font-size:22px;font-weight:600;margin:0 0 6px}
+  header p{color:var(--dim);margin:0;font-size:13px;line-height:1.6;max-width:860px}
+  main{display:flex;gap:28px;padding-top:24px;padding-bottom:24px;align-items:flex-start;flex-wrap:wrap}
+  .notes{flex:1 1 300px;display:flex;flex-direction:column;gap:14px;font-size:12.5px;line-height:1.65;color:var(--dim)}
+  .notes h3{color:var(--ink);font-size:13px;margin:0 0 2px}
+  .notes b{color:var(--ink);font-weight:600}
+
+  .widget{flex:none;width:520px;height:720px;border-radius:16px;background:var(--glass);backdrop-filter:blur(24px) saturate(1.3);
+    border:1px solid var(--line);box-shadow:0 20px 50px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden}
+  .bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim)}
+  .bar .date{font-family:var(--mono)} .sp{flex:1}
+  .chip{font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--dim);white-space:nowrap}
+  .chip.q{color:var(--s4)} .chip.rec::before{content:"● ";color:var(--now)}
+  .body{flex:1;display:flex;min-height:0}
+
+  .tl{position:relative;width:176px;flex:none;border-right:1px solid var(--line)}
+  .tick{position:absolute;left:0;right:0;font:10px var(--mono);color:var(--faint);padding-left:8px;border-top:1px dashed rgba(255,255,255,.05);height:0}
+  .tick span{position:relative;top:-7px}
+  .blk{position:absolute;border-radius:4px;font-size:9.5px;padding:2px 4px;line-height:1.2;overflow:hidden;color:#0f1115;font-weight:500}
+  .blk.plan{opacity:.95} .blk.act{opacity:.8;border-radius:2px}
+  .blk.off{background:repeating-linear-gradient(45deg,rgba(255,255,255,.06) 0 3px,transparent 3px 6px)!important}
+  .now{position:absolute;left:0;right:-6px;height:0;border-top:1.5px solid var(--now);z-index:5}
+  .now::before{content:"";position:absolute;left:-1px;top:-6px;border:6px solid transparent;border-left:9px solid var(--now)}
+  .now b{position:absolute;right:8px;top:-15px;font:600 10px var(--mono);color:var(--now)}
+  .curve{position:absolute;inset:0;pointer-events:none}
+  .lanehdr{position:absolute;top:3px;font-size:9px;color:var(--faint)}
+  .future{position:absolute;left:96px;right:44px;bottom:0;background:linear-gradient(transparent,rgba(0,0,0,.0));border-left:1px dashed rgba(255,255,255,.08)}
+
+  .col{flex:1;display:flex;flex-direction:column;min-width:0;padding:12px 12px 0;gap:10px;overflow:hidden}
+  .lbl{font-size:10px;letter-spacing:.08em;color:var(--faint);margin-bottom:4px;display:flex;justify-content:space-between}
+  .stat{display:flex;gap:6px}
+  .stat div{flex:1;background:rgba(255,255,255,.04);border-radius:8px;padding:6px 7px}
+  .stat b{display:block;font:600 14px var(--mono)} .stat span{font-size:9.5px;color:var(--faint)}
+  .sphere{border-left:3px solid var(--c);padding:6px 8px 6px 9px;display:flex;flex-direction:column;gap:3px;border-radius:0 8px 8px 0}
+  .sphere.cur{background:rgba(122,162,255,.10)}
+  .sphere .n{font-size:12px;font-weight:600;display:flex;gap:6px;align-items:center}
+  .sphere .n small{font-weight:400;font-size:10px;color:var(--now)}
+  .sphere .x{font-size:11px;color:var(--dim);line-height:1.45}
+  .sphere .x em{font-style:normal;color:var(--ink)}
+  .pa{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--faint)}
+  .pa .tr{flex:1;height:5px;border-radius:3px;background:rgba(255,255,255,.07);position:relative}
+  .pa .tr i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--c)}
+  .pa .tr u{position:absolute;top:-2px;bottom:-2px;width:1.5px;background:var(--ink);opacity:.6}
+  .tag{font-size:9px;padding:1px 5px;border-radius:4px;margin-left:4px;vertical-align:1px}
+  .tag.i{background:rgba(122,162,255,.2);color:var(--s1)} .tag.u{background:rgba(255,107,74,.18);color:var(--now)}
+  .parked{font-size:11px;color:var(--faint);border-top:1px dashed var(--line);padding-top:7px}
+  .capture{margin-top:auto;border-top:1px solid var(--line);padding:10px 0 12px;display:flex;flex-direction:column;gap:6px}
+  .input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:11px;color:var(--faint);background:rgba(0,0,0,.2)}
+  .qline{font-size:10px;color:var(--dim);display:flex;gap:6px;align-items:center}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--s4);animation:p 1.4s infinite} @keyframes p{50%{opacity:.3}}
+
+  section{display:flex;gap:28px;flex-wrap:wrap;padding-bottom:40px}
+  .card{flex:1 1 400px;background:var(--glass);border:1px solid var(--line);border-radius:16px;padding:18px 20px}
+  .card h3{margin:0 0 4px;font-size:15px} .card .sub{font-size:12px;color:var(--dim);margin:0 0 14px;line-height:1.6}
+  .rep p{font-size:12.5px;line-height:1.7;margin:0 0 10px}
+  .k{color:var(--dim);font-size:11px;margin-bottom:4px}
+  table{border-collapse:collapse;width:100%;font-size:11.5px;margin-bottom:12px}
+  td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left} th{color:var(--faint);font-weight:500;font-size:10px}
+  td i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
+  .bad{color:var(--now)} .good{color:var(--s3)}
+  .trace{font:11px/1.6 var(--mono);color:var(--dim);background:rgba(0,0,0,.25);border-radius:8px;padding:10px 12px;white-space:pre-wrap}
+  .mini{width:300px;border-radius:14px;background:var(--glass);border:1px solid var(--line);padding:12px 14px}
+  .mini .t{font-size:14px;font-weight:600;margin:4px 0} .meta{font-size:10px;color:var(--faint)}
+  .prog{height:4px;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:8px}
+  .prog i{display:block;height:100%;width:42%;background:var(--s1)}
+  .flow{display:flex;flex-direction:column;gap:8px;font-size:12px}
+  .flow div{display:flex;gap:10px;align-items:flex-start}
+  .flow b{flex:none;width:92px;font-weight:600;font-size:11.5px}
+  .flow span{color:var(--dim);line-height:1.55}
+  .loc{font-size:9.5px;padding:1px 6px;border-radius:4px;background:rgba(143,209,139,.18);color:var(--s3);margin-left:4px}
+  .rem{font-size:9.5px;padding:1px 6px;border-radius:4px;background:rgba(255,107,74,.18);color:var(--now);margin-left:4px}
+</style>
+</head>
+<body>
+<header>
+  <h1>B + C 合并版</h1>
+  <p>右栏用 B 的工作线决定注意力"该给谁"，左侧用 C 的双轨时间轴显示注意力"实际给了谁"。两边按同一套工作线着色，计划和实际一旦对不上，一眼就能看到。红色箭头指向北京时间的现在。</p>
+</header>
+
+<main>
+  <div class="widget">
+    <div class="bar"><span class="date">12/07 周一</span><span class="sp"></span>
+      <span class="chip rec">记录中</span><span class="chip q">待处理 2</span><span class="chip">昨日日梦 ›</span></div>
+    <div class="body">
+      <div class="tl" id="tl"></div>
+      <div class="col">
+        <div>
+          <div class="lbl"><span>今天到目前为止（记录值）</span></div>
+          <div class="stat">
+            <div><b>5.2h</b><span>在电脑前</span></div>
+            <div><b>52m</b><span>最长连续段</span></div>
+            <div><b>23</b><span>工作线切换</span></div>
+          </div>
+        </div>
+        <div class="lbl" style="margin:2px 0 -4px"><span>活跃工作线 3/3</span><span>计划 ┃ 实际</span></div>
+        <div class="sphere cur" style="--c:var(--s1)"><span class="n">论文：注意力残留实验 <small>● 现在</small></span>
+          <span class="x">下一步（你写的）：写第 3 节初稿</span>
+          <div class="pa"><span>3h</span><div class="tr"><i style="width:46%"></i><u style="left:100%"></u></div><span>1.4h · 最长 18m · 切走 6</span></div></div>
+        <div class="sphere" style="--c:var(--s2)"><span class="n">My Daily Attention app</span>
+          <div class="pa"><span>1h</span><div class="tr"><i style="width:100%;background:linear-gradient(90deg,var(--s2) 70%,var(--now))"></i><u style="left:70%"></u></div><span>1.4h · 最长 52m · 切走 2</span></div></div>
+        <div class="sphere" style="--c:var(--s3)"><span class="n">杂务 / 邮件</span>
+          <span class="x">下一步（你写的）：回邮件 ×2</span>
+          <div class="pa"><span>0.5h</span><div class="tr"><i style="width:100%;background:linear-gradient(90deg,var(--s3) 50%,var(--now))"></i><u style="left:50%"></u></div><span>1.0h · 最长 9m · 切走 11</span></div></div>
+        <div class="parked">搁置：读书笔记 · 想法池 6 条待归并</div>
+        <div class="capture">
+          <div class="qline"><i class="dot"></i>刚粘贴的 arXiv 链接 → 快速整理中，预计归入「论文」</div>
+          <div class="input">粘贴想法、链接、图片…  ⌘V</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div><h3>时间轴怎么读</h3>
+      （页面里是示例数据。）左轨是<b>计划</b>，右轨是<b>实际</b>（来自窗口标题和截图，自动归到工作线）。斜纹表示离开电脑。蓝色背景曲线是学出来的<b>个人专注曲线</b>，越宽表示你历史上这个时段越专注。</div>
+    <div><h3>工作线卡片上的进度条</h3>
+      色条是实际花的时间，竖线是计划时长。条子超过竖线、变红，就说明这条线在挤占别的线。"切走 6 次"直接告诉你这条线被打断得有多碎。</div>
+    <div><h3>活跃线上限 3</h3>
+      超过 3 条时，新的工作线进不来活跃区，要先搁置一条。想留恢复提示，写在“下一步”里（依据 #3 #11）。</div>
+    <div><h3>卡片上只放记录到的事实</h3>
+      数字只有记录值：时长、最长连续段、切走次数。<b>下一步</b>只在你亲手写过时才显示。AI 的建议只出现在日梦晨报里，并且标成「建议」。</div>
+    <div><h3>设置</h3>
+      蓝色专注曲线和白线可以在设置里关掉，默认打开。</div>
+    <div><h3>和你的日常交互</h3>
+      平时只做一件事：粘贴。整理、归线、排时间都由它完成。你主动要做的只有两件：勾掉完成项，偶尔回答日梦提的一个问题。</div>
+  </div>
+</main>
+
+<section>
+  <div class="card rep">
+    <h3>日梦晨报</h3>
+    <p class="sub">夜里你长时间离开电脑时运行深度复盘，第二天第一次回到电脑前时展开。</p>
+    <div class="k">昨日按工作线对账</div>
+    <table>
+      <tr><th>工作线</th><th>计划</th><th>实际</th><th>最长连续</th><th>切走</th></tr>
+      <tr><td><i style="background:var(--s1)"></i>论文</td><td>3h</td><td class="bad">1.9h</td><td>18m</td><td>7</td></tr>
+      <tr><td><i style="background:var(--s2)"></i>App</td><td>1h</td><td class="bad">2.4h</td><td class="good">52m</td><td>2</td></tr>
+      <tr><td><i style="background:var(--s3)"></i>杂务/邮件</td><td>0.5h</td><td class="bad">1.4h</td><td>—</td><td>—</td></tr>
+    </table>
+    <p><b>错位：</b>你想把注意力给论文，实际给了 App。App 上的专注质量很高（最长 52 分钟），论文被切成 7 段。</p>
+    <p><b>模式（第 3 次出现）：</b>写方法部分卡住时转去邮件。截图显示 3 次切走前都停在同一段落。</p>
+    <p><b>今天的调整：</b>论文块挪到 14:30 高峰；块前先写 5 分钟"卡点清单"；App 作为论文块之后的奖励时段。</p>
+    <p><b>一个问题：</b>21:00 后无记录，是离开了还是在纸上工作？</p>
+    <div class="k">决策过程（完整保存，可展开）</div>
+    <div class="trace">▸ activity_log 12/06：432 个窗口片段，2,880 张截图 → 本地 OCR
+▸ 归线：论文 41%、App 33%、杂务 19%、未归属 7%
+▸ 偏好档案：「下午专注更好」置信度 0.62 → 0.71
+▸ 偏好档案：新增「卡住时转向邮件」(3 次, 置信度 0.55)
+▸ 生成明日计划 v1 → 自检：活跃线 4 条，超过上限 → 搁置读书笔记 → v2</div>
+  </div>
+
+  <div class="card">
+    <h3>截图数据怎么流动（待你确认）</h3>
+    <p class="sub">截图最敏感。我的建议是原图只留在本机，送给 LLM 的只有文字。</p>
+    <div class="flow">
+      <div><b>截图<span class="loc">本机</span></b><span>每 30 秒截一次（间隔可调），压缩成小尺寸 HEIC/JPEG；画面和上一张几乎一样就跳过。</span></div>
+      <div><b>本地识别<span class="loc">本机</span></b><span>用 macOS 自带的 Vision 做 OCR，加上窗口标题，生成"在看什么"的一行文字。</span></div>
+      <div><b>归线<span class="rem">codex</span></b><span>只把文字摘要发给 codex，由它判断属于哪条工作线。原图不上传。</span></div>
+      <div><b>保留期<span class="loc">本机</span></b><span>原图保留 7 天后删除，文字摘要和归线结果长期保留，用于学习习惯。</span></div>
+      <div><b>排除<span class="loc">本机</span></b><span>密码管理器、银行、无痕窗口和你指定的 App 不截图；有一个"暂停记录"快捷键。</span></div>
+    </div>
+    <h3 style="margin-top:20px">专注时的收起形态</h3>
+    <p class="sub">进入计划里的深度块，小组件缩成一条。</p>
+    <div class="mini">
+      <div class="meta">专注中 · 论文 · 还剩 58 分钟</div>
+      <div class="t">写第 3 节初稿</div>
+      <div class="meta">下一步（你写的）：写第 3 节初稿</div>
+      <div class="prog"><i></i></div>
+    </div>
+  </div>
+</section>
+
+<section style="flex-direction:column;gap:14px">
+  <div>
+    <h3 style="margin:0 0 4px;font-size:15px">专注曲线演示：同一段上午，专注 vs 碎片化</h3>
+    <p style="font-size:12px;color:var(--dim);margin:0;line-height:1.7;max-width:900px">
+      <b style="color:var(--ink)">蓝色背景带</b>是历史曲线：过去 14 天里，每个时段你在同一条工作线上平均能连续待多久。它不会随今天实时变化，作用是告诉你「哪段时间值得留给难的事」。<br>
+      <b style="color:var(--ink)">白线</b>是今天的实时值：每一刻所在的那段连续工作有多长（满 60 分钟封顶）。白线和蓝带一样从右往左伸，伸得越远越专注。白线超出蓝带，说明比你平时更专注；长期缩在右边，说明今天比平时碎。<br>
+      连续段的计算方法：同一工作线内部的窗口切换不算断开，比如论文里在编辑器和 PDF 之间切换；离开不足 2 分钟也不算断开。这两个阈值是我定的，可以调，并非文献给出的数值。</p>
+  </div>
+  <div style="display:flex;gap:28px;flex-wrap:wrap">
+    <div class="card" style="flex:0 0 auto"><div class="k">专注的一天</div><div class="demo" data-mode="focus"></div></div>
+    <div class="card" style="flex:0 0 auto"><div class="k">碎片化的一天</div><div class="demo" data-mode="frag"></div></div>
+    <div class="card" style="flex:1 1 260px;font-size:12px;color:var(--dim);line-height:1.7">
+      <div class="k">怎么读</div>
+      左边：9:00–11:00 白线一路伸到最左、超出蓝带，说明这两小时基本在论文上连着干，长段落在你的历史高峰（背景带最宽处）。<br><br>
+      右边：总时长差不多，但白线一直缩在右边，因为论文被邮件和 App 切成很多 5–15 分钟的小段。<br><br>
+      两天的「论文总时长」几乎一样，只看时长会以为两天差不多。这正是要画连续段的原因：Mark 2016 发现，焦点时长越短，当天自评生产力越低。
+    </div>
+  </div>
+</section>
+
+<script>
+(function(){
+  const S=8,E=13,H=380,W=230;
+  const segs={
+    focus:[[8.3,8.6,'s3'],[8.6,8.75,'off'],[9,11.05,'s1'],[11.05,11.2,'off'],[11.2,12,'s2'],[12,12.5,'s3']],
+    frag:[]};
+  // fragmented: paper interleaved with mail/app
+  let t=8.3;const seq=['s3','s1','s3','s1','s2','s1','s3','s1','s2','s1','s3','s1','s2','s3','s1','s2','s3'];
+  const len=[.25,.2,.1,.15,.2,.12,.08,.22,.15,.1,.12,.18,.2,.15,.2,.25,.3];
+  seq.forEach((k,i)=>{segs.frag.push([t,t+len[i],k]);t+=len[i]});
+  const col={s1:'var(--s1)',s2:'var(--s2)',s3:'var(--s3)'};
+  const y=h=>(h-S)/(E-S)*H;
+  const band=h=>Math.exp(-((h-10)**2)/1.2)*.9+.12;
+  document.querySelectorAll('.demo').forEach(el=>{
+    const sg=segs[el.dataset.mode];
+    let svg=`<svg width="${W}" height="${H}" style="display:block">`;
+    let p=`M${W} 0`;for(let h=S;h<=E;h+=.05)p+=` L${W-band(h)*110} ${y(h)}`;
+    svg+=`<path d="${p} L${W} ${H} Z" fill="rgba(122,162,255,.16)"/>`;
+    for(let h=S;h<=E;h++)svg+=`<line x1="0" x2="${W}" y1="${y(h)}" y2="${y(h)}" stroke="rgba(255,255,255,.05)"/><text x="2" y="${y(h)+11}" fill="#5d5f63" font-size="10" font-family="SF Mono,monospace">${String(h).padStart(2,'0')}:00</text>`;
+    sg.forEach(([a,b,k])=>{ if(k!=='off') svg+=`<rect x="46" y="${y(a)+.5}" width="22" height="${Math.max(1.5,y(b)-y(a)-1)}" rx="2" fill="${col[k]}"/>`});
+    // live continuity line: length of the current continuous run (minutes) at each moment
+    let q='';
+    for(let h=S;h<=E;h+=.02){
+      const s=sg.find(([a,b])=>h>=a&&h<b);
+      let v=0; if(s&&s[2]!=='off'){v=Math.min(60,(h-s[0])*60)}
+      q+=(q?' L':'M')+(W-v/60*110)+' '+y(h);
+    }
+    svg+=`<path d="${q}" stroke="rgba(236,235,230,.85)" stroke-width="1.3" fill="none"/>`;
+    svg+=`<text x="${W-110}" y="${H-4}" fill="#5d5f63" font-size="9">60m</text><text x="${W-10}" y="${H-4}" fill="#5d5f63" font-size="9">0</text>`;
+    svg+=`<text x="46" y="10" fill="#5d5f63" font-size="9">实际</text></svg>`;
+    el.innerHTML=svg;
+  });
+})();
+function bjNow(){const d=new Date();return new Date(d.getTime()+d.getTimezoneOffset()*6e4+8*3600e3)}
+const START=6,END=24,C={s1:'var(--s1)',s2:'var(--s2)',s3:'var(--s3)',off:'transparent'};
+const plan=[[9,10.5,'s1','论文'],[11,12,'s3','杂务'],[14,15,'s2','App'],[15,17,'s1','论文§3'],[16.5,17,'s3',''],[19.5,20.5,'s2','App']];
+const act=[[8.9,9.3,'s1'],[9.3,9.45,'s3'],[9.45,9.8,'s1'],[9.8,10.6,'s2'],[10.6,10.9,'off'],[10.9,12.2,'s3'],[12.2,13.5,'off'],[13.5,14.1,'s3'],[14.1,15.3,'s2'],[15.3,15.6,'s1'],[15.6,15.7,'s3'],[15.7,16.0,'s1']];
+function draw(){
+  const el=document.getElementById('tl');el.innerHTML='';const H=el.clientHeight,W=el.clientWidth;
+  const y=h=>(h-START)/(END-START)*H;
+  const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('class','curve');
+  let p='M'+W+' 0';for(let h=START;h<=END;h+=.25){const v=Math.exp(-((h-15.5)**2)/4)*.8+Math.exp(-((h-10)**2)/2)*.45;p+=' L'+(W-v*44)+' '+y(h)}
+  s.innerHTML='<path d="'+p+' L'+W+' '+H+' Z" fill="rgba(122,162,255,.14)"/>';el.appendChild(s);
+  for(let h=START;h<=END;h+=2){const t=document.createElement('div');t.className='tick';t.style.top=y(h)+'px';t.innerHTML='<span>'+String(h).padStart(2,'0')+':00</span>';el.appendChild(t)}
+  [['计划',50],['实际',100]].forEach(([t,l])=>{const d=document.createElement('div');d.className='lanehdr';d.style.left=l+'px';d.textContent=t;el.appendChild(d)});
+  const n=bjNow(),nh=n.getHours()+n.getMinutes()/60;
+  const put=([a,b,k,t],l,w,cls)=>{const d=document.createElement('div');d.className='blk '+cls+(k==='off'?' off':'');d.style.background=C[k];
+    d.style.top=y(a)+1+'px';d.style.height=Math.max(2,y(b)-y(a)-1)+'px';d.style.left=l+'px';d.style.width=w+'px';d.textContent=t||'';el.appendChild(d)};
+  plan.forEach(b=>put(b,46,44,'plan'));
+  act.forEach(b=>put(b,96,30,"act"));
+  const m=document.createElement('div');m.className='now';m.style.top=y(Math.min(Math.max(nh,START),END))+'px';
+  m.innerHTML='<b>'+String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0')+'</b>';el.appendChild(m);
+}
+draw();setInterval(draw,30000);addEventListener('resize',draw);
+</script>
+</body>
+</html>

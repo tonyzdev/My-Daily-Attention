@@ -1,0 +1,143 @@
+import CoreGraphics
+import Foundation
+import GRDB
+import Testing
+@testable import MDACore
+
+func solidImage(_ w: Int, _ h: Int, gray: CGFloat, box: CGRect? = nil) -> CGImage {
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(gray: gray, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    if let box { ctx.setFillColor(CGColor(gray: 1 - gray, alpha: 1)); ctx.fill(box) }
+    return ctx.makeImage()!
+}
+
+@Suite struct ScreenshotRuleTests {
+    typealias R = ScreenshotRules
+    @Test func decisions() {
+        #expect(R.decide(frontBundle: "com.apple.dt.Xcode", visibleBundles: [], url: nil, incognito: false, userExcluded: [], paused: false) == .capture)
+        #expect(R.decide(frontBundle: "com.1password.1password", visibleBundles: [], url: nil, incognito: false, userExcluded: [], paused: false)
+                == .skip("excluded_app:com.1password.1password"))
+        // Background password-manager window visible on the display also blocks.
+        #expect(R.decide(frontBundle: "com.apple.dt.Xcode", visibleBundles: ["com.apple.Passwords"], url: nil, incognito: false, userExcluded: [], paused: false)
+                == .skip("excluded_visible:com.apple.Passwords"))
+        #expect(R.decide(frontBundle: "x", visibleBundles: [], url: "https://perbank.abchina.com/x", incognito: false, userExcluded: [], paused: false)
+                == .skip("excluded_site:perbank.abchina.com"))
+        #expect(R.decide(frontBundle: "x", visibleBundles: [], url: nil, incognito: true, userExcluded: [], paused: false) == .skip("incognito"))
+        #expect(R.decide(frontBundle: "com.tencent.xinWeChat", visibleBundles: [], url: nil, incognito: false, userExcluded: ["com.tencent.xinWeChat"], paused: false)
+                == .skip("excluded_app:com.tencent.xinWeChat"))
+        #expect(R.decide(frontBundle: "x", visibleBundles: [], url: nil, incognito: false, userExcluded: [], paused: true) == .skip("paused"))
+    }
+
+    @Test func nearDuplicateDetection() {
+        let a = Fingerprint.of(solidImage(1280, 720, gray: 0.2))
+        let same = Fingerprint.of(solidImage(1280, 720, gray: 0.2))
+        let cursorMove = Fingerprint.of(solidImage(1280, 720, gray: 0.2, box: CGRect(x: 100, y: 100, width: 8, height: 8)))
+        let newParagraph = Fingerprint.of(solidImage(1280, 720, gray: 0.2, box: CGRect(x: 100, y: 100, width: 600, height: 60)))
+        #expect(same.isNearDuplicate(of: a))
+        #expect(cursorMove.isNearDuplicate(of: a))
+        #expect(!newParagraph.isNearDuplicate(of: a))
+        #expect(a.dHash.count == 16)
+    }
+}
+
+@Suite struct ScreenshotPipelineTests {
+    @Test func dedupeStoreAndPurge() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-shots-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try AppDatabase.inMemory()
+        let p = ScreenshotPipeline(db: db, dir: dir, ocr: { _ in "第 3 节 方法\nresidue" })
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let o1 = try await p.process(solidImage(800, 450, gray: 0.3), at: t0, bundleID: "a")
+        let o2 = try await p.process(solidImage(800, 450, gray: 0.3), at: t0.addingTimeInterval(30), bundleID: "a")
+        let o3 = try await p.process(solidImage(800, 450, gray: 0.3, box: CGRect(x: 0, y: 0, width: 400, height: 200)), at: t0.addingTimeInterval(60), bundleID: "a")
+        #expect(!o1.duplicate && o2.duplicate && !o3.duplicate && o1.ocrChars > 0)
+        let rows = try await db.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT path, duplicate_of FROM screenshots ORDER BY captured_at").map { [$0["path"] as String?, $0["duplicate_of"] as String?] }
+        }
+        let firstPath = try #require(rows[0][0])
+        #expect(firstPath.hasSuffix(".heic"))
+        #expect(rows[1][0] == nil && rows[1][1] == o1.id)
+        #expect(FileManager.default.fileExists(atPath: firstPath))
+        // 8 days later: originals deleted, purge appended, row and OCR kept.
+        let n = try ScreenshotPipeline.purge(db: db, now: t0.addingTimeInterval(8 * 86_400))
+        #expect(n == 2)
+        #expect(!FileManager.default.fileExists(atPath: firstPath))
+        #expect(try ScreenshotPipeline.purge(db: db, now: t0.addingTimeInterval(9 * 86_400)) == 0)
+        let ocr = try await db.writer.read { try String.fetchOne($0, sql: "SELECT ocr_text FROM screenshots WHERE id = ?", arguments: [o1.id]) }
+        #expect(ocr?.contains("residue") == true)
+    }
+
+    @Test func subtitlesCarryOCRAndRecomputeIdentically() throws {
+        let db = try AppDatabase.inMemory()
+        try db.writer.write { db in
+            try SegmentDraft(start: Date(timeIntervalSince1970: 1000), end: Date(timeIntervalSince1970: 1300), bundleID: "claude", appName: "Claude",
+                             windowTitle: "Claude", url: nil, tabTitle: nil, event: "start", idleSeconds: nil, extra: [:]).insert(db)
+            try db.execute(sql: "INSERT INTO screenshots (id, captured_at, path, ocr_text) VALUES ('s1', 1100, '/x.heic', '注意力残留\n实验二 预注册')")
+        }
+        let b = try #require(try db.writer.write { try SubtitleBatcher.cut($0, until: Date(timeIntervalSince1970: 2000)) })
+        #expect(b.lines[0].text.contains("屏幕文字：注意力残留 / 实验二 预注册"))
+        let again = try db.writer.read { try SubtitleBatcher.lines(ofBatch: b.id, $0) }
+        #expect(again == b.lines)
+    }
+}
+
+@Suite struct KeyframeTests {
+    @Test func pickAndDescribeReattributesUnclear() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-kf-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try AppDatabase.inMemory()
+        let paper = Sphere(name: "论文", status: .active, slot: 0), app = Sphere(name: "App", status: .active, slot: 1)
+        try await db.writer.write { db in try paper.insert(db); try app.insert(db) }
+        let pipe = ScreenshotPipeline(db: db, dir: dir, ocr: { _ in "" })
+        let base = 2_000_000.0
+        var shots: [String] = []
+        for (i, t) in [base + 10, base + 400, base + 700].enumerated() {
+            shots.append(try await pipe.process(solidImage(2000, 1000, gray: 0.1 + 0.3 * CGFloat(i)), at: Date(timeIntervalSince1970: t), bundleID: "x").id)
+        }
+        let did = try await db.writer.write { db -> String in
+            let d = Derivation(kind: "attribution", producer: .aiQuick, scopeStart: base, scopeEnd: base + 900); try d.insert(db)
+            for (a, b, sid, sw, label) in [(base, base + 300, paper.id as String?, false, "写论文"),
+                                           (base + 300, base + 600, nil, false, "看图"),       // unclear 5 min
+                                           (base + 600, base + 900, app.id, true, "写代码")] { // switch 5 min
+                try db.execute(sql: "INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label) VALUES (?,?,?,?,?,?,?)",
+                               arguments: [IDs.new(), d.id, a, b, sid, sw, label])
+            }
+            return d.id
+        }
+        let picks = try await db.writer.read { try KeyframePicker.pick($0, derivationID: did) }
+        #expect(picks.map(\.reason) == ["unclear", "switch"])
+        #expect(picks.map(\.screenshotID) == [shots[1], shots[2]])
+
+        let backend = FakeBackend { r in
+            #expect(r.images.count == 2)
+            #expect(ImageDownscale.pixelSize(r.images[0])! == (1280, 640))
+            return #"{"frames":[{"index":1,"description":"在看实验结果图","content_kind":"chart","sphere_id":"\#(paper.id)","confidence":0.8},{"index":2,"description":"在写代码","content_kind":"code","sphere_id":"\#(app.id)","confidence":0.9}]}"#
+        }
+        let job = KeyframeJob(db: db, runner: LLMRunner(db: db, backend: backend, archiveRoot: nil))
+        let r = try await job.handle(Job(id: 1, kind: KeyframeJob.kind, priority: 15,
+                                         payload: try JSON.string(KeyframeJob.Payload(picks: picks)), attempts: 0))
+        #expect(r?.hasPrefix("2 keyframes, 1 re-attributed") == true)
+        let snap = try await db.writer.read { try TodayReader.snapshot($0, now: Date(timeIntervalSince1970: base + 900)) }
+        _ = snap // day window may not include synthetic times; check resolution directly:
+        let derivs = try await db.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT id, producer, created_at, scope_start, scope_end FROM derivations WHERE kind='attribution'").map {
+                TodayReader.DerivRow(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"], scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"])
+            }
+        }
+        let runs = try await db.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM attributed_runs").map {
+                TodayReader.RunRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"],
+                                   sphereId: $0["sphere_id"], isSwitch: ($0["is_switch"] as Int? ?? 0) != 0, label: $0["label"])
+            }
+        }
+        let resolved = TodayReader.resolveRuns(derivs, runs).map { $0.0.sphereId }
+        #expect(resolved == [paper.id, paper.id, app.id])
+        let notes = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM keyframe_notes") }
+        #expect(notes == 2)
+    }
+
+    @Test func schemaStrict() throws {
+        #expect(SchemaCheck.strictProblems(try JSONSerialization.jsonObject(with: Data(KeyframeDescribe.outputSchema.utf8))).isEmpty)
+    }
+}

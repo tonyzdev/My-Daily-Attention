@@ -1,0 +1,328 @@
+import Foundation
+import GRDB
+
+/// Three-layer schema, designed for M5 from day one.
+///
+/// 1. Raw layer (append-only, enforced by triggers): entries, activity_segments, screenshots,
+///    screenshot_purges, subtitle_batches, llm_calls, derivations, sphere_events.
+/// 2. Derived layer: every row carries a `derivation_id`; a newer derivation supersedes an
+///    older one for the same scope, the old rows are kept so history can be recomputed/compared.
+/// 3. Memory layer: spheres, next_steps, profile_facts, daydream_reports.
+///
+/// Infrastructure: jobs (persistent priority queue), trigger_state (scheduler), settings.
+public enum Schema {
+    /// Tables that may only ever receive INSERTs.
+    public static let appendOnlyTables = [
+        "entries", "activity_segments", "screenshots", "screenshot_purges",
+        "subtitle_batches", "llm_calls", "derivations", "sphere_events",
+    ]
+
+    public static func migrator() -> DatabaseMigrator {
+        var m = DatabaseMigrator()
+        m.registerMigration("v1_three_layers") { db in
+            // MARK: Raw layer
+            try db.execute(sql: """
+            CREATE TABLE entries (
+                id TEXT PRIMARY KEY,
+                created_at REAL NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('text','link','image')),
+                text TEXT,
+                url TEXT,
+                image_path TEXT,
+                source TEXT NOT NULL DEFAULT 'paste'
+            );
+            CREATE INDEX entries_created ON entries(created_at);
+
+            CREATE TABLE activity_segments (
+                id TEXT PRIMARY KEY,
+                start_at REAL NOT NULL,
+                end_at REAL NOT NULL,
+                app_bundle_id TEXT,
+                app_name TEXT,
+                window_title TEXT,
+                url TEXT,
+                tab_title TEXT,
+                event TEXT,              -- e.g. 'app_switch', 'space_switch', 'title_change', 'idle'
+                idle_seconds REAL,
+                extra TEXT               -- JSON
+            );
+            CREATE INDEX activity_segments_start ON activity_segments(start_at);
+
+            CREATE TABLE screenshots (
+                id TEXT PRIMARY KEY,
+                captured_at REAL NOT NULL,
+                path TEXT,
+                width INTEGER, height INTEGER,
+                phash TEXT,
+                duplicate_of TEXT,
+                ocr_text TEXT,
+                app_bundle_id TEXT,
+                segment_id TEXT
+            );
+            CREATE INDEX screenshots_captured ON screenshots(captured_at);
+
+            -- Original image deletion is itself an appended fact (raw rows never change).
+            CREATE TABLE screenshot_purges (
+                screenshot_id TEXT PRIMARY KEY REFERENCES screenshots(id),
+                purged_at REAL NOT NULL
+            );
+
+            CREATE TABLE subtitle_batches (
+                id TEXT PRIMARY KEY,
+                created_at REAL NOT NULL,
+                range_start REAL NOT NULL,
+                range_end REAL NOT NULL,
+                text TEXT NOT NULL,
+                segment_ids TEXT NOT NULL,     -- JSON array
+                screenshot_ids TEXT NOT NULL   -- JSON array
+            );
+            CREATE INDEX subtitle_batches_range ON subtitle_batches(range_start);
+
+            -- Every LLM call (input, output, model, duration, prompt version). Archive of the
+            -- decision process; files with the same content live in archive_dir.
+            CREATE TABLE llm_calls (
+                id TEXT PRIMARY KEY,
+                task_name TEXT NOT NULL,
+                prompt_version TEXT NOT NULL,
+                tier TEXT NOT NULL,
+                backend TEXT NOT NULL,
+                model TEXT NOT NULL,
+                reasoning_effort TEXT NOT NULL,
+                web_search INTEGER NOT NULL,
+                image_count INTEGER NOT NULL,
+                job_id INTEGER,
+                started_at REAL NOT NULL,
+                finished_at REAL NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('ok','error')),
+                input_json TEXT NOT NULL,
+                prompt_text TEXT NOT NULL,
+                output_json TEXT,
+                error TEXT,
+                archive_dir TEXT
+            );
+            CREATE INDEX llm_calls_started ON llm_calls(started_at);
+
+            -- MARK: Derived layer
+            CREATE TABLE derivations (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,             -- 'entry_tidy','attribution','plan','daily_stats',...
+                producer TEXT NOT NULL CHECK (producer IN ('rule','ai_quick','daydream','user')),
+                prompt_version TEXT,
+                llm_call_id TEXT REFERENCES llm_calls(id),
+                scope_start REAL,
+                scope_end REAL,
+                created_at REAL NOT NULL,
+                note TEXT
+            );
+            CREATE INDEX derivations_kind_scope ON derivations(kind, scope_start, scope_end);
+
+            CREATE TABLE entry_tidies (
+                id TEXT PRIMARY KEY,
+                derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                entry_id TEXT NOT NULL REFERENCES entries(id),
+                sphere_id TEXT,
+                proposed_sphere_name TEXT,
+                material_type TEXT,
+                title TEXT,
+                summary TEXT,
+                next_step TEXT,
+                tags TEXT                        -- JSON array
+            );
+            CREATE INDEX entry_tidies_entry ON entry_tidies(entry_id);
+
+            CREATE TABLE attributed_runs (
+                id TEXT PRIMARY KEY,
+                derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                start_at REAL NOT NULL,
+                end_at REAL NOT NULL,
+                sphere_id TEXT,
+                is_switch INTEGER NOT NULL DEFAULT 0,
+                label TEXT,
+                segment_ids TEXT                 -- JSON array of raw activity_segments ids
+            );
+            CREATE INDEX attributed_runs_deriv ON attributed_runs(derivation_id, start_at);
+
+            CREATE TABLE plan_blocks (
+                id TEXT PRIMARY KEY,
+                derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                day TEXT NOT NULL,               -- yyyy-MM-dd, Asia/Shanghai
+                start_at REAL NOT NULL,
+                end_at REAL NOT NULL,
+                sphere_id TEXT,
+                source TEXT NOT NULL CHECK (source IN ('ai_quick','daydream','user')),
+                title TEXT,
+                is_focus INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX plan_blocks_day ON plan_blocks(day, derivation_id);
+
+            CREATE TABLE daily_stats (
+                id TEXT PRIMARY KEY,
+                derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                day TEXT NOT NULL,
+                sphere_id TEXT,
+                metric TEXT NOT NULL,
+                value REAL NOT NULL
+            );
+            CREATE INDEX daily_stats_day ON daily_stats(day, derivation_id);
+
+            -- MARK: Memory layer
+            CREATE TABLE spheres (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('proposed','active','shelved','archived')),
+                slot INTEGER,                    -- 0..2 for active spheres
+                color TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                confirmed_at REAL,
+                shelved_unseen INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE sphere_events (
+                id TEXT PRIMARY KEY,
+                sphere_id TEXT NOT NULL,
+                at REAL NOT NULL,
+                event TEXT NOT NULL,             -- proposed/confirmed/renamed/activated/shelved/...
+                payload TEXT
+            );
+
+            CREATE TABLE next_steps (
+                id TEXT PRIMARY KEY,
+                sphere_id TEXT REFERENCES spheres(id),
+                text TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                done_at REAL,
+                source_entry_id TEXT REFERENCES entries(id)
+            );
+
+            CREATE TABLE profile_facts (
+                id TEXT PRIMARY KEY,
+                statement TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                evidence TEXT NOT NULL,          -- JSON: [{table, id}] pointing into raw layer
+                derivation_id TEXT REFERENCES derivations(id),
+                created_at REAL NOT NULL,
+                superseded_by TEXT
+            );
+
+            CREATE TABLE daydream_reports (
+                id TEXT PRIMARY KEY,
+                day TEXT NOT NULL,
+                derivation_id TEXT REFERENCES derivations(id),
+                created_at REAL NOT NULL,
+                report_json TEXT NOT NULL,
+                shown_at REAL
+            );
+
+            -- MARK: Infrastructure
+            CREATE TABLE jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                priority INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('queued','running','done','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                not_before REAL NOT NULL,
+                dedupe_key TEXT,
+                needs_llm INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                started_at REAL,
+                finished_at REAL,
+                error TEXT,
+                result TEXT
+            );
+            CREATE INDEX jobs_pick ON jobs(status, priority DESC, id);
+            CREATE UNIQUE INDEX jobs_dedupe ON jobs(dedupe_key) WHERE status IN ('queued','running') AND dedupe_key IS NOT NULL;
+
+            CREATE TABLE trigger_state (
+                trigger_id TEXT PRIMARY KEY,
+                last_fired_at REAL,
+                pending_since REAL,
+                last_event_at REAL
+            );
+
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """)
+
+            for table in appendOnlyTables {
+                try db.execute(sql: """
+                CREATE TRIGGER \(table)_no_update BEFORE UPDATE ON \(table)
+                BEGIN SELECT RAISE(ABORT, 'append-only table: \(table)'); END;
+                CREATE TRIGGER \(table)_no_delete BEFORE DELETE ON \(table)
+                BEGIN SELECT RAISE(ABORT, 'append-only table: \(table)'); END;
+                """)
+            }
+        }
+        m.registerMigration("v2_dedupe_queued_only") { db in
+            try db.execute(sql: """
+            DROP INDEX jobs_dedupe;
+            CREATE UNIQUE INDEX jobs_dedupe ON jobs(dedupe_key) WHERE status = 'queued' AND dedupe_key IS NOT NULL;
+            """)
+        }
+        m.registerMigration("v3_keyframe_notes") { db in
+            try db.execute(sql: """
+            CREATE TABLE keyframe_notes (
+                id TEXT PRIMARY KEY,
+                derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                screenshot_id TEXT NOT NULL REFERENCES screenshots(id),
+                reason TEXT NOT NULL,
+                run_start REAL, run_end REAL,
+                description TEXT, content_kind TEXT, sphere_id TEXT, confidence REAL
+            );
+            CREATE INDEX keyframe_notes_shot ON keyframe_notes(screenshot_id);
+            """)
+        }
+        // M5: daydream runs (mutable status, infra), their step outputs and the user's answers (append-only).
+        m.registerMigration("v4_daydream") { db in
+            try db.execute(sql: """
+            CREATE TABLE daydream_runs (
+                id TEXT PRIMARY KEY,
+                day TEXT NOT NULL,
+                trigger TEXT NOT NULL CHECK (trigger IN ('auto','manual')),
+                scope_start REAL NOT NULL,
+                scope_end REAL NOT NULL,
+                started_at REAL NOT NULL,
+                finished_at REAL,
+                status TEXT NOT NULL CHECK (status IN ('running','done','failed')),
+                current_step TEXT,
+                error TEXT,
+                report_id TEXT
+            );
+            CREATE INDEX daydream_runs_day ON daydream_runs(day);
+
+            CREATE TABLE daydream_steps (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES daydream_runs(id),
+                step TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                llm_call_ids TEXT NOT NULL,     -- JSON array
+                output_json TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX daydream_steps_run_step ON daydream_steps(run_id, step);
+
+            CREATE TABLE daydream_answers (
+                id TEXT PRIMARY KEY,
+                report_id TEXT NOT NULL REFERENCES daydream_reports(id),
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
+            """)
+            for table in ["daydream_steps", "daydream_answers"] {
+                try db.execute(sql: """
+                    CREATE TRIGGER \(table)_no_update BEFORE UPDATE ON \(table)
+                    BEGIN SELECT RAISE(ABORT, 'append-only table: \(table)'); END;
+                    CREATE TRIGGER \(table)_no_delete BEFORE DELETE ON \(table)
+                    BEGIN SELECT RAISE(ABORT, 'append-only table: \(table)'); END;
+                    """)
+            }
+        }
+        return m
+    }
+}
