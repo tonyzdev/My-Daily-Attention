@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>My Daily Attention · 设计方案</title>
+<style>
+  :root{
+    --bg:#1b1d22; --ink:#ecebe6; --dim:#9a9a94; --faint:#5d5f63;
+    --glass:rgba(32,34,40,.72); --line:rgba(255,255,255,.08);
+    --now:#ff6b4a; --deep:#7aa2ff; --rote:#8fd18b; --rest:#d8c27a; --sphere1:#7aa2ff; --sphere2:#e78fb3; --sphere3:#8fd18b;
+    --font: -apple-system, "SF Pro Text", "PingFang SC", sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font);color:var(--ink);
+    background:radial-gradient(1200px 700px at 20% 10%,#3a4a5e 0,#1d232c 45%,#121418 100%);min-height:100vh}
+  header{padding:32px 40px 8px;max-width:1280px;margin:auto}
+  h1{font-size:22px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
+  header p{color:var(--dim);margin:0;font-size:13px;line-height:1.6;max-width:820px}
+  .row{display:flex;gap:28px;padding:24px 40px;max-width:1280px;margin:auto;flex-wrap:wrap}
+  .opt{flex:1 1 360px;display:flex;flex-direction:column;gap:12px}
+  .opt h2{font-size:15px;margin:0;font-weight:600}
+  .opt .why{font-size:12px;color:var(--dim);line-height:1.6;margin:0;min-height:58px}
+  .pick{align-self:flex-start;font:inherit;font-size:12px;padding:6px 12px;border-radius:7px;border:1px solid var(--line);
+    background:rgba(255,255,255,.06);color:var(--ink);cursor:pointer}
+  .opt.chosen .widget{outline:2px solid var(--now);outline-offset:4px}
+  .opt.chosen .pick{background:var(--now);border-color:var(--now);color:#111}
+
+  /* widget shell */
+  .widget{height:660px;border-radius:16px;background:var(--glass);backdrop-filter:blur(24px) saturate(1.3);
+    -webkit-backdrop-filter:blur(24px) saturate(1.3);border:1px solid var(--line);
+    box-shadow:0 20px 50px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;position:relative}
+  .bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim)}
+  .bar .date{font-family:var(--mono)}
+  .bar .sp{flex:1}
+  .chip{font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--dim);white-space:nowrap}
+  .chip.q{color:var(--rest)}
+  .body{flex:1;display:flex;min-height:0}
+
+  /* vertical timeline */
+  .tl{position:relative;width:118px;flex:none;border-right:1px solid var(--line)}
+  .tl.wide{width:170px}
+  .tick{position:absolute;left:0;right:0;font:10px var(--mono);color:var(--faint);padding-left:8px;border-top:1px dashed rgba(255,255,255,.05);height:0}
+  .tick span{position:relative;top:-7px;background:transparent}
+  .blk{position:absolute;border-radius:5px;font-size:10px;padding:3px 5px;line-height:1.25;overflow:hidden;color:#0f1115;font-weight:500}
+  .blk.deep{background:var(--deep)} .blk.rote{background:var(--rote)} .blk.rest{background:rgba(216,194,122,.35);color:var(--ink)}
+  .blk.ghost{background:transparent;border:1px dashed rgba(255,255,255,.25);color:var(--dim)}
+  .blk.act{opacity:.85}
+  .now{position:absolute;left:0;right:-6px;height:0;border-top:1.5px solid var(--now);z-index:5}
+  .now::before{content:"";position:absolute;left:-1px;top:-6px;border:6px solid transparent;border-left:9px solid var(--now)}
+  .now b{position:absolute;right:8px;top:-15px;font:600 10px var(--mono);color:var(--now)}
+  .curve{position:absolute;inset:0;pointer-events:none}
+  .lanehdr{position:absolute;top:2px;font-size:9px;color:var(--faint)}
+
+  /* right column */
+  .col{flex:1;display:flex;flex-direction:column;min-width:0;padding:12px 12px 0;gap:12px;overflow:hidden}
+  .lbl{font-size:10px;letter-spacing:.08em;color:var(--faint);text-transform:uppercase;margin-bottom:6px}
+  .nowcard{background:rgba(122,162,255,.12);border:1px solid rgba(122,162,255,.3);border-radius:10px;padding:10px}
+  .nowcard .t{font-size:14px;font-weight:600;margin-bottom:4px}
+  .nowcard .r{font-size:11px;color:var(--dim);line-height:1.5}
+  .nowcard .r em{font-style:normal;color:var(--ink)}
+  .focus{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+  .focus li{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.4}
+  .cb{width:13px;height:13px;border:1.5px solid var(--faint);border-radius:4px;flex:none;margin-top:2px}
+  .cb.on{background:var(--rote);border-color:var(--rote)}
+  .meta{font-size:10px;color:var(--faint)}
+  .tag{font-size:9px;padding:1px 5px;border-radius:4px;margin-left:4px;vertical-align:1px}
+  .tag.i{background:rgba(122,162,255,.2);color:var(--deep)} .tag.u{background:rgba(255,107,74,.18);color:var(--now)}
+  .sphere{border-left:3px solid var(--c);padding:6px 0 6px 9px;display:flex;flex-direction:column;gap:3px}
+  .sphere .n{font-size:12px;font-weight:600}
+  .sphere .x{font-size:11px;color:var(--dim);line-height:1.45}
+  .sphere .m{font-size:10px;color:var(--faint)}
+  .capture{margin-top:auto;border-top:1px solid var(--line);padding:10px 0 12px;display:flex;flex-direction:column;gap:6px}
+  .input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:11px;color:var(--faint);background:rgba(0,0,0,.2)}
+  .qline{font-size:10px;color:var(--dim);display:flex;gap:6px;align-items:center}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--rest);animation:p 1.4s infinite}
+  @keyframes p{50%{opacity:.3}}
+  .stat{display:flex;gap:8px}
+  .stat div{flex:1;background:rgba(255,255,255,.04);border-radius:8px;padding:7px 8px}
+  .stat b{display:block;font:600 15px var(--mono)}
+  .stat span{font-size:10px;color:var(--faint)}
+
+  /* lower section */
+  section.more{max-width:1280px;margin:auto;padding:8px 40px 40px;display:flex;gap:28px;flex-wrap:wrap}
+  .card{flex:1 1 420px;background:var(--glass);border:1px solid var(--line);border-radius:16px;padding:18px 20px;backdrop-filter:blur(20px)}
+  .card h3{margin:0 0 4px;font-size:15px}
+  .card .sub{font-size:12px;color:var(--dim);margin:0 0 14px}
+  .rep p{font-size:12.5px;line-height:1.7;margin:0 0 10px}
+  .rep .k{color:var(--dim);font-size:11px;margin-bottom:2px}
+  .bars{display:flex;flex-direction:column;gap:5px;margin:6px 0 12px}
+  .bars div{display:flex;align-items:center;gap:8px;font-size:11px}
+  .bars i{display:block;height:7px;border-radius:4px}
+  .trace{font:11px/1.6 var(--mono);color:var(--dim);background:rgba(0,0,0,.25);border-radius:8px;padding:10px 12px;white-space:pre-wrap}
+  .mini{width:300px;border-radius:14px;background:var(--glass);border:1px solid var(--line);padding:12px 14px;backdrop-filter:blur(20px)}
+  .mini .t{font-size:14px;font-weight:600;margin:4px 0}
+  .prog{height:4px;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:8px}
+  .prog i{display:block;height:100%;width:42%;background:var(--deep)}
+  ol.dec{margin:0;padding-left:18px;font-size:12.5px;line-height:1.8}
+  ol.dec li span{color:var(--dim)}
+  #choice{font-size:12px;color:var(--now);margin-top:10px;min-height:18px}
+</style>
+</head>
+<body>
+<header>
+  <h1>My Daily Attention · 三个方向</h1>
+  <p>三个方案都满足这些前提：竖向时间轴、左侧刻度、红色箭头指向北京时间"现在"；粘贴后马上做快速整理；连续粘贴时进入待处理队列；夜间"日梦"做深度复盘。三个方案的区别在于<b>主结构</b>：围绕什么来组织你的注意力。方案下方的灰字是对应的文献依据，编号见 <code>research/attention-research-notes.md</code>。</p>
+</header>
+
+<div class="row">
+  <!-- A -->
+  <div class="opt" data-k="A">
+    <h2>A · 焦点柱</h2>
+    <p class="why">以"现在 1 项 + 今日 3 项"为核心，时间轴只放计划块。最简单，最不占注意力。依据 #1 #2 #11 #13。代价：工作线和素材藏在二级页面。</p>
+    <div class="widget">
+      <div class="bar"><span class="date">12/07 周一</span><span class="sp"></span><span class="chip">日梦报告 ›</span></div>
+      <div class="body">
+        <div class="tl" data-tl="A"></div>
+        <div class="col">
+          <div>
+            <div class="lbl">现在</div>
+            <div class="nowcard"><div class="t">写 attention app 的数据模型</div>
+              <div class="r">恢复点：<em>sqlite 表 entries / spheres 已定，差 activity_log 的粒度</em></div></div>
+          </div>
+          <div>
+            <div class="lbl">今日焦点 · 3</div>
+            <ul class="focus">
+              <li><i class="cb on"></i><div>读完 Leroy 2009 并摘要<div class="meta">已完成 · 实际 50 分钟 / 计划 30 分钟</div></div></li>
+              <li><i class="cb"></i><div>回复合作者关于实验设计的邮件<span class="tag u">紧急</span><div class="meta">16:30 前 · 预计 20 分钟</div></div></li>
+              <li><i class="cb"></i><div>论文第 3 节初稿<span class="tag i">重要</span><div class="meta">受保护时段 15:00–17:00</div></div></li>
+            </ul>
+          </div>
+          <div class="capture">
+            <div class="qline"><i class="dot"></i>待处理 2 条 · 快速整理中…</div>
+            <div class="input">粘贴想法、链接、图片…  ⌘V</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button class="pick">选 A</button>
+  </div>
+
+  <!-- B -->
+  <div class="opt" data-k="B">
+    <h2>B · 工作线</h2>
+    <p class="why">以"工作线/项目"为主结构，每条线都有下一步和恢复点，时间块按工作线着色。适合同时推进几条线的人。依据 #3 #4 #10。代价：信息密度高一些。</p>
+    <div class="widget">
+      <div class="bar"><span class="date">12/07 周一</span><span class="sp"></span><span class="chip q">待处理 2</span><span class="chip">日梦 ›</span></div>
+      <div class="body">
+        <div class="tl" data-tl="B"></div>
+        <div class="col">
+          <div class="lbl">工作线 · 按今日权重排序</div>
+          <div class="sphere" style="--c:var(--sphere1)"><span class="n">论文：注意力残留实验</span>
+            <span class="x">下一步：写第 3 节初稿<span class="tag i">重要</span></span>
+            <span class="x">恢复点：方法部分的被试数还没定</span>
+            <span class="m">今天计划 2 小时 · 新素材 3（2 篇论文、1 个想法）</span></div>
+          <div class="sphere" style="--c:var(--sphere2)"><span class="n">My Daily Attention app</span>
+            <span class="x">下一步：定 activity_log 的粒度</span>
+            <span class="x">恢复点：表结构草稿在 design/schema.md</span>
+            <span class="m">今天计划 1.5 小时 · 新素材 1（链接）</span></div>
+          <div class="sphere" style="--c:var(--sphere3)"><span class="n">杂务</span>
+            <span class="x">下一步：回邮件 ×2<span class="tag u">紧急</span></span>
+            <span class="m">批量处理 · 16:30</span></div>
+          <div class="sphere" style="--c:var(--faint)"><span class="n">想法池</span>
+            <span class="x">6 条未归属 · 日梦时尝试归并</span></div>
+          <div class="capture">
+            <div class="input">粘贴想法、链接、图片…  ⌘V</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button class="pick">选 B</button>
+  </div>
+
+  <!-- C -->
+  <div class="opt" data-k="C">
+    <h2>C · 计划 / 实际双轨</h2>
+    <p class="why">时间轴变宽，分成"计划"和"实际"两条轨道（实际轨道来自电脑使用记录），背景是学出来的个人专注曲线。适合想看清真实注意力分配的人。依据 #5 #7 #8 #9。代价：要采集电脑活动数据。</p>
+    <div class="widget">
+      <div class="bar"><span class="date">12/07 周一</span><span class="sp"></span><span class="chip q">待处理 2</span><span class="chip">日梦 ›</span></div>
+      <div class="body">
+        <div class="tl wide" data-tl="C"></div>
+        <div class="col">
+          <div>
+            <div class="lbl">现在</div>
+            <div class="nowcard"><div class="t">论文第 3 节初稿</div>
+              <div class="r">处在你的专注高峰（历史 14:30–17:00）<br>恢复点：<em>方法部分的被试数</em></div></div>
+          </div>
+          <div>
+            <div class="lbl">今天到目前为止</div>
+            <div class="stat">
+              <div><b>2.1h</b><span>深度工作</span></div>
+              <div><b>1m10s</b><span>焦点中位时长</span></div>
+              <div><b>×1.6</b><span>时间膨胀</span></div>
+            </div>
+          </div>
+          <div>
+            <div class="lbl">接下来</div>
+            <ul class="focus">
+              <li><i class="cb"></i><div>回邮件 ×2<span class="tag u">紧急</span><div class="meta">16:30 · 低谷时段，适合杂务</div></div></li>
+              <li><i class="cb"></i><div>定 activity_log 粒度<div class="meta">明天上午</div></div></li>
+            </ul>
+          </div>
+          <div class="capture">
+            <div class="input">粘贴想法、链接、图片…  ⌘V</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button class="pick">选 C</button>
+  </div>
+</div>
+
+<section class="more">
+  <div class="card rep">
+    <h3>日梦晨报（三个方案共用）</h3>
+    <p class="sub">夜里你离开电脑时运行，第二天第一次回到电脑前时展开显示。</p>
+    <div class="k">昨日对账</div>
+    <div class="bars">
+      <div><span style="width:72px">论文</span><i style="width:120px;background:var(--sphere1)"></i>计划 3h → 实际 1.9h</div>
+      <div><span style="width:72px">App</span><i style="width:150px;background:var(--sphere2)"></i>计划 1h → 实际 2.4h</div>
+      <div><span style="width:72px">杂务/邮件</span><i style="width:90px;background:var(--sphere3)"></i>计划 0.5h → 实际 1.4h</div>
+    </div>
+    <p><b>发生了什么：</b>论文时段被拆成了 7 段，最长一段 18 分钟；有 3 次切到邮件，都发生在写方法部分卡住的时候。</p>
+    <p><b>模式（第 3 次出现）：</b>你在"写作卡住"时会转向"紧急但不重要"的事，这是纯粹紧迫效应。</p>
+    <p><b>今天的调整：</b>论文块挪到 14:30，那是你近 2 周专注时长最长的时段；块前先写 5 分钟"卡点清单"；邮件统一放到 16:30。</p>
+    <p><b>一个问题：</b>昨晚 21:00 以后电脑记录是空的。是离开了，还是在纸上工作？（点一下回答，会记进偏好档案）</p>
+    <div class="k" style="margin-top:12px">决策过程（可展开，完整保存）</div>
+    <div class="trace">▸ 读取 activity_log 12/06：432 个窗口片段，焦点中位数 52s
+▸ 对比计划：论文 -37%，App +140%（未计划的探索）
+▸ 偏好档案：「下午专注更好」置信度 0.62 → 0.71
+▸ 假设：App 超时是因为有新鲜感？证据不足，暂不写入档案
+▸ 生成明日计划 v1 → 自检：焦点 4 项，超过 3 项 → 合并 → v2</div>
+  </div>
+
+  <div class="card">
+    <h3>专注时的收起形态</h3>
+    <p class="sub">依据 #13：减少可见的替代选项。进入专注块时，小组件自动缩成一条。</p>
+    <div class="mini">
+      <div class="meta" style="font-size:10px">专注中 · 还剩 58 分钟</div>
+      <div class="t">论文第 3 节初稿</div>
+      <div class="meta">恢复点：方法部分的被试数</div>
+      <div class="prog"><i></i></div>
+    </div>
+    <h3 style="margin-top:22px">选好后告诉我</h3>
+    <p class="sub">也可以混搭，比如"A 的主界面 + C 的双轨时间轴"。</p>
+    <div id="choice"></div>
+  </div>
+</section>
+
+<script>
+// 北京时间
+function bjNow(){const d=new Date();const u=d.getTime()+d.getTimezoneOffset()*6e4;return new Date(u+8*3600e3)}
+const START=6, END=24;
+function y(h,el){return ((h-START)/(END-START))*el.clientHeight}
+const plans={
+  A:[[9,10.5,'deep','读论文'],[10.5,10.75,'rest','休息'],[11,12,'rote','邮件/杂务'],[14,15,'deep','App 数据模型'],[15,17,'deep','论文 §3 受保护'],[17,17.33,'rest',''],[19.5,20.5,'ghost','晚间阅读']],
+  B:[[9,10.5,'s1','论文'],[11,12,'s3','杂务'],[14,15,'s2','App'],[15,17,'s1','论文 §3'],[16.5,17,'s3','邮件'],[19.5,20.5,'s2','App']],
+  C:{plan:[[9,10.5,'deep','读'],[11,12,'rote','杂'],[14.5,17,'deep','论文'],[19.5,20.5,'ghost','']],
+     act:[[9.2,9.6,'deep',''],[9.7,10.1,'deep',''],[10.1,10.4,'rote',''],[10.6,12.3,'rote',''],[13.8,14.4,'rote',''],[14.5,15.4,'deep','']]}
+};
+const col={s1:'var(--sphere1)',s2:'var(--sphere2)',s3:'var(--sphere3)'};
+function blk(el,[a,b,k,t],left,right){
+  const d=document.createElement('div');d.className='blk '+(k.startsWith('s')?'':k);
+  if(col[k]){d.style.background=col[k]}
+  d.style.top=y(a,el)+1+'px';d.style.height=Math.max(3,y(b,el)-y(a,el)-2)+'px';
+  d.style.left=left+'px';d.style.right=right+'px';d.textContent=t;el.appendChild(d);return d}
+function draw(){
+  document.querySelectorAll('.tl').forEach(el=>{
+    el.innerHTML='';const k=el.dataset.tl;
+    for(let h=START;h<=END;h+=2){const t=document.createElement('div');t.className='tick';t.style.top=y(h,el)+'px';
+      t.innerHTML='<span>'+String(h).padStart(2,'0')+':00</span>';el.appendChild(t)}
+    if(k==='C'){
+      // personal focus curve as background band
+      const c=document.createElementNS('http://www.w3.org/2000/svg','svg');c.setAttribute('class','curve');
+      const H=el.clientHeight,W=el.clientWidth;let p='M'+W+' 0';
+      for(let h=START;h<=END;h+=.25){const v=Math.exp(-((h-15.5)**2)/4)*.8+Math.exp(-((h-10)**2)/2)*.45;p+=' L'+(W-v*46)+' '+y(h,el)}
+      p+=' L'+W+' '+H+' Z';c.innerHTML='<path d="'+p+'" fill="rgba(122,162,255,.14)"/>';el.appendChild(c);
+      [['计划',50],['实际',100]].forEach(([s,l])=>{const h=document.createElement('div');h.className='lanehdr';h.style.left=l+'px';h.textContent=s;el.appendChild(h)});
+      plans.C.plan.forEach(b=>blk(el,b,46,W-92));
+      plans.C.act.forEach(b=>{const d=blk(el,b,96,W-142);d.classList.add('act')});
+    } else plans[k].forEach(b=>blk(el,b,48,6));
+    const n=bjNow();const h=n.getHours()+n.getMinutes()/60;const hh=Math.min(Math.max(h,START),END);
+    const m=document.createElement('div');m.className='now';m.style.top=y(hh,el)+'px';
+    m.innerHTML='<b>'+String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0')+'</b>';el.appendChild(m);
+  })}
+draw();setInterval(draw,30000);addEventListener('resize',draw);
+document.querySelectorAll('.pick').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.opt').forEach(o=>o.classList.remove('chosen'));
+  const o=b.closest('.opt');o.classList.add('chosen');
+  document.getElementById('choice').textContent='已选 '+o.dataset.k+'，回到对话里告诉我（可以附上想混搭的部分）。'});
+</script>
+</body>
+</html>

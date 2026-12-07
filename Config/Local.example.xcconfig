@@ -1,0 +1,4 @@
+// Copy to Config/Local.xcconfig and fill in. Not committed.
+CODE_SIGN_IDENTITY = Apple Development
+DEVELOPMENT_TEAM = YOURTEAMID
+MDA_BUNDLE_ID = com.yourname.MyDailyAttention

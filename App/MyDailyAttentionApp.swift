@@ -1,0 +1,486 @@
+import AppKit
+import MDACore
+import SwiftUI
+
+@main
+struct MyDailyAttentionApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    var body: some Scene { Settings { EmptyView() } }
+}
+
+/// Launch flags (development/acceptance only):
+///   --demo                in-memory DB seeded with a synthetic, fragmented day (no codex calls)
+///   --demo-design         … with the tidy example day from design/merged.html instead
+///   --demo-now HH:mm      shift the clock to this Beijing time (demo only)
+///   --expanded            don't collapse during a focus block
+///   --open-menu           open the menu bar popover after launch
+///   --selftest-m2         ⌘V via the panel handler + sphere confirm/rename/reject/swap (real DB in MDA_SUPPORT_DIR!)
+///   --selftest            print window/space checks (SELFTEST lines) then keep running
+///   --smoke-quicktidy     M0 smoke: one QuickTidy through the real queue, then exit
+///   --daydream-now        start a manual daydream right after launch (same as the menu button)
+///   --open-report         open the latest morning report after launch
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var widget: WidgetController!
+    var status: StatusItemController!
+    var reports: ReportController!
+    var subtitles: SubtitleController!
+    var appearance: AppearanceController!
+    private var probeSource: (any DispatchSourceSignal)?
+    private var pasteSource: (any DispatchSourceSignal)?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AppModel.shared.stopRecordingForQuit()
+        Thread.sleep(forTimeInterval: 0.3)   // let the last segment write land
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = CommandLine.arguments
+        let model = AppModel.shared
+        model.configure(args: args)
+        widget = WidgetController(model: model)
+        status = StatusItemController(model: model, widget: widget)
+        reports = ReportController(model: model)
+        model.presentReport = { [weak self] in self?.reports.show() }
+        subtitles = SubtitleController(model: model)
+        model.presentSubtitles = { [weak self] in self?.subtitles.show() }
+        appearance = AppearanceController(model: model)
+        model.presentAppearance = { [weak self] in self?.appearance.show() }
+
+        Task { @MainActor in
+            await model.boot()
+            widget.show()
+            if args.contains("--smoke-quicktidy") { await model.runSmokeQuickTidy() }
+            if args.contains("--open-menu") { status.open(); SelfTest.log("popover_window=\(status.popoverWindowNumber ?? -1)") }
+            if args.contains("--selftest") { await SelfTest.run(widget: widget, status: status) }
+            if args.contains("--selftest-m2") { await SelfTest.runM2(widget: widget, model: model) }
+            if args.contains("--daydream-now") { await model.daydreamNow() }
+            if args.contains("--open-subtitles") { self.subtitles.show() }
+            if args.contains("--open-appearance") { self.appearance.show() }
+            if let i = args.firstIndex(of: "--timeline-shift"), i + 1 < args.count, let n = Int(args[i + 1]) {
+                for _ in 0..<abs(n) { await model.shiftDay(n < 0 ? -1 : 1) }
+            }
+            if args.contains("--open-report") { await model.refreshDaydream(); self.reports.show() }
+        }
+
+        // Debug probe: `kill -USR1 <pid>` logs the widget window state.
+        signal(SIGUSR1, SIG_IGN)
+        let sig = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        sig.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let p = self?.widget.panel else { return }
+                SelfTest.log("probe " + SelfTest.describe(p))
+                AppModel.shared.refreshPermissions()
+                let m = AppModel.shared
+                SelfTest.log("probe shots interval=\(m.shotInterval) skips=\(m.shotSkips) err=\(m.shotError ?? "-")")
+                SelfTest.log("probe daydream run=\(m.daydream.map { "\($0.day) \($0.status) step=\($0.step ?? "-") err=\($0.error ?? "-")" } ?? "none") report=\(m.report?.day ?? "none") report_window=\(self?.reports.windowNumber ?? -1)")
+                SelfTest.log("probe chip now=\(m.recordingNow.map { "\($0.app) | \($0.detail ?? "-")" } ?? "nil")")
+                SelfTest.log("probe recorder recording=\(m.recording) ax=\(m.permAccessibility) automation=\(m.permAutomation) screen=\(m.permScreen) \(m.recorderDebug)")
+            }
+        }
+        sig.resume()
+        probeSource = sig
+        // Acceptance driver: `kill -USR2 <pid>` = same path as ⌘V in the widget (reads the general pasteboard).
+        signal(SIGUSR2, SIG_IGN)
+        let sig2 = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+        sig2.setEventHandler { Task { @MainActor in await AppModel.shared.pasteFromPasteboard() } }
+        sig2.resume()
+        pasteSource = sig2
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                await AppModel.shared.core?.scheduler.tick()
+                await AppModel.shared.refresh()
+            }
+        }
+        ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let p = self?.widget.panel else { return }
+                // Re-assert in case the system dropped it (never observed, but cheap).
+                if AppModel.shared.widgetVisible, !p.isVisible { p.orderFrontRegardless() }
+                SelfTest.log("space_change " + SelfTest.spaceVerdict(p))
+            }
+        }
+    }
+}
+
+@MainActor @Observable
+final class AppModel {
+    static let shared = AppModel()
+    private(set) var core: AppCore?
+    private(set) var isDemo = false
+    private var clockOffset: TimeInterval = 0
+    private var forceExpanded = false
+    private var refreshTask: Task<Void, Never>?
+
+    var snapshot: TodaySnapshot?
+    var codexStatus = "检查 codex…"
+    var codexOK = true
+    var counts: [String: Int] = [:]
+    var lastError: String?
+    var recording = false
+    private var recorder: ActivityRecorder?
+    /// User switch "暂停记录" (persisted).
+    var recordingPaused = ud.object(forKey: "record.paused") as? Bool ?? false {
+        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording() }
+    }
+    var permAccessibility = false
+    var permAutomation = "未知"
+    var permScreen = false
+
+    func refreshPermissions() {
+        permAccessibility = ActivityRecorder.axTrusted
+        permScreen = CGPreflightScreenCaptureAccess()
+        let st = ActivityRecorder.egoAutomationStatus(ask: false)
+        permAutomation = switch st {
+        case noErr: "已允许"
+        case OSStatus(errAEEventNotPermitted): "已拒绝"
+        case OSStatus(errAEEventWouldRequireUserConsent): "未询问"
+        case OSStatus(procNotFound): "ego lite 未运行"
+        default: "状态 \(st)"
+        }
+    }
+
+    func requestEgoAutomation() {
+        Task.detached { _ = ActivityRecorder.egoAutomationStatus(ask: true); await MainActor.run { AppModel.shared.refreshPermissions() } }
+    }
+
+    private var screenshotter: Screenshotter?
+    private let hotKey = PauseHotKey()
+    var shotInterval = UserDefaults.standard.double(forKey: "shot.interval") >= 5 ? UserDefaults.standard.double(forKey: "shot.interval") : 30 {
+        didSet { UserDefaults.standard.set(shotInterval, forKey: "shot.interval"); screenshotter?.reschedule() }
+    }
+    var shotExcluded = UserDefaults.standard.string(forKey: "shot.excluded") ?? "" {
+        didSet { UserDefaults.standard.set(shotExcluded, forKey: "shot.excluded") }
+    }
+    var shotSkips: [String: Int] { screenshotter?.skips ?? [:] }
+    var shotError: String? { screenshotter?.lastError }
+
+    private func applyRecording() {
+        guard let core, !isDemo else { return }
+        if screenshotter == nil {
+            screenshotter = Screenshotter(pipeline: core.screenshots) { [weak self] in
+                let s = self?.recorder?.lastSample
+                return (s?.tabTitle == "（无痕窗口）", s?.url)
+            }
+            hotKey.register { AppModel.shared.recordingPaused.toggle(); SelfTest.log("hotkey paused=\(AppModel.shared.recordingPaused)") }
+        }
+        if recordingPaused {
+            recorder?.stop()
+            screenshotter?.stop()
+        } else {
+            screenshotter?.start()
+            if recorder == nil {
+                recorder = ActivityRecorder { drafts in
+                    Task { try? await core.record(drafts) }
+                }
+            }
+            recorder?.onSample = { [weak self] s in
+                guard let self else { return }
+                let v = Self.describeNow(s)
+                if v != self.recordingNow { self.recordingNow = v }
+            }
+            recorder?.start()
+        }
+        recording = recorder?.running ?? false
+        if !recording { recordingNow = nil }
+    }
+
+    /// What is being recorded right now, for the header chip (app · window/tab title, or 离开 / 看视频).
+    struct NowRecording: Equatable { var app: String; var detail: String? }
+    var recordingNow: NowRecording?
+    static func describeNow(_ s: ActivitySample) -> NowRecording {
+        if s.locked { return .init(app: "离开", detail: "锁屏/睡眠") }
+        if s.idleSeconds >= ActivitySegmenter.idleThreshold, !s.mediaPlaying { return .init(app: "离开", detail: "无键鼠操作") }
+        let app = s.appName ?? s.bundleID ?? "?"
+        var d = s.tabTitle ?? s.windowTitle
+        if d == app { d = nil }
+        if PrivacyRules.isSensitive(s.bundleID) { d = nil }
+        if s.watching { d = "看视频" + (d.map { " · " + $0 } ?? "") }
+        return .init(app: app, detail: d)
+    }
+
+    func stopRecordingForQuit() { recorder?.stop(); screenshotter?.stop() }
+
+    var recorderDebug: String {
+        guard let s = recorder?.lastSample else { return "no sample" }
+        return "app=\(s.bundleID ?? "-") title=\(s.windowTitle ?? "-") url=\(s.url ?? "-") idle=\(Int(s.idleSeconds)) fs=\(s.fullScreen) media=\(s.mediaPlaying) keys=\(s.keys) locked=\(s.locked) scriptErr=\(recorder?.lastScriptError ?? "-")"
+    }
+
+    /// "立即归线": cut a subtitle batch now instead of waiting for the 20-minute trigger.
+    func attributeNow() async {
+        guard let core else { return }
+        do { try await core.scheduler.fireNow(TriggerID.subtitleBatch, now: now()) } catch { inboxError = "归线失败：\(error)" }
+        await refreshCounts()
+    }
+    // MARK: Timeline day browsing (left column scrolls across days)
+
+    /// 0 = today, -1 = yesterday, +1 = tomorrow (plan only).
+    private(set) var viewOffset = 0
+    private(set) var viewSnapshot: TodaySnapshot?
+    private(set) var earliestDayStart: Date?
+    private(set) var timelineScroll = TimelineScroll(token: 0, kind: .now)
+    /// Direction of the last switch (-1 came from the top, +1 from the bottom) for the slide-in.
+    private(set) var lastShift = 0
+
+    var viewedDayStart: Date { TodayReader.dayStart(for: now()).addingTimeInterval(Double(viewOffset) * 86_400) }
+    var canGoPrevDay: Bool { earliestDayStart.map { viewedDayStart > $0 } ?? false }
+    var canGoNextDay: Bool { viewOffset < 1 }
+    func timelineSnapshot(today: TodaySnapshot) -> TodaySnapshot { viewOffset == 0 ? today : (viewSnapshot ?? today) }
+
+    func shiftDay(_ d: Int) async {
+        guard d < 0 ? canGoPrevDay : canGoNextDay else { return }
+        let n = viewOffset + d
+        let s = n == 0 ? nil : await loadDay(n)
+        if n != 0, s == nil { return }
+        lastShift = d
+        viewSnapshot = s
+        viewOffset = n
+        timelineScroll = TimelineScroll(token: timelineScroll.token + 1, kind: n == 0 ? .now : d < 0 ? .bottom : .top)
+        SelfTest.log("timeline day=\(DayKey.string(for: viewedDayStart)) offset=\(n) plan=\(s?.plan.count ?? -1) actual=\(s?.actual.count ?? -1)")
+    }
+
+    func goToday() {
+        guard viewOffset != 0 else { return }
+        lastShift = viewOffset < 0 ? 1 : -1
+        viewOffset = 0; viewSnapshot = nil
+        timelineScroll = TimelineScroll(token: timelineScroll.token + 1, kind: .now)
+    }
+
+    private func loadDay(_ off: Int) async -> TodaySnapshot? {
+        guard let core else { return nil }
+        let d0 = TodayReader.dayStart(for: now()).addingTimeInterval(Double(off) * 86_400)
+        // Past day: as of its last second. Future day: its first second (plan only, no actual yet).
+        let t = off < 0 ? d0.addingTimeInterval(86_399) : d0.addingTimeInterval(1)
+        return try? await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
+    }
+
+    // MARK: M5 daydream
+
+    var daydream: Daydream.RunStatus?
+    var report: Daydream.StoredReport?
+    var daydreamError: String?
+    var presentReport: (() -> Void)?
+    var presentSubtitles: (() -> Void)?
+    var presentAppearance: (() -> Void)?
+    /// A manual run the user started here: open its report as soon as it is done.
+    private var awaitingManualRun: String?
+
+    var ddEnabled = true { didSet { if oldValue != ddEnabled { try? core?.settings.set(DaydreamKey.enabled, ddEnabled) } } }
+    var ddAfterHour = 22 { didSet { if oldValue != ddAfterHour { try? core?.settings.set(DaydreamKey.afterHour, ddAfterHour) } } }
+    var ddAwayMinutes = 45 { didSet { if oldValue != ddAwayMinutes { try? core?.settings.set(DaydreamKey.awayMinutes, ddAwayMinutes) } } }
+    var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
+    var deepModel = "" { didSet { if oldValue != deepModel, !deepModel.isEmpty { try? core?.settings.set(SettingKey.deepModel, deepModel) } } }
+
+    func daydreamNow() async {
+        guard let core, !isDemo else { daydreamError = "示例数据模式不运行日梦"; return }
+        do {
+            awaitingManualRun = try await core.daydreamNow(now: now())
+            daydreamError = nil
+            SelfTest.log("daydream started run=\(awaitingManualRun ?? "-")")
+        } catch {
+            daydreamError = "\(error)"
+            SelfTest.log("daydream start failed \(error)")
+        }
+        await refreshDaydream()
+    }
+
+    func refreshDaydream() async {
+        guard let core else { return }
+        let (run, rep) = (try? await core.db.writer.read { db in (try Daydream.latestRun(db), try Daydream.latestReport(db)) }) ?? (nil, nil)
+        if run != daydream {
+            if let r = run, r.status != daydream?.status || r.step != daydream?.step {
+                SelfTest.log("daydream \(r.day) \(r.status) step=\(r.step ?? "-") err=\(r.error ?? "-")")
+            }
+            daydream = run
+        }
+        if rep != report { report = rep }
+        // Open the report: a manual run just finished, or (auto) first time back at the computer in the morning.
+        if let rep, let waiting = awaitingManualRun, run?.id == waiting, run?.status != "running" {
+            awaitingManualRun = nil
+            if run?.status == "done" { presentReport?() }
+            _ = rep
+        } else if let rep, Daydream.shouldShow(reportDay: rep.day, shownAt: rep.shownAt, now: now()),
+                  CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 30 {
+            presentReport?()
+        }
+    }
+
+    func markReportShown() {
+        guard let core, let id = report?.id, report?.shownAt == nil else { return }
+        try? Daydream.markShown(core.db, reportID: id)
+        Task { await refreshDaydream() }
+    }
+
+    func answerQuestion(_ q: String, _ a: String) {
+        guard let core, let id = report?.id else { return }
+        do { try Daydream.answer(core.db, reportID: id, question: q, answer: a) } catch { daydreamError = "\(error)" }
+        Task { await refreshDaydream() }
+    }
+
+    var focusExpandedOverride: Date?    // focus block the user expanded by double-click
+    var inboxError: String?
+
+    // MARK: M2 actions
+
+    func pasteFromPasteboard() async {
+        let items = PasteReader.items(from: .general)
+        SelfTest.log("paste items=\(items.count)")
+        guard !items.isEmpty else { inboxError = "剪贴板里没有可用的文字、链接或图片"; return }
+        await ingest(items, source: "paste")
+    }
+
+    func ingest(_ items: [InboxItem], source: String) async {
+        guard let core else { return }
+        do {
+            let es = try await core.ingest(items, source: source, now: now())
+            inboxError = nil
+            SelfTest.log("ingested \(es.map { "\($0.kind.rawValue):\($0.id)" }.joined(separator: ","))")
+        } catch {
+            inboxError = "没存上：\(error)"
+        }
+        await refresh()
+    }
+
+    private func sphereOp(_ body: (SphereStore) throws -> Void) {
+        guard let core else { return }
+        do { try body(core.spheres); inboxError = nil } catch { inboxError = "操作失败：\(error)" }
+        Task { await refresh() }
+    }
+    func confirmSphere(_ id: String, name: String?) { sphereOp { _ = try $0.confirm(id, name: name, now: now()) } }
+    func rejectSphere(_ id: String) { sphereOp { try $0.reject(id, now: now()) } }
+    func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) } }
+    func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
+    func markShelvedSeen() { sphereOp { try $0.markShelvedSeen() } }
+    func completeStep(_ id: String) { sphereOp { try $0.completeNextStep(id, now: now()) } }
+
+    var isCollapsed: Bool {
+        guard collapseOnFocus, !forceExpanded, let f = snapshot?.focus else { return false }
+        return focusExpandedOverride != f.start
+    }
+
+    // Widget prefs (UserDefaults; AI settings live in the DB `settings` table).
+    private static let ud = UserDefaults.standard
+    var widgetVisible = ud.object(forKey: "widget.visible") as? Bool ?? true { didSet { Self.ud.set(widgetVisible, forKey: "widget.visible") } }
+    var opacity = ud.object(forKey: "widget.opacity") as? Double ?? 1 { didSet { Self.ud.set(opacity, forKey: "widget.opacity") } }
+    var layer = WidgetLayer(rawValue: ud.string(forKey: "widget.layer") ?? "") ?? .desktop { didSet { Self.ud.set(layer.rawValue, forKey: "widget.layer") } }
+    var collapseOnFocus = ud.object(forKey: "widget.collapseOnFocus") as? Bool ?? true { didSet { Self.ud.set(collapseOnFocus, forKey: "widget.collapseOnFocus") } }
+    var showBand = ud.object(forKey: "curve.band") as? Bool ?? true { didSet { Self.ud.set(showBand, forKey: "curve.band"); Task { await refresh() } } }
+    var showWhiteLine = ud.object(forKey: "curve.white") as? Bool ?? true { didSet { Self.ud.set(showWhiteLine, forKey: "curve.white") } }
+    var aiPaused = false { didSet { if oldValue != aiPaused { try? core?.settings.set(SettingKey.aiPaused, aiPaused) } } }
+
+    func now() -> Date { Date().addingTimeInterval(clockOffset) }
+
+    func configure(args: [String]) {
+        isDemo = args.contains("--demo")
+        forceExpanded = args.contains("--expanded")
+        if isDemo, let i = args.firstIndex(of: "--demo-now"), i + 1 < args.count {
+            let parts = args[i + 1].split(separator: ":").compactMap { Double($0) }
+            if parts.count == 2 {
+                let target = TodayReader.dayStart(for: Date()).addingTimeInterval(parts[0] * 3600 + parts[1] * 60)
+                clockOffset = target.timeIntervalSince(Date())
+            }
+        }
+    }
+
+    func boot() async {
+        do {
+            let backend = CodexCLIBackend()
+            if isDemo {
+                let db = try AppDatabase.inMemory()
+                if CommandLine.arguments.contains("--demo-design") { try DemoSeed.seed(db, now: now()) }
+                else { try DemoFragmentedDay.seed(db, now: now()) }
+                core = await AppCore(db: db, backend: backend, archiveRoot: nil)  // queue not started: no codex calls
+            } else {
+                let core = await AppCore(db: try AppDatabase.onDisk(), backend: backend)
+                self.core = core
+                try await core.start()
+            }
+            aiPaused = core?.settings.get(SettingKey.aiPaused, default: false) ?? false
+            if isDemo { recording = true; recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention - Claude Code") }
+            if let st = core?.settings {
+                let d = DaydreamSettings.load(st)
+                ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes
+                fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
+                deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
+            }
+            let h = await backend.health()
+            codexOK = h.ok
+            codexStatus = h.message
+            await refresh()
+            await refreshCounts()
+            startRefreshLoop()
+            refreshPermissions()
+            applyRecording()
+        } catch {
+            lastError = "\(error)"
+        }
+    }
+
+    private func startRefreshLoop() {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let busy = await MainActor.run { (self?.snapshot?.untidied ?? 0) > 0 }
+                try? await Task.sleep(for: .seconds(busy ? 3 : 15))
+                await self?.refresh()
+            }
+        }
+    }
+
+    func refresh() async {
+        guard let core else { return }
+        let t = now()
+        do {
+            var s = try await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
+            if isDemo, showBand { s.band = DemoSeed.band() }
+            if s != snapshot { snapshot = s }
+        } catch {
+            lastError = "\(error)"
+        }
+        if earliestDayStart == nil || viewOffset != 0 {
+            let first = try? await core.db.writer.read { try Double.fetchOne($0, sql: "SELECT min(start_at) FROM activity_segments") }
+            earliestDayStart = (first ?? nil).map { TodayReader.dayStart(for: Date(timeIntervalSince1970: $0)) } ?? TodayReader.dayStart(for: t)
+            if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
+        }
+        await refreshDaydream()
+    }
+
+    func refreshCounts() async {
+        guard let core else { return }
+        let d0 = TodayReader.dayStart(for: now()).timeIntervalSince1970
+        counts = (try? await core.db.writer.read { db in
+            var c: [String: Int] = [:]
+            c["llm_calls_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
+            c["images_today"] = try Int.fetchOne(db, sql: "SELECT COALESCE(sum(image_count),0) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
+            c["jobs_queued"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0
+            c["shots_kept"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NULL", arguments: [d0]) ?? 0
+            c["shots_dup"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NOT NULL", arguments: [d0]) ?? 0
+            return c
+        }) ?? [:]
+    }
+
+    /// M0 acceptance: one QuickTidy through the real paste → debounce → queue → codex path.
+    func runSmokeQuickTidy() async {
+        guard let core, !isDemo else { print("SMOKE FAIL: no core \(lastError ?? "")"); exit(1) }
+        do {
+            let e = try await core.addEntry(Entry(kind: .text, text: "M0 冒烟测试：明天想把注意力论文的相关工作部分重写一遍。下一步：先列出 5 篇必须引用的论文。"))
+            print("SMOKE entry \(e.id) added; waiting for debounce + queue…")
+            let deadline = Date().addingTimeInterval(300)
+            while Date() < deadline {
+                try await Task.sleep(for: .seconds(2))
+                let status = try await core.db.writer.read { db in
+                    try String.fetchOne(db, sql: "SELECT status || '|' || COALESCE(result, error, '') FROM jobs WHERE kind = 'quick_tidy' ORDER BY id DESC LIMIT 1")
+                }
+                if let status, status.hasPrefix("done") || status.hasPrefix("failed") {
+                    print("SMOKE job: \(status)")
+                    exit(status.hasPrefix("done") ? 0 : 2)
+                }
+            }
+            print("SMOKE FAIL: timeout"); exit(3)
+        } catch {
+            print("SMOKE FAIL: \(error)"); exit(1)
+        }
+    }
+}

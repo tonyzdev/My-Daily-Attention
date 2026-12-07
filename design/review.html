@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>决策审阅</title>
+<style>
+  :root{--ink:#ecebe6;--dim:#9a9a94;--faint:#5d5f63;--line:rgba(255,255,255,.08);--glass:rgba(32,34,40,.78);
+    --me:#ff6b4a;--ok:#8fd18b;--you:#7aa2ff;--agr:#d8c27a;
+    --font:-apple-system,"SF Pro Text","PingFang SC",sans-serif}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font);color:var(--ink);background:radial-gradient(1200px 700px at 20% 10%,#3a4a5e 0,#1d232c 45%,#121418 100%);min-height:100vh}
+  .wrap{max-width:980px;margin:auto;padding:28px 32px 120px}
+  h1{font-size:20px;margin:0 0 6px}
+  .intro{font-size:13px;color:var(--dim);line-height:1.7;margin:0 0 16px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:14px}
+  .legend span{display:flex;align-items:center;gap:6px}
+  .sw{width:10px;height:10px;border-radius:3px}
+  .filters{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
+  .filters button{font:inherit;font-size:12px;padding:5px 11px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--dim);cursor:pointer}
+  .filters button.on{background:var(--ink);color:#111}
+  .grp{font-size:11px;letter-spacing:.08em;color:var(--faint);margin:22px 0 8px}
+  .card{display:grid;grid-template-columns:4px 1fr auto;gap:0 14px;background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:12px 14px 12px 0;margin-bottom:8px}
+  .card .bar{border-radius:0 3px 3px 0}
+  .card h3{margin:0 0 3px;font-size:14px;font-weight:600}
+  .src{font-size:10px;padding:1px 6px;border-radius:4px;margin-left:6px;vertical-align:2px;font-weight:500}
+  .rule{font-size:12.5px;color:var(--dim);line-height:1.55}
+  .scn{font-size:12.5px;line-height:1.6;margin-top:6px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.04)}
+  .scn b{color:var(--dim);font-weight:500;margin-right:4px}
+  .why{font-size:11.5px;color:var(--me);margin-top:5px}
+  .btns{display:flex;flex-direction:column;gap:5px;align-self:start}
+  .btns button{font:inherit;font-size:12px;width:76px;padding:5px 0;border-radius:7px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--ink);cursor:pointer}
+  .btns button.on[data-v="ok"]{background:var(--ok);color:#111;border-color:var(--ok)}
+  .btns button.on[data-v="no"]{background:var(--me);color:#111;border-color:var(--me)}
+  .btns button.on[data-v="q"]{background:var(--agr);color:#111;border-color:var(--agr)}
+  textarea{grid-column:2/4;margin-top:8px;font:inherit;font-size:12px;color:var(--ink);background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:8px;padding:7px 9px;resize:vertical;min-height:34px;display:none}
+  .card.open textarea{display:block}
+  .card.done{opacity:.5}
+  .foot{position:fixed;left:0;right:0;bottom:0;background:rgba(18,20,24,.92);backdrop-filter:blur(12px);border-top:1px solid var(--line);padding:12px 32px;display:flex;gap:16px;align-items:center;justify-content:center;font-size:13px}
+  .foot button{font:inherit;font-size:13px;padding:7px 16px;border-radius:8px;border:none;background:var(--me);color:#111;font-weight:600;cursor:pointer}
+  #msg{color:var(--ok);font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>决策审阅：找出和你想法冲突的地方</h1>
+  <p class="intro">每条决策都标了<b>来源</b>，并附一个<b>具体情景</b>：如果照这条做，你某天会遇到什么。判断情景比判断规则省力。<br>
+  冲突最可能出现在<b style="color:var(--me)">红色「我定的」</b>那些：你没明确表过态，是我补的默认值。它们排在最前面。点 ✗ 或 ？ 会展开一个输入框，写一句就行。全部点完，按底部按钮复制反馈，粘贴回对话即可。</p>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--me)"></i>我定的（你没表态）</span>
+    <span><i class="sw" style="background:var(--agr)"></i>我提议、你同意</span>
+    <span><i class="sw" style="background:var(--you)"></i>你明确说的</span>
+  </div>
+  <div class="filters" id="filters">
+    <button data-f="all" class="on">全部</button>
+    <button data-f="me">只看「我定的」</button>
+    <button data-f="todo">只看没点的</button>
+  </div>
+  <div id="list"></div>
+</div>
+<div class="foot"><span id="cnt"></span><button id="copy">复制反馈</button><span id="msg"></span></div>
+
+<script>
+const SRC={me:['我定的','var(--me)'],agr:['你同意','var(--agr)'],you:['你说的','var(--you)']};
+const D=[
+ // ---- 最可能冲突：和你最初需求有偏离
+ {g:'可能偏离你最初需求',src:'me',id:'todo',t:'没有独立的待办清单',
+  r:'最早的需求是"起到代办的作用"。现在的设计按工作线组织，"下一步"只在你亲手写过时才显示。界面上没有一个可勾选的待办列表。',
+  s:'你粘贴了一句"周五前把审稿意见回了"，它会被归到某条工作线、显示为下一步，但不会出现在一个单独的待办清单里。',
+  w:'待办功能被弱化，是我在合并方案时顺带做的，没问过你。'},
+ {g:'可能偏离你最初需求',src:'me',id:'halfday',t:'取消"每半天整理一次"',
+  r:'最初要求北京时间每半天整理一次。现在改成：每次粘贴触发快速整理，夜里跑日梦。中午不再有一次固定的整理。',
+  s:'中午 12:00 什么也不会发生。上午粘贴的十几条，只在粘贴当下各自被快速处理，直到夜里日梦才被整体看一遍。',
+  w:'固定的半天整理是被我替换掉的，你没明确说不要。'},
+ {g:'可能偏离你最初需求',src:'me',id:'plan',t:'时间轴的"计划"轨道由 AI 自动排',
+  r:'左轨的计划时间块，以及卡片上的"计划 3h"，都是 AI 根据你粘贴的内容和历史排出来的。',
+  s:'早上打开，看到 AI 已经把论文排在 14:30–17:00、邮件排在 16:30。你没手动排过任何一块。',
+  w:'这是双轨方案的前提，但"谁来排计划、你能不能拖动修改"从没讨论过。'},
+ // ---- 我补的默认值
+ {g:'我补的默认值',src:'me',id:'cap',t:'活跃工作线上限 3 条',
+  r:'超过 3 条时，新线进不来活跃区，要先搁置一条。',
+  s:'你同时在推论文、App、两个合作项目，第 4 条线出现时，界面会要求你先把一条放进搁置区。',
+  w:'我问过一次，你没回答。'},
+ {g:'我补的默认值',src:'me',id:'collapse',t:'进入专注块时小组件自动收起',
+  r:'到了计划里的专注时段，小组件缩成一条，只显示当前工作线、上次停在、剩余时间。',
+  s:'14:30 小组件自己变小了，想看其他线要手动展开。'},
+ {g:'我补的默认值',src:'me',id:'tag',t:'素材类型只作为标签',
+  r:'链接、论文、图片、想法不再分区展示，只作为工作线里条目的标签。',
+  s:'你想找"这周收的所有论文链接"，界面上没有现成的论文区，要按标签筛选。'},
+ {g:'我补的默认值',src:'me',id:'stats',t:'首页三个统计：在电脑前时长 / 最长连续段 / 工作线切换次数',
+  r:'你说"只保留客观、不误导的"，这三个是我挑的。',
+  s:'顶部显示"5.2h · 52m · 23"。'},
+ {g:'我补的默认值',src:'me',id:'run',t:'连续段判定：线内切窗口不算断，离开 < 2 分钟不算断',
+  r:'影响"最长连续段""切走次数"和白线。',
+  s:'写论文时在编辑器和 PDF 间来回切，仍算一整段；去倒杯水 3 分钟，就断成两段。'},
+ {g:'我补的默认值',src:'me',id:'retain',t:'截图原图存 7 天，文字长期保留',
+  r:'7 天后原图删除，只留识别出的文字和归线结果。',
+  s:'两周后日梦想回看某次切走前的画面，只能看到文字描述。'},
+ {g:'我补的默认值',src:'me',id:'excl',t:'默认不截：密码管理器、银行、无痕窗口',
+  r:'另有"暂停记录"快捷键，排除清单可加。',
+  s:'打开 1Password 时不截图；其他所有 App 包括微信都会截。'},
+ {g:'我补的默认值',src:'me',id:'quota',t:'每天上传上限 100 张，缩到长边 1280',
+  r:'初值是我拍的，设置里可改。',
+  s:'下午 4 点额度用完，之后只发文字给 codex。'},
+ {g:'我补的默认值',src:'me',id:'dream',t:'日梦默认：22:00 后离开满 45 分钟触发；白天轻量版关',
+  r:'都可在设置里改，1–2 周后根据数据给建议。',
+  s:'你 21:30 合上电脑去睡觉，22:15 日梦开始跑。'},
+ {g:'我补的默认值',src:'me',id:'morning',t:'晨报在第二天第一次回到电脑前自动展开',
+  r:'',s:'早上解锁 Mac，小组件先展开昨日对账，看完才回到常规视图。'},
+ {g:'我补的默认值',src:'me',id:'suggest',t:'AI 建议只出现在晨报里，标成"建议"',
+  r:'白天界面不出现 AI 的建议。',s:'白天卡住时，小组件不会提示你"要不要换一条线"。'},
+ {g:'我补的默认值',src:'me',id:'notify',t:'不推送系统通知',
+  r:'依据：被打断会增加压力（Mark 2008）。',s:'整理完成、日梦完成都只在小组件里静默出现。'},
+ // ---- 你同意 / 你说的
+ {g:'你同意过的',src:'agr',id:'shot3',t:'截图三层筛选后上传关键帧',r:'本机去重 → 日常归线只发文字 → 只传关键帧。',s:''},
+ {g:'你同意过的',src:'agr',id:'lastat',t:'"恢复点"改为"上次停在"（最后窗口标题）',r:'',s:'切回论文线时看到"Overleaf · method.tex"。'},
+ {g:'你明确说的',src:'you',id:'bc',t:'B + C 合并：工作线 + 计划/实际双轨',r:'',s:''},
+ {g:'你明确说的',src:'you',id:'paste',t:'粘贴即快速整理，连续粘贴进队列',r:'',s:''},
+ {g:'你明确说的',src:'you',id:'read',t:'链接、论文、图片都要读内容',r:'',s:''},
+ {g:'你明确说的',src:'you',id:'objective',t:'只显示客观指标；下一步只在你写过时显示',r:'',s:''},
+ {g:'你明确说的',src:'you',id:'curve',t:'专注曲线默认开，可在设置里关',r:'',s:''},
+ {g:'你明确说的',src:'you',id:'capture',t:'记录窗口标题、ego lite 网址，10/30 秒截屏',r:'',s:''},
+ {g:'你明确说的',src:'you',id:'widget',t:'桌面小组件形态、竖向时间轴、SQLite',r:'',s:''},
+];
+let st={};try{st=JSON.parse(localStorage.getItem('mda-review')||'{}')}catch(e){}
+let filt='all';
+function save(){try{localStorage.setItem('mda-review',JSON.stringify(st))}catch(e){}}
+function render(){
+  const L=document.getElementById('list');L.innerHTML='';let last='';
+  D.filter(d=>filt==='all'||(filt==='me'&&d.src==='me')||(filt==='todo'&&!st[d.id]?.v)).forEach(d=>{
+    if(d.g!==last){const h=document.createElement('div');h.className='grp';h.textContent=d.g;L.appendChild(h);last=d.g}
+    const s=st[d.id]||{},c=document.createElement('div');
+    c.className='card'+(s.v&&s.v!=='ok'?' open':'')+(s.v==='ok'?' done':'');
+    c.innerHTML=`<div class="bar" style="background:${SRC[d.src][1]}"></div>
+      <div><h3>${d.t}<span class="src" style="background:${SRC[d.src][1]};color:#111">${SRC[d.src][0]}</span></h3>
+      ${d.r?`<div class="rule">${d.r}</div>`:''}
+      ${d.s?`<div class="scn"><b>情景</b>${d.s}</div>`:''}
+      ${d.w?`<div class="why">⚠ ${d.w}</div>`:''}</div>
+      <div class="btns">${[['ok','✓ 对'],['no','✗ 不对'],['q','？ 不确定']].map(([v,l])=>`<button data-v="${v}" class="${s.v===v?'on':''}">${l}</button>`).join('')}</div>
+      <textarea placeholder="你的想法是？一句话就行">${s.n||''}</textarea>`;
+    c.querySelectorAll('.btns button').forEach(b=>b.onclick=()=>{st[d.id]={...s,v:b.dataset.v};save();render()});
+    c.querySelector('textarea').oninput=e=>{st[d.id]={...(st[d.id]||{}),n:e.target.value};save()};
+    L.appendChild(c)});
+  const n=D.filter(d=>st[d.id]?.v).length,x=D.filter(d=>['no','q'].includes(st[d.id]?.v)).length;
+  document.getElementById('cnt').textContent=`已看 ${n}/${D.length} · 有异议 ${x}`;
+}
+document.querySelectorAll('#filters button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#filters button').forEach(x=>x.classList.remove('on'));b.classList.add('on');filt=b.dataset.f;render()});
+document.getElementById('copy').onclick=()=>{
+  const lines=D.filter(d=>['no','q'].includes(st[d.id]?.v)).map(d=>`${st[d.id].v==='no'?'✗':'？'} ${d.t}${st[d.id].n?'：'+st[d.id].n:''}`);
+  const un=D.filter(d=>!st[d.id]?.v).length;
+  const txt=(lines.length?lines.join('\n'):'全部同意')+(un?`\n（还有 ${un} 条没看）`:'');
+  const show=()=>{let o=document.getElementById('out');if(!o){o=document.createElement('textarea');o.id='out';o.style.cssText='display:block;width:100%;min-height:120px;margin-top:16px';document.querySelector('.wrap').appendChild(o)}o.value=txt;o.scrollIntoView();o.select();document.getElementById('msg').textContent='复制不了，已在页面底部显示，手动全选复制'};
+  try{navigator.clipboard.writeText(txt).then(()=>{document.getElementById('msg').textContent='已复制，粘贴回对话即可'},show)}catch(e){show()}
+};
+render();
+</script>
+</body>
+</html>

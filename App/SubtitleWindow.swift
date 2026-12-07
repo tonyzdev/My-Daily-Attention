@@ -1,0 +1,110 @@
+import AppKit
+import MDACore
+import SwiftUI
+
+/// "今天的字幕": the lines the AI attributes, readable by the user, with the attribution in effect.
+@MainActor
+final class SubtitleController {
+    private var panel: NSPanel?
+    let model: AppModel
+    init(model: AppModel) { self.model = model }
+
+    func show() {
+        if panel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 720),
+                            styleMask: [.titled, .closable, .resizable, .miniaturizable, .utilityWindow], backing: .buffered, defer: false)
+            p.title = "字幕"
+            p.isFloatingPanel = true
+            p.hidesOnDeactivate = false
+            p.isReleasedWhenClosed = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            p.contentViewController = NSHostingController(rootView: SubtitleView(model: model))
+            p.setFrameAutosaveName("MDASubtitles")
+            if p.frame.origin == .zero { p.center() }
+            panel = p
+        }
+        NSApp.activate()
+        panel?.makeKeyAndOrderFront(nil)
+        SelfTest.log("subtitle_window shown window=\(panel?.windowNumber ?? -1)")
+    }
+    var windowNumber: Int? { panel?.isVisible == true ? panel?.windowNumber : nil }
+}
+
+struct SubtitleView: View {
+    let model: AppModel
+    @State private var dayOffset = 0
+    @State private var rows: [SubtitleLogRow] = []
+    @State private var filter = ""
+    @State private var hideAway = false
+    @State private var loading = false
+
+    var dayStart: Date { TodayReader.dayStart(for: model.now()).addingTimeInterval(Double(dayOffset) * 86_400) }
+    var shown: [SubtitleLogRow] {
+        rows.filter { r in
+            (!hideAway || !r.isAway) &&
+            (filter.isEmpty || r.text.localizedCaseInsensitiveContains(filter) || (r.sphereName ?? "").localizedCaseInsensitiveContains(filter))
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { dayOffset -= 1 } label: { Image(systemName: "chevron.left") }
+                Text(Fmt.dateBar(dayStart) + (dayOffset == 0 ? "（今天）" : "")).font(Theme.mono(12)).frame(minWidth: 130)
+                Button { dayOffset += 1 } label: { Image(systemName: "chevron.right") }.disabled(dayOffset >= 0)
+                TextField("搜索 App、标题、工作线", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
+                Toggle("隐藏离开", isOn: $hideAway).toggleStyle(.checkbox)
+                Spacer()
+                Text("\(shown.count) 行").font(.caption).foregroundStyle(.secondary)
+                Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.disabled(loading)
+            }
+            .padding(10)
+            Divider()
+            if rows.isEmpty {
+                Text(loading ? "读取中…" : "这一天没有记录").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    List(shown) { r in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("\(Fmt.hm(r.start))–\(Fmt.hm(r.end))").font(Theme.mono(11)).foregroundStyle(.secondary)
+                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.mono(10)).foregroundStyle(.tertiary).frame(width: 46, alignment: .trailing)
+                            RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : Theme.sphere(r.colorToken)).frame(width: 4)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.text).font(.system(size: 12)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
+                                if let n = r.sphereName {
+                                    Text(n + (r.source == "rule_live" ? "（粗略，待 AI 归线）" : r.source == "daydream" ? "（日梦）" : ""))
+                                        .font(.system(size: 10)).foregroundStyle(Theme.sphere(r.colorToken))
+                                } else if !r.isAway {
+                                    Text("未归线").font(.system(size: 10)).foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .id(r.id)
+                    }
+                    .onAppear { scrollToEnd(proxy) }
+                    .onChange(of: rows) { scrollToEnd(proxy) }
+                }
+            }
+            Text("字幕由窗口片段和截图 OCR 生成，和 AI 归线时看到的一样；进行中的一段每分钟写入一次。")
+                .font(.system(size: 10)).foregroundStyle(.tertiary).padding(6)
+        }
+        .frame(minWidth: 560, minHeight: 360)
+        .task(id: dayOffset) { await load() }
+    }
+
+    func scrollToEnd(_ proxy: ScrollViewProxy) {
+        guard dayOffset == 0, let last = shown.last else { return }
+        DispatchQueue.main.async { proxy.scrollTo(last.id, anchor: .bottom) }
+    }
+
+    func load() async {
+        guard let core = model.core else { return }
+        loading = true
+        let d0 = dayStart, now = model.now()
+        rows = (try? await core.db.writer.read { try SubtitleLog.day($0, dayStart: d0, now: now) }) ?? []
+        loading = false
+        SelfTest.log("subtitle_window loaded day=\(DayKey.string(for: d0)) rows=\(rows.count)")
+    }
+
+    static func dur(_ s: Double) -> String { s >= 3600 ? String(format: "%dh%02dm", Int(s) / 3600, Int(s) % 3600 / 60) : "\(Int(s) / 60)m\(Int(s) % 60)s" }
+}

@@ -1,0 +1,471 @@
+import AppKit
+import MDACore
+import SwiftUI
+
+struct WidgetRoot: View {
+    let model: AppModel
+    let onCollapseChange: (Bool) -> Void
+
+    var body: some View {
+        Group {
+            if let snap = model.snapshot {
+                if model.isCollapsed, let f = snap.focus {
+                    MiniView(focus: f, now: snap.now) { model.focusExpandedOverride = f.start }
+                } else {
+                    WidgetView(model: model, snap: snap)
+                }
+            } else {
+                VStack { Text(model.lastError ?? "加载中…").foregroundStyle(Theme.dim) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(GlassBackground(tint: NSColor(Theme.glass), opacity: ThemeStore.shared.bgOpacity, blur: ThemeStore.shared.bgBlur))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line))
+        .environment(\.colorScheme, .dark)
+        .onChange(of: model.isCollapsed, initial: true) { _, v in onCollapseChange(v) }
+    }
+}
+
+struct WidgetView: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TopBar(model: model, snap: snap)
+            Divider().overlay(Theme.line)
+            HStack(spacing: 0) {
+                DayTimeline(model: model, today: snap)
+                    .frame(width: 176)
+                Rectangle().fill(Theme.line).frame(width: 1)
+                RightColumn(model: model, snap: snap)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 14, height: 14) }
+        .onDrop(of: PasteReader.dropTypes, isTargeted: nil) { providers in
+            PasteReader.items(from: providers) { items in Task { await model.ingest(items, source: "drop") } }
+            return true
+        }
+    }
+}
+
+struct TopBar: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Fmt.dateBar(model.viewOffset == 0 ? snap.now : model.viewedDayStart)).font(Theme.mono(11))
+                .contentTransition(.numericText(value: Double(model.viewOffset)))
+                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.viewOffset)
+            if model.viewOffset != 0 {
+                Text(model.viewOffset == -1 ? "昨天" : model.viewOffset == 1 ? "明天 · 计划" : "\(-model.viewOffset) 天前")
+                    .font(.system(size: 10)).foregroundStyle(Theme.dim)
+                Button { model.goToday() } label: { Chip(text: "回到今天", color: Theme.ink) }.buttonStyle(.plain)
+            }
+            if model.isDemo { Chip(text: "示例数据", color: Theme.dim) }
+            Spacer()
+            Button { model.presentSubtitles?() } label: {
+                if model.recording {
+                    let n = model.recordingNow
+                    Chip(text: "● 记录中" + (n.map { " · " + $0.app } ?? ""), color: Theme.dim, dotColor: Theme.now)
+                } else {
+                    Chip(text: "未记录 · 字幕", color: Theme.dim)
+                }
+            }
+            .buttonStyle(.plain)
+            .help(model.recordingNow.map { "正在记录：\($0.app)" + ($0.detail.map { "\n" + $0 } ?? "") + "\n点击查看今天的字幕" } ?? "点击查看今天的字幕")
+            if snap.untidied > 0 { Chip(text: "待处理 \(snap.untidied)", color: Theme.sphere("s4")) }
+            if let d = model.daydream, d.status == "running" {
+                Chip(text: "日梦中 · \(d.stepTitle)", color: Theme.sphere("s1"))
+            } else if let r = model.report {
+                Button { model.presentReport?() } label: {
+                    Chip(text: r.day == snap.day ? "今日日梦 ›" : "昨日日梦 ›", color: r.shownAt == nil ? Theme.ink : Theme.dim)
+                }.buttonStyle(.plain)
+            }
+            if !model.codexOK { Chip(text: "codex 异常", color: Theme.now).help(model.codexStatus) }
+        }
+        .font(.system(size: 11)).foregroundStyle(Theme.dim)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(WindowDragArea())
+    }
+}
+
+struct Chip: View {
+    let text: String
+    var color: Color
+    var dotColor: Color?
+    var body: some View {
+        Group {
+            if let dotColor, text.hasPrefix("● ") {
+                (Text("● ").foregroundStyle(dotColor) + Text(text.dropFirst(2)).foregroundStyle(color))
+            } else {
+                Text(text).foregroundStyle(color)
+            }
+        }
+        .font(.system(size: 10)).lineLimit(1)
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Capsule().fill(Color.white.opacity(0.07)))
+    }
+}
+
+struct RightColumn: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                SectionLabel(left: "今天到目前为止（记录值）")
+                HStack(spacing: 6) {
+                    StatTile(value: Fmt.hours(snap.stats.atComputerSeconds), label: "在电脑前")
+                    StatTile(value: Fmt.minutes(snap.stats.longestRunSeconds), label: "最长连续段")
+                    StatTile(value: "\(snap.stats.switches)", label: "工作线切换")
+                }
+            }
+            SectionLabel(left: "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)", right: "计划 ┃ 实际").padding(.bottom, -6)
+            // Up to 10 lines: the cards scroll when they don't fit.
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(snap.active) { SphereCardView(model: model, card: $0) }
+                }
+            }
+            .scrollIndicators(.automatic)
+            .frame(maxHeight: snap.active.count > 3 ? .infinity : nil)
+            .fixedSize(horizontal: false, vertical: snap.active.count <= 3)
+            .layoutPriority(1)
+            if snap.active.isEmpty {
+                Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
+                    .font(.system(size: 11)).foregroundStyle(Theme.faint)
+            }
+            ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
+            ParkedLine(model: model, snap: snap)
+            Spacer(minLength: 0)
+            CaptureArea(model: model, snap: snap)
+        }
+        .padding(.horizontal, 12).padding(.top, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// AI-proposed line: exists only after the user confirms (optionally renamed).
+struct ProposalRow: View {
+    let model: AppModel
+    let proposal: ProposedSphere
+    @State private var name = ""
+    @State private var editing = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("AI 提议新工作线").font(.system(size: 9.5)).foregroundStyle(Theme.sphere("s4"))
+                Spacer()
+                Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                Button(editing ? "确认改名" : "改名") {
+                    if editing { model.confirmSphere(proposal.id, name: name) } else { name = proposal.name; editing = true }
+                }.buttonStyle(MiniButton(color: Theme.dim))
+                if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.sphere("s4"))) }
+            }
+            if editing {
+                TextField("线名", text: $name).textFieldStyle(.plain).font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.25)))
+                    .onSubmit { model.confirmSphere(proposal.id, name: name) }
+            } else {
+                Text(proposal.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            }
+            if !proposal.evidence.isEmpty {
+                Text("依据：" + proposal.evidence.joined(separator: " · ")).font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(1)
+            }
+        }
+        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.sphere("s4").opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+    }
+}
+
+struct MiniButton: ButtonStyle {
+    var color: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 10)).foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.15 : 0.07)))
+    }
+}
+
+struct SectionLabel: View {
+    let left: String
+    var right: String?
+    var body: some View {
+        HStack {
+            Text(left)
+            Spacer()
+            if let right { Text(right) }
+        }
+        .font(.system(size: 10)).tracking(0.8).foregroundStyle(Theme.faint)
+    }
+}
+
+struct StatTile: View {
+    let value: String, label: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(Theme.mono(14, .semibold)).foregroundStyle(Theme.ink)
+            Text(label).font(.system(size: 9.5)).foregroundStyle(Theme.faint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+    }
+}
+
+struct SphereCardView: View {
+    let model: AppModel
+    let card: SphereCard
+    @State private var dropTarget = false
+    var body: some View {
+        let c = Theme.sphere(card.colorToken)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(card.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                if card.isCurrent { Text("● 现在").font(.system(size: 10)).foregroundStyle(Theme.now) }
+            }
+            if let step = card.nextStep {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if let sid = card.nextStepID {
+                        Button { model.completeStep(sid) } label: { Image(systemName: "circle").font(.system(size: 9)) }
+                            .buttonStyle(.plain).foregroundStyle(Theme.faint).help("勾掉（完成）")
+                    }
+                    Text("下一步（你写的）：\(step)").font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(2)
+                }
+            }
+            HStack(spacing: 6) {
+                Text(card.plannedSeconds > 0 ? Fmt.hours(card.plannedSeconds) : "—")
+                PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, color: c)
+                Text("\(Fmt.hours(card.actualSeconds)) · 最长 \(Fmt.minutes(card.longestRunSeconds)) · 切走 \(card.switchAways)")
+                    .lineLimit(1).fixedSize()
+            }
+            .font(.system(size: 10)).foregroundStyle(Theme.faint)
+        }
+        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : card.isCurrent ? c.opacity(0.10) : .clear)
+        .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 8, topTrailingRadius: 8))
+        .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 3) }
+        .contextMenu { Button("搁置这条线") { model.shelveSphere(card.id) } }
+        // Drop a shelved line here: it comes in, this one goes to the shelf.
+        .dropDestination(for: String.self) { ids, _ in
+            guard let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
+            model.activateSphere(id, replacing: card.id); return true
+        } isTargeted: { dropTarget = $0 }
+    }
+}
+
+struct PlanActualBar: View {
+    let planned: Double, actual: Double, color: Color
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width
+            let over = planned > 0 && actual > planned
+            let fill: Double = planned > 0 ? min(1, actual / planned) : (actual > 0 ? 1 : 0)
+            let tick: Double? = planned > 0 ? (over ? planned / actual : 1) : nil
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.07))
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(over ? AnyShapeStyle(LinearGradient(stops: [.init(color: color, location: 0), .init(color: color, location: tick ?? 1), .init(color: Theme.now, location: 1)], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(color))
+                    .frame(width: w * fill)
+                if let tick {
+                    Rectangle().fill(Theme.ink.opacity(0.6)).frame(width: 1.5, height: 9).offset(x: min(w - 1.5, w * tick))
+                }
+            }
+        }
+        .frame(height: 5)
+    }
+}
+
+struct ParkedLine: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.bottom, 3)
+            Button {
+                open.toggle()
+                if open { model.markShelvedSeen() }
+            } label: {
+                HStack(spacing: 0) {
+                    Text("搁置：")
+                    if snap.shelved.isEmpty { Text("无") }
+                    ForEach(Array(snap.shelved.enumerated()), id: \.element.id) { i, s in
+                        if i > 0 { Text(" · ") }
+                        Text(s.name)
+                        if s.unseen > 0 { Text(" \(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.mono(10)) }
+                    }
+                    if !snap.shelved.isEmpty { Text(open ? "  ▾" : "  ›") }
+                }
+                .lineLimit(1).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(snap.shelved.isEmpty)
+            if open {
+                ForEach(snap.shelved) { s in
+                    HStack(spacing: 6) {
+                        Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
+                        Spacer()
+                        if snap.active.count < SphereStore.maxActive {
+                            Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
+                        } else {
+                            Menu("换上") {
+                                ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
+                            }
+                            .menuStyle(.borderlessButton).fixedSize().font(.system(size: 10))
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .draggable("sphere:\(s.id)") { Text(s.name).font(.system(size: 11)).padding(4) }
+                }
+            }
+        }
+        .font(.system(size: 11)).foregroundStyle(Theme.faint)
+    }
+}
+
+struct CaptureArea: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    @State private var pulse = false
+    @State private var draft = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -12).padding(.bottom, 4)
+            ForEach(snap.recent.reversed()) { r in
+                HStack(spacing: 4) {
+                    Text(Fmt.hm(r.at)).font(Theme.mono(9.5)).foregroundStyle(Theme.faint)
+                    Text(r.sphereName.map { "→「\($0)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")" } ?? "→ 未归线")
+                        .foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                    Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
+                    if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
+                }
+                .font(.system(size: 10))
+            }
+            if snap.untidied > 0 {
+                HStack(spacing: 6) {
+                    Circle().fill(Theme.sphere("s4")).frame(width: 6, height: 6).opacity(pulse ? 0.3 : 1)
+                        .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
+                    Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
+                        .font(.system(size: 10)).foregroundStyle(Theme.dim)
+                }
+            }
+            if let e = model.inboxError { Text(e).font(.system(size: 10)).foregroundStyle(Theme.now).lineLimit(2) }
+            TextField("粘贴想法、链接、图片…  ⌘V", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(1...4)
+                .font(.system(size: 11)).foregroundStyle(Theme.ink)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.2)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
+                .onSubmit {
+                    let t = draft; draft = ""
+                    Task { await model.ingest([.text(t)], source: "typed") }
+                }
+        }
+        .padding(.bottom, 12)
+    }
+}
+
+struct MiniView: View {
+    let focus: FocusBlockState
+    let now: Date
+    let onExpand: () -> Void
+    var body: some View {
+        let total = focus.end.timeIntervalSince(focus.start)
+        let left = max(0, focus.end.timeIntervalSince(now))
+        VStack(alignment: .leading, spacing: 4) {
+            Text("专注中 · \(focus.sphereName) · 还剩 \(Int((left / 60).rounded())) 分钟")
+                .font(.system(size: 10.5)).foregroundStyle(Theme.dim).lineLimit(1)
+            Text(focus.title ?? focus.sphereName).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            if let s = focus.nextStep {
+                Text("下一步（你写的）：\(s)").font(.system(size: 10.5)).foregroundStyle(Theme.dim).lineLimit(1)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.07))
+                    Capsule().fill(Theme.sphere(focus.colorToken)).frame(width: g.size.width * (1 - left / max(total, 1)))
+                }
+            }
+            .frame(height: 4)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(WindowDragArea())
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { onExpand() }
+        .help("双击展开")
+    }
+}
+
+// MARK: AppKit bridges
+
+struct GlassBackground: NSViewRepresentable {
+    var tint: NSColor
+    var opacity: Double
+    var blur: Bool
+    /// container → [frosted effect view (hidden when blur is off), tint layer at `opacity`]
+    func makeNSView(context: Context) -> NSView {
+        let box = NSView()
+        let fx = NSVisualEffectView()
+        fx.material = .hudWindow
+        fx.blendingMode = .behindWindow
+        fx.state = .active
+        fx.appearance = NSAppearance(named: .darkAqua)
+        fx.autoresizingMask = [.width, .height]
+        let t = NSView()
+        t.wantsLayer = true
+        t.autoresizingMask = [.width, .height]
+        box.addSubview(fx); box.addSubview(t)
+        updateNSView(box, context: context)
+        return box
+    }
+    func updateNSView(_ box: NSView, context: Context) {
+        box.subviews.first?.isHidden = !blur
+        box.subviews.last?.layer?.backgroundColor = tint.withAlphaComponent(opacity).cgColor
+    }
+}
+
+/// Drag the borderless panel from non-interactive areas.
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Bottom-right resize handle (keeps top-left corner fixed).
+struct ResizeGrip: NSViewRepresentable {
+    final class GripView: NSView {
+        private var startFrame = NSRect.zero
+        private var startMouse = NSPoint.zero
+        override func mouseDown(with event: NSEvent) {
+            startFrame = window?.frame ?? .zero
+            startMouse = NSEvent.mouseLocation
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard let w = window else { return }
+            let p = NSEvent.mouseLocation
+            let dw = p.x - startMouse.x, dh = startMouse.y - p.y
+            let width = max(w.minSize.width, startFrame.width + dw)
+            let height = max(w.minSize.height, startFrame.height + dh)
+            w.setFrame(NSRect(x: startFrame.minX, y: startFrame.maxY - height, width: width, height: height), display: true)
+        }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.white.withAlphaComponent(0.18).setStroke()
+            for i in 1...2 {
+                let p = NSBezierPath()
+                let o = CGFloat(i) * 4
+                p.move(to: NSPoint(x: bounds.maxX - o - 2, y: 2)); p.line(to: NSPoint(x: bounds.maxX - 2, y: o + 2))
+                p.stroke()
+            }
+        }
+    }
+    func makeNSView(context: Context) -> NSView { GripView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}

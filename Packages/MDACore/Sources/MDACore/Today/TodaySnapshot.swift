@@ -1,0 +1,387 @@
+import Foundation
+import GRDB
+
+// Read model for the widget: everything the UI shows for "today" (Beijing time), resolved from
+// the derived layer. The UI never queries tables directly; M2–M6 only add rows, not new paths.
+
+/// "休息/娱乐": a fixed category, not a work line. Stored as sphere_id = "leisure" on attributed runs;
+/// counts as at the computer, never as work (no streaks, switches or cards), and has its own colour.
+public enum Leisure {
+    public static let id = "leisure"
+    public static let name = "休息/娱乐"
+    public static let colorToken = "s5"
+}
+
+public struct TimelineBlock: Sendable, Equatable, Identifiable {
+    public enum Lane: String, Sendable { case plan, actual }
+    public var id: String
+    public var lane: Lane
+    public var start: Date
+    public var end: Date
+    public var sphereId: String?
+    public var colorToken: String?      // s1…s4; nil for away / unattributed
+    public var title: String?
+    public var isAway: Bool
+    public var source: String           // plan: ai_quick/daydream/user; actual: derivation producer
+    public var isFocus: Bool
+}
+
+public struct SphereCard: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var colorToken: String
+    public var isCurrent: Bool
+    public var nextStep: String?
+    public var nextStepID: String?
+    public var plannedSeconds: Double
+    public var actualSeconds: Double
+    public var longestRunSeconds: Double
+    public var switchAways: Int
+}
+
+public struct ProposedSphere: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    /// Titles of the material that made the AI propose it (most recent first).
+    public var evidence: [String]
+}
+
+public struct TidiedItem: Sendable, Equatable, Identifiable {
+    public var id: String          // entry id
+    public var at: Date
+    public var title: String
+    public var materialType: String
+    public var sphereName: String?
+    public var sphereStatus: String?
+    public var contentRead: Bool
+}
+
+public struct ShelvedSphere: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var unseen: Int
+}
+
+/// A continuous stretch on one sphere (same-sphere window switches and gaps < 2 min don't break it).
+public struct Streak: Sendable, Equatable {
+    public var start: Date
+    public var end: Date
+    public var sphereId: String
+}
+
+public struct DayStats: Sendable, Equatable {
+    public var atComputerSeconds: Double
+    public var longestRunSeconds: Double
+    public var switches: Int
+}
+
+/// Recorded per-sphere numbers for the day (all spheres seen in plan or actual, incl. archived/proposed).
+public struct SphereDayStats: Sendable, Equatable, Codable {
+    public var plannedSeconds: Double
+    public var actualSeconds: Double
+    public var longestRunSeconds: Double
+    public var switchAways: Int
+}
+
+public struct FocusBlockState: Sendable, Equatable {
+    public var sphereName: String
+    public var colorToken: String
+    public var title: String?
+    public var nextStep: String?
+    public var start: Date
+    public var end: Date
+}
+
+public struct TodaySnapshot: Sendable, Equatable {
+    public var day: String
+    public var now: Date
+    public var dayStart: Date
+    public var plan: [TimelineBlock]
+    public var actual: [TimelineBlock]
+    public var streaks: [Streak]
+    public var stats: DayStats
+    public var active: [SphereCard]
+    public var shelved: [ShelvedSphere]
+    public var proposedCount: Int
+    public var proposed: [ProposedSphere]
+    public var pendingJobs: Int
+    /// Raw entries without any tidy yet ("待处理").
+    public var untidied: Int
+    public var tidyRunning: Bool
+    public var recent: [TidiedItem]
+    public var hasDaydreamReport: Bool
+    public var focus: FocusBlockState?
+    /// M6 blue band: 72 values (15-min slots 06:00–24:00), 0…1. nil until 14 days of data.
+    public var band: [Double]?
+    /// Keyed by sphere id. Used by the daydream reconciliation.
+    public var perSphere: [String: SphereDayStats] = [:]
+    /// Effective (resolved) runs of the day, for the daydream timeline.
+    public var runs: [TodayReader.RunRow] = []
+}
+
+public enum TodayReader {
+    public static let breakGap: TimeInterval = 120
+
+    /// A real work line (not away, not unattributed, not 休息/娱乐).
+    public static func isWork(_ sid: String?) -> Bool { sid != nil && sid != Leisure.id }
+
+    public static func dayStart(for now: Date) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = DayKey.timeZone
+        return cal.startOfDay(for: now)
+    }
+
+    // MARK: Derivation resolution (pure)
+
+    public struct Interval: Sendable, Equatable {
+        public var start: Double; public var end: Double
+        public init(_ s: Double, _ e: Double) { start = s; end = e }
+    }
+
+    /// `a` minus the union of `cover`.
+    public static func subtract(_ a: Interval, _ cover: [Interval]) -> [Interval] {
+        var parts = [a]
+        for c in cover {
+            parts = parts.flatMap { p -> [Interval] in
+                if c.end <= p.start || c.start >= p.end { return [p] }
+                var out: [Interval] = []
+                if c.start > p.start { out.append(Interval(p.start, c.start)) }
+                if c.end < p.end { out.append(Interval(c.end, p.end)) }
+                return out
+            }
+        }
+        return parts.filter { $0.end - $0.start > 0.5 }
+    }
+
+    public static func precedence(_ producer: String) -> Int {
+        switch producer { case "user": 3; case "daydream": 2; case "ai_quick": 1; default: 0 }
+    }
+
+    public struct RunRow: Sendable, Equatable, Codable {
+        public var id: String
+        public var derivationId: String
+        public var start: Double
+        public var end: Double
+        public var sphereId: String?
+        public var isSwitch: Bool
+        public var label: String?
+        public init(id: String, derivationId: String, start: Double, end: Double, sphereId: String?, isSwitch: Bool, label: String?) {
+            self.id = id; self.derivationId = derivationId; self.start = start; self.end = end
+            self.sphereId = sphereId; self.isSwitch = isSwitch; self.label = label
+        }
+    }
+
+    public struct DerivRow: Sendable, Equatable {
+        public var id: String; public var producer: String; public var createdAt: Double
+        public var scopeStart: Double; public var scopeEnd: Double
+        public init(id: String, producer: String, createdAt: Double, scopeStart: Double, scopeEnd: Double) {
+            self.id = id; self.producer = producer; self.createdAt = createdAt; self.scopeStart = scopeStart; self.scopeEnd = scopeEnd
+        }
+    }
+
+    /// Effective attribution: higher-precedence (then newer) derivations own their scope; older ones
+    /// only fill what is not yet covered. Nothing is deleted — superseded rows just aren't shown.
+    public static func resolveRuns(_ derivs: [DerivRow], _ runs: [RunRow]) -> [(RunRow, String)] {
+        let ordered = derivs.sorted { (precedence($0.producer), $0.createdAt) > (precedence($1.producer), $1.createdAt) }
+        let byDeriv = Dictionary(grouping: runs, by: \.derivationId)
+        var covered: [Interval] = []
+        var out: [(RunRow, String)] = []
+        for d in ordered {
+            for r in byDeriv[d.id] ?? [] {
+                for piece in subtract(Interval(r.start, r.end), covered) {
+                    var c = r
+                    if piece.start != r.start { c.isSwitch = false }
+                    c.start = piece.start; c.end = piece.end
+                    out.append((c, d.producer))
+                }
+            }
+            covered.append(Interval(d.scopeStart, d.scopeEnd))
+        }
+        return out.sorted { $0.0.start < $1.0.start }
+    }
+
+    /// Continuous stretches. Same sphere continues across gaps/away shorter than `breakGap`.
+    public static func streaks(_ runs: [RunRow]) -> [Streak] {
+        var out: [Streak] = []
+        var cur: (start: Double, end: Double, sphere: String)?
+        for r in runs.sorted(by: { $0.start < $1.start }) {
+            let away = !isWork(r.sphereId)
+            if away {
+                if r.end - r.start >= breakGap, let c = cur { out.append(.init(start: .init(timeIntervalSince1970: c.start), end: .init(timeIntervalSince1970: c.end), sphereId: c.sphere)); cur = nil }
+                continue
+            }
+            let s = r.sphereId!
+            if let c = cur, c.sphere == s, r.start - c.end < breakGap {
+                cur = (c.start, max(c.end, r.end), s)
+            } else {
+                if let c = cur { out.append(.init(start: .init(timeIntervalSince1970: c.start), end: .init(timeIntervalSince1970: c.end), sphereId: c.sphere)) }
+                cur = (r.start, r.end, s)
+            }
+        }
+        if let c = cur { out.append(.init(start: .init(timeIntervalSince1970: c.start), end: .init(timeIntervalSince1970: c.end), sphereId: c.sphere)) }
+        return out
+    }
+
+    // MARK: Snapshot
+
+    public static func snapshot(_ db: Database, now: Date) throws -> TodaySnapshot {
+        let d0 = dayStart(for: now)
+        let d1 = d0.addingTimeInterval(86_400)
+        let day = DayKey.string(for: now)
+        let nowU = now.unix
+
+        let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status != 'archived' ORDER BY slot, created_at")
+        var color: [String: String] = [:]
+        for s in spheres {
+            switch s.status {
+            case .active: color[s.id] = s.color ?? SphereStore.activeColors[min(max(s.slot ?? 0, 0), SphereStore.maxActive - 1)]
+            default: color[s.id] = s.color ?? "s4"
+            }
+        }
+        color[Leisure.id] = Leisure.colorToken
+
+        // Plan: latest AI plan derivation for the day; user-edited blocks override overlapping AI blocks.
+        func planRows(producerSQL: String) throws -> [Row] {
+            guard let did = try String.fetchOne(db, sql: """
+                SELECT d.id FROM derivations d WHERE d.kind = 'plan' AND \(producerSQL)
+                  AND EXISTS (SELECT 1 FROM plan_blocks p WHERE p.derivation_id = d.id AND p.day = ?)
+                ORDER BY d.created_at DESC LIMIT 1
+                """, arguments: [day]) else { return [] }
+            return try Row.fetchAll(db, sql: "SELECT * FROM plan_blocks WHERE derivation_id = ? AND day = ? ORDER BY start_at", arguments: [did, day])
+        }
+        let userRows = try planRows(producerSQL: "d.producer = 'user'")
+        let aiRows = try planRows(producerSQL: "d.producer IN ('ai_quick','daydream')")
+        let userIv = userRows.map { Interval($0["start_at"], $0["end_at"]) }
+        func block(_ r: Row) -> TimelineBlock {
+            let sid: String? = r["sphere_id"]
+            return TimelineBlock(id: r["id"], lane: .plan, start: Date(timeIntervalSince1970: r["start_at"]),
+                                 end: Date(timeIntervalSince1970: r["end_at"]), sphereId: sid,
+                                 colorToken: sid.flatMap { color[$0] }, title: r["title"], isAway: false,
+                                 source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0)
+        }
+        let plan = (userRows.map(block) + aiRows.filter { r in
+            let iv = Interval(r["start_at"], r["end_at"])
+            return !userIv.contains { $0.start < iv.end && iv.start < $0.end }
+        }.map(block)).sorted { $0.start < $1.start }
+
+        // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
+        let derivs = try Row.fetchAll(db, sql: """
+            SELECT id, producer, created_at, scope_start, scope_end FROM derivations
+            WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ?
+            """, arguments: [d1.unix, d0.unix]).map {
+                DerivRow(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"],
+                         scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"])
+            }
+        var runs: [RunRow] = []
+        if !derivs.isEmpty {
+            let marks = databaseQuestionMarks(count: derivs.count)
+            runs = try Row.fetchAll(db, sql: """
+                SELECT * FROM attributed_runs WHERE derivation_id IN (\(marks)) AND end_at > ? AND start_at < ?
+                """, arguments: StatementArguments(derivs.map(\.id) + [d0.unix, nowU])).map {
+                    RunRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"],
+                           sphereId: $0["sphere_id"], isSwitch: ($0["is_switch"] as Int? ?? 0) != 0, label: $0["label"])
+                }
+        }
+        var resolved: [(RunRow, String)] = resolveRuns(derivs, runs).compactMap { pair in
+            var (r, p) = pair
+            r.start = max(r.start, d0.unix); r.end = min(r.end, nowU)
+            return r.end > r.start ? (r, p) : nil
+        }
+        // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
+        let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" }.map(\.scopeEnd).max() ?? d0.unix)
+        if tailFrom < nowU {
+            resolved += try RuleAttribution.runs(db, from: tailFrom, to: nowU).map { ($0, "rule_live") }
+        }
+        let effective = resolved.map(\.0)
+        let actual = resolved.map { r, p in
+            TimelineBlock(id: r.id + "@\(Int(r.start))", lane: .actual, start: .init(timeIntervalSince1970: r.start),
+                          end: .init(timeIntervalSince1970: r.end), sphereId: r.sphereId,
+                          colorToken: r.sphereId.flatMap { color[$0] }, title: r.label == "away" ? nil : r.label, isAway: r.label == "away",
+                          source: p, isFocus: false)
+        }
+        let streaks = streaks(effective)
+
+        // Stats (recorded values only).
+        let work = effective.filter { isWork($0.sphereId) }
+        let present = effective.filter { $0.label != "away" }
+        let stats = DayStats(atComputerSeconds: present.reduce(0) { $0 + $1.end - $1.start },
+                             longestRunSeconds: streaks.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
+                             switches: effective.filter(\.isSwitch).count)
+
+        // Switch-aways: a switch run whose previous non-away run was on sphere X.
+        var aways: [String: Int] = [:]
+        var prev: String?
+        for r in effective where isWork(r.sphereId) {
+            if r.isSwitch, let p = prev, p != r.sphereId { aways[p, default: 0] += 1 }
+            prev = r.sphereId
+        }
+        let current: String? = work.last.flatMap { nowU - $0.end < 300 ? $0.sphereId : nil }
+
+        let steps = try Row.fetchAll(db, sql: """
+            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
+            """)
+        var nextStep: [String: String] = [:]
+        var nextStepID: [String: String] = [:]
+        for r in steps { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
+
+        let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map { s in
+            SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id,
+                       nextStep: nextStep[s.id], nextStepID: nextStepID[s.id],
+                       plannedSeconds: plan.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
+                       actualSeconds: work.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end - $1.start },
+                       longestRunSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
+                       switchAways: aways[s.id] ?? 0)
+        }
+        let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
+
+        let focus: FocusBlockState? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
+            let s = spheres.first { $0.id == b.sphereId }
+            return FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
+                              nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end)
+        }
+
+        // Latest tidy per entry (a later derivation supersedes an earlier one for the same entry).
+        let latestTidy = """
+            SELECT t.*, e.created_at AS e_at, (e.url IS NOT NULL OR e.image_path IS NOT NULL) AS has_content, d.created_at AS d_at FROM entry_tidies t
+            JOIN entries e ON e.id = t.entry_id JOIN derivations d ON d.id = t.derivation_id
+            WHERE d.created_at = (SELECT max(d2.created_at) FROM entry_tidies t2 JOIN derivations d2 ON d2.id = t2.derivation_id
+                                  WHERE t2.entry_id = t.entry_id)
+            """
+        let byID = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, $0) })
+        let recent = try Row.fetchAll(db, sql: latestTidy + " ORDER BY e.created_at DESC LIMIT 3").map { r -> TidiedItem in
+            let sid: String? = r["sphere_id"]
+            let tags = (try? JSON.decode([String].self, r["tags"] as String? ?? "[]")) ?? []
+            return TidiedItem(id: r["entry_id"], at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
+                              materialType: r["material_type"] ?? "other", sphereName: sid.flatMap { byID[$0]?.name },
+                              sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"))
+        }
+        var evidence: [String: [String]] = [:]
+        for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {
+            evidence[r["sphere_id"], default: []].append(r["title"] ?? "")
+        }
+        let proposed = spheres.filter { $0.status == .proposed }.map { ProposedSphere(id: $0.id, name: $0.name, evidence: Array((evidence[$0.id] ?? []).prefix(3))) }
+
+        var perSphere: [String: SphereDayStats] = [:]
+        for sid in Set(plan.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {
+            perSphere[sid] = SphereDayStats(
+                plannedSeconds: plan.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
+                actualSeconds: effective.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end - $1.start },
+                longestRunSeconds: streaks.filter { $0.sphereId == sid }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
+                switchAways: aways[sid] ?? 0)
+        }
+
+        var snap = TodaySnapshot(
+            day: day, now: now, dayStart: d0, plan: plan, actual: actual, streaks: streaks, stats: stats,
+            active: Array(active), shelved: shelved,
+            proposedCount: proposed.count, proposed: proposed,
+            pendingJobs: try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0,
+            untidied: try Int.fetchOne(db, sql: "SELECT count(*) FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies)") ?? 0,
+            tidyRunning: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = 'quick_tidy' AND status = 'running')") ?? false,
+            recent: recent,
+            hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
+            focus: focus, band: nil)
+        snap.perSphere = perSphere
+        snap.runs = effective
+        return snap
+    }
+}

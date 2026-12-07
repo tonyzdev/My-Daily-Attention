@@ -1,0 +1,106 @@
+import MDACore
+import SwiftUI
+
+/// Vertical timeline 00:00–24:00 Beijing (scrolls inside DayTimeline): plan lane, actual lane, blue band (M6), white line,
+/// red "now" arrow. Geometry follows merged.html (176 px wide column).
+struct TimelineCanvas: View {
+    let snap: TodaySnapshot
+    var showBand = true
+    var showWhiteLine = true
+    /// Only today has a "now" arrow; past days draw the white line to the end of the day.
+    var isToday = true
+
+    static let startHour = 0.0, endHour = 24.0, bandStart = 6.0
+    static let hourHeight: CGFloat = 40
+    /// Space above 00:00 and below 24:00 so the first/last tick and its label aren't clipped by the edges.
+    static let inset: CGFloat = 10
+    static var height: CGFloat { CGFloat(endHour - startHour) * hourHeight + 2 * inset }
+    static func y(hour: Double) -> CGFloat { inset + CGFloat(hour - startHour) * hourHeight }
+    static let planX: CGFloat = 46, planW: CGFloat = 44
+    static let actX: CGFloat = 96, actW: CGFloat = 30
+    static let curveW: CGFloat = 44
+
+    var body: some View {
+        Canvas { ctx, size in
+            let W = size.width, H = size.height
+            func y(_ hour: Double) -> CGFloat { Self.y(hour: hour) }
+            func yd(_ d: Date) -> CGFloat { y(d.timeIntervalSince(snap.dayStart) / 3600) }
+
+            // Blue band (historical, M6).
+            if showBand, let band = snap.band, band.count > 1 {
+                var p = Path()
+                p.move(to: CGPoint(x: W, y: y(Self.bandStart)))
+                for (i, v) in band.enumerated() {
+                    p.addLine(to: CGPoint(x: W - CGFloat(v) * Self.curveW, y: y(Self.bandStart + Double(i) * (Self.endHour - Self.bandStart) / Double(band.count - 1))))
+                }
+                p.addLine(to: CGPoint(x: W, y: H)); p.closeSubpath()
+                ctx.fill(p, with: .color(Color(hex: 0x7AA2FF, alpha: 0.14)))
+            }
+
+            // Ticks every 2 h.
+            for h in stride(from: Self.startHour, through: Self.endHour, by: 2) {
+                let yy = y(h)
+                var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
+                ctx.stroke(line, with: .color(.white.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                if h < Self.endHour {
+                    ctx.draw(Text(String(format: "%02d:00", Int(h))).font(Theme.mono(10)).foregroundStyle(Theme.faint),
+                             at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
+                }
+            }
+
+            func drawBlock(_ b: TimelineBlock, x: CGFloat, w: CGFloat, radius: CGFloat, opacity: Double) {
+                let top = yd(b.start) + 1
+                let rect = CGRect(x: x, y: top, width: w, height: max(2, yd(b.end) - yd(b.start) - 1))
+                let shape = Path(roundedRect: rect, cornerRadius: radius)
+                if b.isAway {
+                    ctx.drawLayer { l in
+                        l.clip(to: shape)
+                        var stripes = Path()
+                        var s = rect.minX - rect.height
+                        while s < rect.maxX { stripes.move(to: CGPoint(x: s, y: rect.maxY)); stripes.addLine(to: CGPoint(x: s + rect.height, y: rect.minY)); s += 6 }
+                        l.stroke(stripes, with: .color(.white.opacity(0.07)), lineWidth: 2.5)
+                    }
+                    return
+                }
+                ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
+                if b.source == "user" { ctx.stroke(shape, with: .color(Theme.ink.opacity(0.7)), lineWidth: 1) }
+                if let t = b.title, !t.isEmpty, rect.height >= 12 {
+                    ctx.drawLayer { l in
+                        l.clip(to: shape)
+                        l.draw(Text(t).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Theme.blockText),
+                               at: CGPoint(x: rect.minX + 4, y: rect.minY + 2), anchor: .topLeading)
+                    }
+                }
+            }
+            for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4, opacity: 0.95) }
+            for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2, opacity: 0.8) }
+
+            // White line: length of the current continuous stretch at each moment (cap 60 min).
+            if showWhiteLine, !snap.streaks.isEmpty {
+                var p = Path()
+                var t = snap.dayStart.addingTimeInterval(Self.startHour * 3600)
+                let end = snap.now
+                var first = true
+                while t <= end {
+                    let v = snap.streaks.first { $0.start <= t && t < $0.end }.map { min(60, t.timeIntervalSince($0.start) / 60) } ?? 0
+                    let pt = CGPoint(x: W - CGFloat(v / 60) * Self.curveW, y: yd(t))
+                    if first { p.move(to: pt); first = false } else { p.addLine(to: pt) }
+                    t = t.addingTimeInterval(60)
+                }
+                ctx.stroke(p, with: .color(Theme.ink.opacity(0.85)), lineWidth: 1.3)
+            }
+
+            // Now arrow (Beijing time), today only.
+            guard isToday else { return }
+            let nh = snap.now.timeIntervalSince(snap.dayStart) / 3600
+            let ny = y(min(max(nh, Self.startHour), Self.endHour))
+            var nowLine = Path(); nowLine.move(to: CGPoint(x: 0, y: ny)); nowLine.addLine(to: CGPoint(x: W, y: ny))
+            ctx.stroke(nowLine, with: .color(Theme.now), lineWidth: 1.5)
+            var tri = Path()
+            tri.move(to: CGPoint(x: 0, y: ny - 6)); tri.addLine(to: CGPoint(x: 9, y: ny)); tri.addLine(to: CGPoint(x: 0, y: ny + 6)); tri.closeSubpath()
+            ctx.fill(tri, with: .color(Theme.now))
+            ctx.draw(Text(Fmt.hm(snap.now)).font(Theme.mono(10, .semibold)).foregroundStyle(Theme.now),
+                     at: CGPoint(x: W - 8, y: ny - 3), anchor: .bottomTrailing)
+        }
+    }
+}

@@ -1,0 +1,212 @@
+import AppKit
+import ApplicationServices
+import MDACore
+
+/// Polls every 2 s (plus immediately on app/Space switches): front app, focused window title (AX),
+/// ego lite active tab (AppleScript, only while ego lite is frontmost), idle seconds, lock/sleep, full-screen.
+/// Samples go through the pure `ActivitySegmenter`; closed segments are appended to the raw layer.
+@MainActor
+final class ActivityRecorder {
+    nonisolated static let egoBundle = "com.citrolabs.ego.lite"
+    static let pollInterval: TimeInterval = 2
+
+    private var segmenter = ActivitySegmenter()
+    private var timer: Timer?
+    private var locked = false
+    private var busy = false
+    private let scriptQueue = DispatchQueue(label: "mda.applescript")
+    private var observers: [NSObjectProtocol] = []
+    let sink: ([SegmentDraft]) -> Void
+    private(set) var running = false
+    private(set) var lastSample: ActivitySample?
+    private(set) var lastScriptError: String?
+    /// Key presses since the last sample. Only counted, never which key (password fields with secure input aren't delivered at all).
+    private var keyCount = 0
+    private var keyMonitors: [Any] = []
+
+    /// Every sample (for the header chip "记录中 · App").
+    var onSample: ((ActivitySample) -> Void)?
+    init(sink: @escaping ([SegmentDraft]) -> Void) { self.sink = sink }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        let ws = NSWorkspace.shared.notificationCenter
+        observers.append(ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        })
+        observers.append(ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.segmenter.mark("space_switch"); self?.tick() }
+        })
+        for (name, lock) in [(NSWorkspace.willSleepNotification, true), (NSWorkspace.screensDidSleepNotification, true),
+                             (NSWorkspace.didWakeNotification, false), (NSWorkspace.screensDidWakeNotification, false)] {
+            observers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.locked = lock; self?.tick() }
+            })
+        }
+        let dnc = DistributedNotificationCenter.default()
+        for (name, lock) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            observers.append(dnc.addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.locked = lock; self?.tick() }
+            })
+        }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.keyCount += 1 }
+        }) { keyMonitors.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in self?.keyCount += 1; return e }) { keyMonitors.append(l) }
+        timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        tick()
+    }
+
+    func stop() {
+        guard running else { return }
+        running = false
+        timer?.invalidate(); timer = nil
+        for o in observers { NSWorkspace.shared.notificationCenter.removeObserver(o); DistributedNotificationCenter.default().removeObserver(o) }
+        observers = []
+        keyMonitors.forEach(NSEvent.removeMonitor); keyMonitors = []
+        sink(segmenter.stop(at: Date()))
+    }
+
+    func tick() {
+        guard running, !busy else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        let bundle = front?.bundleIdentifier
+        var base = ActivitySample(
+            at: Date(), bundleID: bundle, appName: front?.localizedName,
+            windowTitle: front.flatMap { Self.windowTitle(of: $0) },
+            idleSeconds: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!),
+            locked: locked, fullScreen: front.map { Self.frontIsFullScreen(pid: $0.processIdentifier) } ?? false,
+            mouse: [NSEvent.mouseLocation.x, NSEvent.mouseLocation.y],
+            mediaPlaying: front.map { MediaPlayback.frontAppIsPlayingVideo($0) } ?? false)
+        base.keys = keyCount; keyCount = 0
+        lastKeys = base.keys
+        let sample = base
+        guard bundle == Self.egoBundle, !locked else { ingest(sample); return }
+        busy = true
+        scriptQueue.async {
+            let r = Self.egoActiveTab()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.busy = false
+                    var s = sample
+                    switch r {
+                    case .success(let tab): s.url = tab.url; s.tabTitle = tab.title; self.lastScriptError = nil
+                    case .failure(let e): self.lastScriptError = e.message
+                    }
+                    self.ingest(s)
+                }
+            }
+        }
+    }
+
+    private func ingest(_ s: ActivitySample) {
+        lastSample = s
+        onSample?(s)
+        let out = segmenter.ingest(s)
+        if !out.isEmpty { sink(out) }
+    }
+
+    // MARK: probes
+
+    static var axTrusted: Bool { AXIsProcessTrusted() }
+    private(set) var lastKeys = 0
+
+    /// Window title; for Electron apps whose window title is just the app name (Claude, …), the title of the
+    /// web content instead (Claude: the current session, e.g. "理解当前仓库 - Claude Code").
+    static func windowTitle(of app: NSRunningApplication) -> String? {
+        let t = focusedWindowTitle(pid: app.processIdentifier)
+        guard t == nil || t == app.localizedName, isElectron(app) else { return t }
+        return webAreaTitle(pid: app.processIdentifier) ?? t
+    }
+
+    private static var electron: [pid_t: Bool] = [:]
+    private static var axEnabled: Set<pid_t> = []
+    static func isElectron(_ app: NSRunningApplication) -> Bool {
+        if let v = electron[app.processIdentifier] { return v }
+        let v = app.bundleURL.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path) } ?? false
+        electron[app.processIdentifier] = v
+        return v
+    }
+
+    /// Chromium builds its accessibility tree only when asked (AXManualAccessibility); then the focused
+    /// window holds an AXWebArea whose title is the page title. Breadth-first, bounded.
+    static func webAreaTitle(pid: pid_t) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        if !axEnabled.contains(pid) {
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            axEnabled.insert(pid)
+        }
+        func attr(_ e: AXUIElement, _ a: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, a as CFString, &v); return v }
+        guard let w = attr(app, kAXFocusedWindowAttribute) else { return nil }
+        var level = [w as! AXUIElement], visited = 0
+        for _ in 0..<10 {
+            var next: [AXUIElement] = []
+            for e in level {
+                visited += 1
+                if attr(e, kAXRoleAttribute) as? String == "AXWebArea", let t = attr(e, kAXTitleAttribute) as? String, !t.isEmpty { return t }
+                next += (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            }
+            if next.isEmpty || visited > 300 { return nil }
+            level = next
+        }
+        return nil
+    }
+
+    static func focusedWindowTitle(pid: pid_t) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var win: AnyObject?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win else { return nil }
+        var title: AnyObject?
+        AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &title)
+        return (title as? String).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Full-screen heuristic: an on-screen, layer-0 window of the front app exactly covers a screen.
+    static func frontIsFullScreen(pid: pid_t) -> Bool {
+        let sizes = NSScreen.screens.map(\.frame.size)
+        let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]) ?? []
+        return list.contains { w in
+            guard (w[kCGWindowOwnerPID as String] as? Int32) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) else { return false }
+            return sizes.contains(r.size)
+        }
+    }
+
+    struct Tab: Sendable { var url: String?; var title: String? }
+    struct ScriptError: Error { var message: String }
+
+    /// Active tab of ego lite's front window. Incognito windows: URL and title are not recorded.
+    nonisolated static func egoActiveTab() -> Result<Tab, ScriptError> {
+        let src = """
+        tell application id "\(egoBundle)"
+          if (count of windows) is 0 then return {"", "", "normal"}
+          set w to front window
+          return {URL of active tab of w, title of active tab of w, mode of w}
+        end tell
+        """
+        var err: NSDictionary?
+        guard let desc = NSAppleScript(source: src)?.executeAndReturnError(&err) else {
+            return .failure(ScriptError(message: "\(err?[NSAppleScript.errorNumber] ?? "?") \(err?[NSAppleScript.errorMessage] ?? "")"))
+        }
+        guard desc.numberOfItems >= 3 else { return .success(Tab()) }
+        let url = desc.atIndex(1)?.stringValue, title = desc.atIndex(2)?.stringValue, mode = desc.atIndex(3)?.stringValue
+        if mode == "incognito" { return .success(Tab(url: nil, title: "（无痕窗口）")) }
+        return .success(Tab(url: url?.isEmpty == false ? url : nil, title: title?.isEmpty == false ? title : nil))
+    }
+
+    /// Automation permission for ego lite without prompting. nil = ego lite not running (can't tell).
+    nonisolated static func egoAutomationStatus(ask: Bool) -> OSStatus {
+        var target = AEAddressDesc()
+        let id = egoBundle.data(using: .utf8)!
+        _ = id.withUnsafeBytes { AECreateDesc(typeApplicationBundleID, $0.baseAddress, id.count, &target) }
+        defer { AEDisposeDesc(&target) }
+        return AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, ask)
+    }
+}

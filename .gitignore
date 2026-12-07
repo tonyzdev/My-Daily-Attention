@@ -1,0 +1,12 @@
+.DS_Store
+build/
+DerivedData/
+.build/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+.claude/
+Config/Local.xcconfig
+xhs/
+research/raw/
