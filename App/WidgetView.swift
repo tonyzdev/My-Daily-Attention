@@ -42,6 +42,8 @@ struct WidgetView: View {
                 RightColumn(model: model, snap: snap)
             }
         }
+        // Press and drag anywhere that isn't a control to move the widget (buttons, fields, cards' menus keep working).
+        .background(WindowDragArea())
         .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 14, height: 14) }
         .onDrop(of: PasteReader.dropTypes, isTargeted: nil) { providers in
             PasteReader.items(from: providers) { items in Task { await model.ingest(items, source: "drop") } }
@@ -55,12 +57,12 @@ struct TopBar: View {
     let snap: TodaySnapshot
     var body: some View {
         HStack(spacing: 8) {
-            Text(Fmt.dateBar(model.viewOffset == 0 ? snap.now : model.viewedDayStart)).font(Theme.mono(11))
+            Text(Fmt.dateBar(model.viewOffset == 0 ? snap.now : model.viewedDayStart)).font(Theme.num(.body))
                 .contentTransition(.numericText(value: Double(model.viewOffset)))
                 .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.viewOffset)
             if model.viewOffset != 0 {
                 Text(model.viewOffset == -1 ? "昨天" : model.viewOffset == 1 ? "明天 · 计划" : "\(-model.viewOffset) 天前")
-                    .font(.system(size: 10)).foregroundStyle(Theme.dim)
+                    .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                 Button { model.goToday() } label: { Chip(text: "回到今天", color: Theme.ink) }.buttonStyle(.plain)
             }
             if model.isDemo { Chip(text: "示例数据", color: Theme.dim) }
@@ -85,7 +87,7 @@ struct TopBar: View {
             }
             if !model.codexOK { Chip(text: "codex 异常", color: Theme.now).help(model.codexStatus) }
         }
-        .font(.system(size: 11)).foregroundStyle(Theme.dim)
+        .font(Theme.font(.body)).foregroundStyle(Theme.dim)
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(WindowDragArea())
     }
@@ -103,7 +105,7 @@ struct Chip: View {
                 Text(text).foregroundStyle(color)
             }
         }
-        .font(.system(size: 10)).lineLimit(1)
+        .font(Theme.font(.caption)).lineLimit(1)
         .padding(.horizontal, 7).padding(.vertical, 2)
         .background(Capsule().fill(Color.white.opacity(0.07)))
     }
@@ -136,10 +138,11 @@ struct RightColumn: View {
                     ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0) }
                     if !untouched.isEmpty {
                         Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
-                            .font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(2)
+                            .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
                     }
                 }
                 .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
+                .background(WindowDragArea())   // inside the scroll view, the outer drag area can't be reached
             }
             .scrollIndicators(.automatic)
             .frame(maxHeight: cards.count > 3 ? .infinity : nil)
@@ -147,7 +150,7 @@ struct RightColumn: View {
             .layoutPriority(1)
             if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
-                    .font(.system(size: 11)).foregroundStyle(Theme.faint)
+                    .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
             ForEach(snap.checks) { CheckRow(model: model, check: $0) }
             ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
@@ -183,7 +186,7 @@ struct UndoBar: View {
             Spacer(minLength: 4)
             Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
         }
-        .font(.system(size: 11))
+        .font(Theme.font(.body))
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Capsule().fill(Color.black.opacity(0.45)))
     }
@@ -200,8 +203,8 @@ struct CheckRow: View {
         default: "「\(check.sphereName)」还在进行吗？"
         }
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-            Text("依据：" + check.evidence).font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(2)
+            Text(title).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            Text("依据：" + check.evidence).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
             HStack(spacing: 5) {
                 if check.kind == "stale" {
                     Button("在等") { model.answerCheck(check, .waiting) }.buttonStyle(MiniButton(color: Theme.dim))
@@ -226,7 +229,7 @@ struct ProposalRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("AI 提议新工作线").font(.system(size: 9.5)).foregroundStyle(Theme.sphere("s4"))
+                Text("AI 提议新工作线").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4"))
                 Spacer()
                 Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))
                 Button(editing ? "确认改名" : "改名") {
@@ -235,15 +238,15 @@ struct ProposalRow: View {
                 if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.sphere("s4"))) }
             }
             if editing {
-                TextField("线名", text: $name).textFieldStyle(.plain).font(.system(size: 12, weight: .semibold))
+                TextField("线名", text: $name).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.25)))
                     .onSubmit { model.confirmSphere(proposal.id, name: name) }
             } else {
-                Text(proposal.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                Text(proposal.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
             }
             if !proposal.evidence.isEmpty {
-                Text("依据：" + proposal.evidence.joined(separator: " · ")).font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(1)
+                Text("依据：" + proposal.evidence.joined(separator: " · ")).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
             }
         }
         .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
@@ -254,7 +257,7 @@ struct ProposalRow: View {
 struct MiniButton: ButtonStyle {
     var color: Color
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 10)).foregroundStyle(color)
+        configuration.label.font(Theme.font(.caption)).foregroundStyle(color)
             .padding(.horizontal, 6).padding(.vertical, 1.5)
             .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.15 : 0.07)))
     }
@@ -269,7 +272,7 @@ struct SectionLabel: View {
             Spacer()
             if let right { Text(right) }
         }
-        .font(.system(size: 10)).tracking(0.8).foregroundStyle(Theme.faint)
+        .font(Theme.font(.caption)).tracking(0.8).foregroundStyle(Theme.faint)
     }
 }
 
@@ -277,8 +280,8 @@ struct StatTile: View {
     let value: String, label: String
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(Theme.mono(14, .semibold)).foregroundStyle(Theme.ink)
-            Text(label).font(.system(size: 9.5)).foregroundStyle(Theme.faint)
+            Text(value).font(Theme.stat()).foregroundStyle(Theme.ink)
+            Text(label).font(Theme.font(.caption)).foregroundStyle(Theme.faint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 7).padding(.vertical, 6)
@@ -296,11 +299,11 @@ struct SphereCardView: View {
         let current = isToday && card.isCurrent
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text(card.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                if current { Text("● 现在").font(.system(size: 10)).foregroundStyle(Theme.now) }
+                Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                if current { Text("● 现在").font(Theme.font(.caption)).foregroundStyle(Theme.now) }
                 if card.status != "active" {
                     Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
-                        .font(.system(size: 9.5)).foregroundStyle(Theme.dim)
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                         .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Color.white.opacity(0.07)))
                 }
             }
@@ -319,7 +322,7 @@ struct SphereCardView: View {
                 Text("\(Fmt.hours(card.actualSeconds)) · 最长 \(Fmt.minutes(card.longestRunSeconds)) · 切走 \(card.switchAways)")
                     .lineLimit(1).fixedSize()
             }
-            .font(.system(size: 10)).foregroundStyle(Theme.faint)
+            .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.doneSteps)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.nextStepID)
@@ -360,14 +363,14 @@ struct StepRow: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { model.completeStep(stepID, text: text) }
             } label: {
                 Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 13))
+                    .font(Theme.font(.title))
                     .foregroundStyle(ticked ? color : hover ? Theme.ink : Theme.faint)
                     .scaleEffect(ticked ? 1.15 : 1)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 16, height: 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain).onHover { hover = $0 }.help("做完了，勾掉")
-            Text("下一步：\(text)").font(.system(size: 11)).foregroundStyle(ticked ? Theme.faint : Theme.dim)
+            Text("下一步：\(text)").font(Theme.font(.body)).foregroundStyle(ticked ? Theme.faint : Theme.dim)
                 .strikethrough(ticked, color: Theme.faint).lineLimit(2)
         }
     }
@@ -378,11 +381,11 @@ struct DoneStepRow: View {
     let color: Color
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(color.opacity(0.8)).frame(width: 16)
+            Image(systemName: "checkmark.circle.fill").font(Theme.font(.body)).foregroundStyle(color.opacity(0.8)).frame(width: 16)
             Text(step.text).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
-            Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.mono(9.5)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
+            Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
         }
-        .font(.system(size: 10.5))
+        .font(Theme.font(.caption))
     }
 }
 
@@ -425,7 +428,7 @@ struct ParkedLine: View {
                     ForEach(Array(snap.shelved.enumerated()), id: \.element.id) { i, s in
                         if i > 0 { Text(" · ") }
                         Text(s.name)
-                        if s.unseen > 0 { Text(" \(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.mono(10)) }
+                        if s.unseen > 0 { Text(" \(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.num(.caption)) }
                     }
                     if !snap.shelved.isEmpty { Text(open ? "  ▾" : "  ›") }
                     if snap.completedCount > 0 { Text("   已完成 \(snap.completedCount)") }
@@ -444,15 +447,15 @@ struct ParkedLine: View {
                             Menu("换上") {
                                 ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
                             }
-                            .menuStyle(.borderlessButton).fixedSize().font(.system(size: 10))
+                            .menuStyle(.borderlessButton).fixedSize().font(Theme.font(.caption))
                         }
                     }
                     .padding(.leading, 10)
-                    .draggable("sphere:\(s.id)") { Text(s.name).font(.system(size: 11)).padding(4) }
+                    .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(4) }
                 }
             }
         }
-        .font(.system(size: 11)).foregroundStyle(Theme.faint)
+        .font(Theme.font(.body)).foregroundStyle(Theme.faint)
     }
 }
 
@@ -468,11 +471,11 @@ struct CaptureArea: View {
         VStack(alignment: .leading, spacing: 5) {
             Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -12).padding(.bottom, 4)
             if !isToday, day.recent.isEmpty {
-                Text("这天没有粘贴的内容").font(.system(size: 10)).foregroundStyle(Theme.faint)
+                Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
             }
             ForEach(day.recent.reversed()) { r in
                 HStack(spacing: 4) {
-                    Text(Fmt.hm(r.at)).font(Theme.mono(9.5)).foregroundStyle(Theme.faint)
+                    Text(Fmt.hm(r.at)).font(Theme.num(.caption)).foregroundStyle(Theme.faint)
                     if let d = r.completed.first {
                         // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
                         Text("✓ 完成「\(d.text)」").foregroundStyle(Theme.sphere("s3")).lineLimit(1)
@@ -487,20 +490,20 @@ struct CaptureArea: View {
                         if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
                     }
                 }
-                .font(.system(size: 10))
+                .font(Theme.font(.caption))
             }
             if snap.untidied > 0 {
                 HStack(spacing: 6) {
                     Circle().fill(Theme.sphere("s4")).frame(width: 6, height: 6).opacity(pulse ? 0.3 : 1)
                         .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
                     Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
-                        .font(.system(size: 10)).foregroundStyle(Theme.dim)
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                 }
             }
-            if let e = model.inboxError { Text(e).font(.system(size: 10)).foregroundStyle(Theme.now).lineLimit(2) }
+            if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.now).lineLimit(2) }
             TextField(isToday ? "粘贴想法、链接、图片，或写「…做完了」 ⌘V" : "粘贴到今天…  ⌘V", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...4)
-                .font(.system(size: 11)).foregroundStyle(Theme.ink)
+                .font(Theme.font(.body)).foregroundStyle(Theme.ink)
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.2)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
@@ -522,10 +525,10 @@ struct MiniView: View {
         let left = max(0, focus.end.timeIntervalSince(now))
         VStack(alignment: .leading, spacing: 4) {
             Text("专注中 · \(focus.sphereName) · 还剩 \(Int((left / 60).rounded())) 分钟")
-                .font(.system(size: 10.5)).foregroundStyle(Theme.dim).lineLimit(1)
-            Text(focus.title ?? focus.sphereName).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                .font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
+            Text(focus.title ?? focus.sphereName).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
             if let s = focus.nextStep {
-                Text("下一步（你写的）：\(s)").font(.system(size: 10.5)).foregroundStyle(Theme.dim).lineLimit(1)
+                Text("下一步（你写的）：\(s)").font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {

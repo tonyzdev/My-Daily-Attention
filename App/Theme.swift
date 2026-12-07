@@ -16,8 +16,23 @@ enum Theme {
         return ThemeStore.shared.color(token)
     }
 
-    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .monospaced)
+    /// The whole type scale: four sizes. Weight carries emphasis, not extra sizes.
+    enum Size: CGFloat {
+        case caption = 10.5   // meta lines, chips, ticks, labels
+        case body = 11.5      // steps, list rows, inputs
+        case title = 13       // line names, report text
+        case display = 18     // stat numbers, report heading
+    }
+    static func font(_ size: Size, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size.rawValue, weight: weight)
+    }
+    /// Times and numbers: SF Pro with tabular digits (columns align, counters don't jitter), not a code font.
+    static func num(_ size: Size, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size.rawValue, weight: weight).monospacedDigit()
+    }
+    /// Big stat values.
+    static func stat(_ weight: Font.Weight = .semibold) -> Font {
+        .system(size: Size.display.rawValue, weight: weight, design: .rounded).monospacedDigit()
     }
 }
 
