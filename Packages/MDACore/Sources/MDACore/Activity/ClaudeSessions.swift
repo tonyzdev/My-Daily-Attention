@@ -64,9 +64,19 @@ public final class ClaudeSessionIndex: @unchecked Sendable {
         return out
     }
 
+    /// The project folder's name. Worktree sessions record the worktree itself in `cwd` / `originCwd`
+    /// (".../a-share-quant/.claude/worktrees/vigilant-goldstine-97af0a"); the project is
+    /// `folderPlace.origin.cwd`, or the part of the path before "/.claude/worktrees/".
     static func workspace(of d: [String: Any]) -> String? {
         let origin = ((d["folderPlace"] as? [String: Any])?["origin"] as? [String: Any])?["cwd"] as? String
-        guard let path = d["originCwd"] as? String ?? origin ?? d["cwd"] as? String, !path.isEmpty else { return nil }
+        guard let raw = [origin, d["originCwd"] as? String, d["cwd"] as? String].compactMap({ $0 }).first(where: { !$0.isEmpty })
+        else { return nil }
+        return projectName(ofPath: raw)
+    }
+
+    static func projectName(ofPath raw: String) -> String? {
+        var path = raw
+        if let r = path.range(of: "/.claude/worktrees/") { path = String(path[..<r.lowerBound]) }
         let name = URL(fileURLWithPath: path).lastPathComponent
         return name.isEmpty || name == "/" ? nil : name
     }
