@@ -72,10 +72,12 @@ public enum SubtitleBatcher {
         if distinct.count > 1 {
             let apps = Array(Set(g.compactMap(\.app_name))).sorted().joined(separator: "、")
             let titles = Array(Set(g.compactMap { $0.window_title ?? $0.tab_title })).prefix(4).joined(separator: " / ")
-            return "（快速切换）\(apps) | \(trim(titles, 160))"
+            let ws = Array(Set(g.compactMap { Self.extraValue($0, "workspace") })).sorted()
+            return "（快速切换）\(apps) | \(trim(titles, 160))" + (ws.isEmpty ? "" : " | 工作区 " + ws.joined(separator: "、"))
         }
         var parts = [s.app_name ?? s.app_bundle_id ?? "?"]
         if let t = s.window_title, !t.isEmpty { parts.append(trim(t, 120)) }
+        if let w = Self.extraValue(s, "workspace") { parts.append("工作区 \(w)") }
         if let tt = s.tab_title, !tt.isEmpty, tt != s.window_title { parts.append("标签页：" + trim(tt, 100)) }
         if let u = s.url { parts.append(trim(u, 160)) }
         if g.contains(where: { ($0.extra ?? "").contains("fullscreen") }) { parts.append("全屏") }
@@ -96,6 +98,11 @@ public enum SubtitleBatcher {
         let flat = raw.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.count >= 2 }.joined(separator: " / ")
         return flat.isEmpty ? nil : trim(flat, 200)
+    }
+
+    static func extraValue(_ s: SegmentRow, _ k: String) -> String? {
+        guard let e = s.extra, let d = try? JSON.decode([String: String].self, e) else { return nil }
+        return d[k].flatMap { $0.isEmpty ? nil : $0 }
     }
 
     static func keyCount(_ s: SegmentRow) -> Int {

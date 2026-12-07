@@ -6,7 +6,7 @@ import GRDB
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v4"
+    public static let promptVersion = "subtitle_attribution.v5"
     public static let tier = LLMTier.fast
 
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
@@ -75,6 +75,7 @@ public struct SubtitleAttribution: LLMTask {
            内容和某条工作线相关时（比如看与该线有关的讲解视频）按工作线归，不算娱乐。和人聊天仍按第 5 条归"杂务"类。
            只在后台播放的音乐不会出现在字幕里；"播放视频中（无键鼠操作，人在看）"表示用户在看视频，不是离开。
         6. "屏幕文字"是本机 OCR 识别的截图文字，可能有噪声、混有其他窗口的内容；窗口标题看不出在做什么时（例如标题只是 App 名），用它判断。
+        6b. "工作区 X"是 Claude Code 会话所在的文件夹（项目目录名），是很强的归线依据：同一工作区的会话通常属于同一条线，即使会话标题看不出来。
         7. 只依据字幕内容做客观判断，不评价用户。label 不超过 15 字。
 
         上一批结尾：\(input.previous ?? "（无）")
