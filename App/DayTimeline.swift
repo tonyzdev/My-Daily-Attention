@@ -21,7 +21,7 @@ struct DayTimeline: View {
                 Text("计划").offset(x: TimelineCanvas.planX + 4)
                 Text("实际").offset(x: TimelineCanvas.actX + 2)
             }
-            .font(.system(size: 9)).foregroundStyle(Theme.faint)
+            .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
             .frame(maxWidth: .infinity, minHeight: 18, maxHeight: 18, alignment: .leading)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
             DayScroller(contentHeight: TimelineCanvas.height, scroll: model.timelineScroll, nowY: nowY,
@@ -29,6 +29,7 @@ struct DayTimeline: View {
                         onPull: { p in if p != pull { pull = p } },
                         onSwitch: { d in Task { await model.shiftDay(d) } }) {
                 TimelineCanvas(snap: snap, showBand: model.showBand && isToday, showWhiteLine: model.showWhiteLine, isToday: isToday)
+                    .background(WindowDragArea())
                     .modifier(SlideIn(from: model.lastShift))
                     .id(model.viewOffset)
             }
@@ -41,7 +42,7 @@ struct DayTimeline: View {
         }
         .overlay {
             if let flash {
-                Text(flash).font(Theme.mono(15, .semibold)).foregroundStyle(Theme.ink)
+                Text(flash).font(Theme.num(.title, .semibold)).foregroundStyle(Theme.ink)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(Capsule().fill(.black.opacity(0.45)))
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
@@ -62,7 +63,7 @@ struct DayTimeline: View {
 struct LaneLabel: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 9)).foregroundStyle(Theme.faint)
+        Text(text).font(Theme.font(.caption)).foregroundStyle(Theme.faint)
             .padding(.horizontal, 4).padding(.vertical, 1)
             .background(Capsule().fill(Theme.glass.opacity(0.85)))
     }
@@ -87,7 +88,7 @@ struct PullHint: View {
             Text(!pull.allowed ? (pull.edge < 0 ? "没有更早的记录" : "之后还没有计划")
                  : ready ? "松手切换到 \(target)" : "继续滑动看 \(target)")
         }
-        .font(.system(size: 10, weight: .medium)).lineLimit(1)
+        .font(Theme.font(.caption, .medium)).lineLimit(1)
         .foregroundStyle(ready ? Theme.ink : Theme.dim)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background(Capsule().fill(Color.black.opacity(0.35 + 0.25 * p)))
