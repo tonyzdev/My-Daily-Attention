@@ -356,10 +356,11 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v1"
+    public static let promptVersion = "daydream_plan.v2"
     public static let tier = LLMTier.deep
 
-    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var next_step: String? }
+    public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
+    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var open_steps: [StepRef] }
     public struct Input: Codable, Sendable {
         public var today: String
         public var tomorrow: String
@@ -376,6 +377,8 @@ public struct DaydreamPlan: LLMTask {
     }
     public struct Block: Codable, Sendable, Equatable {
         public var start: String; public var end: String; public var sphere_id: String; public var title: String; public var is_focus: Bool
+        /// The open step this block is for; nil for a time box. Optional so v1 outputs still decode.
+        public var next_step_id: String?
     }
     public struct Output: Codable, Sendable, Equatable { public var blocks: [Block]; public var adjustments: [String]; public var rationale: String }
 
@@ -384,13 +387,14 @@ public struct DaydreamPlan: LLMTask {
       "type": "object", "additionalProperties": false, "required": ["blocks","adjustments","rationale"],
       "properties": {
         "blocks": {"type": "array", "items": {
-          "type": "object", "additionalProperties": false, "required": ["start","end","sphere_id","title","is_focus"],
+          "type": "object", "additionalProperties": false, "required": ["start","end","sphere_id","title","is_focus","next_step_id"],
           "properties": {
             "start": {"type": "string", "description": "HH:MM，北京时间"},
             "end": {"type": "string", "description": "HH:MM，可以是 24:00"},
             "sphere_id": {"type": "string"},
             "title": {"type": "string", "description": "≤15 字"},
-            "is_focus": {"type": "boolean"}
+            "is_focus": {"type": "boolean"},
+            "next_step_id": {"type": ["string","null"], "description": "这块要做的那一步（open_steps 里的 id）；集中回消息之类的时间盒填 null"}
           }}},
         "adjustments": {"type": "array", "items": {"type": "string"}},
         "rationale": {"type": "string"}
@@ -406,10 +410,11 @@ public struct DaydreamPlan: LLMTask {
         规则（违反会被自检打回）：
         - 只用下面列出的活跃工作线（sphere_id 必须是其中之一）；时间在 06:00–24:00 之间，格式 HH:MM；每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
         - 专注块（is_focus=true）最多 3 个，放在复盘认为状态最好的时段，留给最难、最重要的事；计划总时长不超过 9 小时，块之间留出余量。
+        - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
         - adjustments：相对今天的做法，明天要做的最多 3 处调整，每条一句，具体可执行（例如"论文块挪到 14:30"）。
         - rationale：2–3 句说明依据，只引用给出的记录值。
         \(input.problems.isEmpty ? "" : "\n上一版没有通过自检，问题如下，请修正后重新给出完整计划：\n" + input.problems.map { "- \($0)" }.joined(separator: "\n") + "\n上一版：\((try? JSON.string(input.previousAttempt ?? [])) ?? "[]")\n")
-        活跃工作线（含用户写的下一步）：
+        活跃工作线（open_steps 是还没做完的步骤）：
         \((try? JSON.string(input.spheres)) ?? "[]")
         今天（\(input.today)）的对账：
         \((try? JSON.string(input.reconciliation)) ?? "[]")
@@ -935,12 +940,12 @@ public struct DaydreamStepJob: JobHandler {
         let t0 = run.d0 + 86_400
         let tomorrow = DayKey.string(for: Date(timeIntervalSince1970: t0 + 3600))
         let (spheres, facts, fixed) = try await db.writer.read { db in
-            var next: [String: String] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
-                next[r["sphere_id"]] = r["text"]
+            var open: [String: [DaydreamPlan.StepRef]] = [:]
+            for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
+                open[r["sphere_id"], default: []].append(.init(id: r["id"], text: r["text"]))
             }
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
-                .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, next_step: next[$0.id]) }
+                .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, open_steps: open[$0.id] ?? []) }
             let facts = try String.fetchAll(db, sql: "SELECT statement || '（置信度 ' || printf('%.2f', confidence) || '）' FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
             var fixed: [(Double, Double, String)] = []
             if let did = try String.fetchOne(db, sql: """
@@ -957,6 +962,7 @@ public struct DaydreamStepJob: JobHandler {
             return (try JSON.string(o), [], "skipped")
         }
         let active = Set(spheres.map(\.id))
+        let stepsOf = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, Set($0.open_steps.map(\.id))) })
         let fixedIv = fixed.map { TodayReader.Interval($0.0 - t0, $0.1 - t0) }
         var input = DaydreamPlan.Input(
             today: run.day, tomorrow: tomorrow, spheres: spheres, reconciliation: recon.rows, hourly: recon.hourly,
@@ -976,7 +982,12 @@ public struct DaydreamStepJob: JobHandler {
             problemsLog.append(problems)
             trace += " → v2" + (problems.isEmpty ? " 自检通过" : "（仍有问题，丢弃不合格的块）")
         }
-        let final = problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv)
+        // A step id the model made up (or from another line) just unlinks the block; it stays a plain time box.
+        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv)).map { b in
+            var b = b
+            if let s = b.next_step_id, stepsOf[b.sphere_id]?.contains(s) != true { b.next_step_id = nil }
+            return b
+        }
         let callID = result.callID
         try await db.writer.write { db in
             let d = Derivation(kind: "plan", producer: .daydream, promptVersion: DaydreamPlan.promptVersion, llmCallId: callID,
@@ -984,10 +995,10 @@ public struct DaydreamStepJob: JobHandler {
             try d.insert(db)
             for b in final {
                 try db.execute(sql: """
-                    INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus)
-                    VALUES (?,?,?,?,?,?,'daydream',?,?)
+                    INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
+                    VALUES (?,?,?,?,?,?,'daydream',?,?,?)
                     """, arguments: [IDs.new(), d.id, tomorrow, t0 + PlanCheck.seconds(b.start)!, t0 + PlanCheck.seconds(b.end)!,
-                                     b.sphere_id, b.title, b.is_focus])
+                                     b.sphere_id, b.title, b.is_focus, b.next_step_id])
             }
         }
         let o = PlanStepOutput(skipped: nil, versions: calls.count, problems: problemsLog, output: result.output, final: final, trace: trace)

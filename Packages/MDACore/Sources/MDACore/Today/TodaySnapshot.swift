@@ -24,6 +24,8 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public var isAway: Bool
     public var source: String           // plan: ai_quick/daydream/user; actual: derivation producer
     public var isFocus: Bool
+    /// Plan only: the block's step was ticked off before the block started.
+    public var doneEarly: Bool = false
 }
 
 public struct SphereCard: Sendable, Equatable, Identifiable {
@@ -277,7 +279,10 @@ public enum TodayReader {
                   AND EXISTS (SELECT 1 FROM plan_blocks p WHERE p.derivation_id = d.id AND p.day = ?)
                 ORDER BY d.created_at DESC LIMIT 1
                 """, arguments: [day]) else { return [] }
-            return try Row.fetchAll(db, sql: "SELECT * FROM plan_blocks WHERE derivation_id = ? AND day = ? ORDER BY start_at", arguments: [did, day])
+            return try Row.fetchAll(db, sql: """
+                SELECT p.*, s.done_at AS step_done_at FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
+                WHERE p.derivation_id = ? AND p.day = ? ORDER BY p.start_at
+                """, arguments: [did, day])
         }
         let userRows = try planRows(producerSQL: "d.producer = 'user'")
         let aiRows = try planRows(producerSQL: "d.producer IN ('ai_quick','daydream')")
@@ -287,7 +292,8 @@ public enum TodayReader {
             return TimelineBlock(id: r["id"], lane: .plan, start: Date(timeIntervalSince1970: r["start_at"]),
                                  end: Date(timeIntervalSince1970: r["end_at"]), sphereId: sid,
                                  colorToken: sid.flatMap { color[$0] }, title: r["title"], isAway: false,
-                                 source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0)
+                                 source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
+                                 doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false)
         }
         let plan = (userRows.map(block) + aiRows.filter { r in
             let iv = Interval(r["start_at"], r["end_at"])
