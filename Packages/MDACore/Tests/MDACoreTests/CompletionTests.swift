@@ -119,6 +119,28 @@ import Testing
         #expect(today.dayLines.isEmpty && today.completedCount == 1)
     }
 
+    @Test func planBlockShowsDoneEarlyOnlyWhenItsStepWasDoneBeforeIt() async throws {
+        let db = try AppDatabase.inMemory()
+        let line = Sphere(name: "杂务", status: .active, slot: 0)
+        try await db.writer.write { db in
+            try line.insert(db)
+            try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, done_at) VALUES ('early', ?, '回邮件', ?, ?)",
+                           arguments: [line.id, bj("2026-12-07 08:00").unix, bj("2026-12-07 09:00").unix])
+            try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, done_at) VALUES ('during', ?, '订机票', ?, ?)",
+                           arguments: [line.id, bj("2026-12-07 08:00").unix, bj("2026-12-07 11:10").unix])
+            let d = Derivation(kind: "plan", producer: .daydream, scopeStart: bj("2026-12-07 00:00").unix, scopeEnd: bj("2026-12-08 00:00").unix)
+            try d.insert(db)
+            for (a, b, step) in [("10:00", "10:30", "early"), ("11:00", "11:30", "during"), ("15:00", "15:30", nil)] as [(String, String, String?)] {
+                try db.execute(sql: """
+                    INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
+                    VALUES (?,?,'2026-12-07',?,?,?,'daydream','x',0,?)
+                    """, arguments: [IDs.new(), d.id, bj("2026-12-07 \(a)").unix, bj("2026-12-07 \(b)").unix, line.id, step])
+            }
+        }
+        let snap = try await db.writer.read { try TodayReader.snapshot($0, now: bj("2026-12-07 12:00")) }
+        #expect(snap.plan.map(\.doneEarly) == [true, false, false])
+    }
+
     @Test func schemasStrict() throws {
         for s in [QuickTidy.outputSchema, DaydreamReview.outputSchema] {
             #expect(SchemaCheck.strictProblems(try JSONSerialization.jsonObject(with: Data(s.utf8))).isEmpty)

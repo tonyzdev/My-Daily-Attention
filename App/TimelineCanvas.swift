@@ -67,6 +67,17 @@ struct TimelineCanvas: View {
                     }
                     return
                 }
+                if b.doneEarly {
+                    // Its step was done before the block started: an outline with a tick, the slot is free.
+                    let c = Theme.sphere(b.colorToken)
+                    ctx.fill(shape, with: .color(c.opacity(0.08)))
+                    ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: radius),
+                               with: .color(c.opacity(0.55)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    if rect.height >= 14 {
+                        ctx.draw(Image(systemName: "checkmark").resizable(), in: CGRect(x: rect.midX - 5, y: rect.minY + 5, width: 10, height: 8))
+                    }
+                    return
+                }
                 ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
                 if b.source == "user" { ctx.stroke(shape, with: .color(Theme.ink.opacity(0.7)), lineWidth: 1) }
                 // No text in blocks: the lanes are too narrow for it; colour says which line.
