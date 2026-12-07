@@ -200,7 +200,7 @@ public enum Daydream {
             FROM activity_segments WHERE start_at >= ? AND start_at < ? AND end_at <= ? ORDER BY start_at
             """, arguments: [from, to, to])
         guard !segs.isEmpty else { return [] }
-        let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at <= ? ORDER BY s.captured_at",
+        let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at < ? ORDER BY s.captured_at",
                                          arguments: [from, to])
         return SubtitleBatcher.lines(segs, shots: shots)
     }
