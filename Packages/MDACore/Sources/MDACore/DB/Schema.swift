@@ -346,6 +346,14 @@ public enum Schema {
             // The next step a plan block was scheduled for (nil = a time box such as "集中回消息").
             try db.execute(sql: "ALTER TABLE plan_blocks ADD COLUMN next_step_id TEXT")
         }
+        m.registerMigration("v7_shot_window") { db in
+            // The front window when the screenshot was taken, so it can be matched to the segment by title.
+            // New columns only; existing rows stay as they are (NULL = match by time).
+            try db.execute(sql: """
+                ALTER TABLE screenshots ADD COLUMN app_name TEXT;
+                ALTER TABLE screenshots ADD COLUMN window_title TEXT;
+                """)
+        }
         return m
     }
 }

@@ -204,3 +204,33 @@ func subtitleSegments(_ prompt: String) -> [[String: Any]] {
           let doc = try? JSONSerialization.jsonObject(with: Data(prompt[r.upperBound...].utf8)) as? [String: Any] else { return [] }
     return doc["segments"] as? [[String: Any]] ?? []
 }
+
+@Suite struct ShotAssignmentTests {
+    func seg(_ a: Double, _ b: Double, _ title: String) -> SegmentRow {
+        SegmentRow(id: IDs.new(), start_at: a, end_at: b, app_bundle_id: "com.anthropic.claudefordesktop", app_name: "Claude",
+                   window_title: title, url: nil, tab_title: nil, event: "start", extra: nil)
+    }
+    func shot(_ t: Double, _ text: String, title: String? = nil) -> ShotRow {
+        ShotRow(id: IDs.new(), captured_at: t, path: nil, ocr_text: "【正文】\n" + text,
+                app_bundle_id: title == nil ? nil : "com.anthropic.claudefordesktop", purged: false, window_title: title)
+    }
+
+    /// The real 05:35:06 case: a screenshot exactly on the boundary between two sessions' segments.
+    @Test func boundaryShotGoesToOneSegmentOnly() {
+        let a = "实现 My Daily Attention - Claude Code", b = "研究 wiki 渲染服务 - Claude Code"
+        let lines = SubtitleBatcher.lines([seg(100, 106, a), seg(106, 107, b)], shots: [shot(106, "wiki 渲染")])
+        #expect(lines.map { $0.record?.screen != nil } == [false, true])
+    }
+
+    /// Segment boundaries lag the real switch by up to a sample: the title says which segment a shot belongs to.
+    @Test func titleMatchOverridesTime() {
+        let a = "实现 My Daily Attention - Claude Code", b = "研究 wiki 渲染服务 - Claude Code"
+        // Taken at 105 (inside A by time) but the window already showed B, whose segment only starts at 106.
+        let lines = SubtitleBatcher.lines([seg(90, 106, a), seg(106, 120, b)], shots: [shot(105, "wiki 渲染", title: b)])
+        #expect(lines[0].record?.screen == nil)
+        #expect(lines[1].record?.screen?.main == ["wiki 渲染"])
+        // No title (rows from before v7): time decides.
+        let old = SubtitleBatcher.lines([seg(90, 106, a), seg(106, 120, b)], shots: [shot(105, "旧截图")])
+        #expect(old[0].record?.screen?.main == ["旧截图"] && old[1].record?.screen == nil)
+    }
+}

@@ -58,11 +58,11 @@ public enum SubtitleBatcher {
             }
             groups = folded
         }
-        let sortedShots = shots.sorted { $0.captured_at < $1.captured_at }
+        let owner = assignShots(shots, to: groups)
         return groups.enumerated().map { i, g in
             let start = g.first!.start_at, end = g.map(\.end_at).max()!
             var text = describe(g)
-            let shot = g[0].isAway ? nil : lastShot(sortedShots, start, end)
+            let shot = g[0].isAway ? nil : owner[i]
             if let raw = shot?.ocr_text, let o = OCRLayout.flatten(raw, budget: 240) { text += " | 屏幕文字：" + o }
             return Line(i: i, start: start, end: end, text: text, segmentIDs: g.map(\.id), record: SubtitleRecord.make(g, shot: shot))
         }
@@ -94,9 +94,33 @@ public enum SubtitleBatcher {
         return parts.joined(separator: " | ")
     }
 
-    /// The last kept screenshot with text inside the stretch (local OCR, noisy).
-    static func lastShot(_ shots: [ShotRow], _ a: Double, _ b: Double) -> ShotRow? {
-        shots.last { $0.captured_at >= a && $0.captured_at <= b && !($0.ocr_text ?? "").isEmpty }
+    /// How far a segment boundary can be off from the moment the window really changed (recorder samples
+    /// every 2 s), so a screenshot whose window title matches can sit just outside its segment.
+    static let titleSlack: Double = 4
+
+    /// Each screenshot (with text) goes to exactly one line; each line gets its last one.
+    /// 1. By title: a line holding a segment of the same app + window title as the screenshot, within the slack
+    ///    (the line covering the time first, else the nearest).
+    /// 2. By time, half-open [start, end): a screenshot on a boundary belongs to the line that starts there.
+    static func assignShots(_ shots: [ShotRow], to groups: [[SegmentRow]]) -> [Int: ShotRow] {
+        let spans = groups.map { (start: $0.first!.start_at, end: $0.map(\.end_at).max()!, away: $0[0].isAway) }
+        var out: [Int: ShotRow] = [:]
+        for shot in shots.sorted(by: { $0.captured_at < $1.captured_at }) where !(shot.ocr_text ?? "").isEmpty {
+            let t = shot.captured_at
+            func covers(_ i: Int) -> Bool { spans[i].start <= t && t < spans[i].end }
+            var pick: Int?
+            if let title = shot.window_title, !title.isEmpty {
+                let cands = groups.indices.filter { i in
+                    !spans[i].away && spans[i].start - titleSlack <= t && t < spans[i].end + titleSlack
+                        && groups[i].contains { $0.window_title == title && $0.app_bundle_id == shot.app_bundle_id }
+                }
+                func dist(_ i: Int) -> Double { covers(i) ? 0 : min(abs(spans[i].start - t), abs(t - spans[i].end)) }
+                pick = cands.min { dist($0) < dist($1) }
+            }
+            if pick == nil { pick = groups.indices.first { !spans[$0].away && covers($0) } }
+            if let i = pick { out[i] = shot }   // later shots overwrite: the line keeps its last one
+        }
+        return out
     }
 
     static func extraValue(_ s: SegmentRow, _ k: String) -> String? {
@@ -134,7 +158,7 @@ public enum SubtitleBatcher {
             """, arguments: [from, until.unix])
         guard !segs.isEmpty else { return nil }
         let rangeEnd = segs.map(\.end_at).max()!
-        let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at <= ? ORDER BY s.captured_at",
+        let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at < ? ORDER BY s.captured_at",
                                          arguments: [segs[0].start_at, rangeEnd])
         let ls = lines(segs, shots: shots)
         let id = IDs.new()
