@@ -14,7 +14,9 @@ final class ReportController {
         guard let rep = model.report else { return }
         if panel == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 720),
-                            styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .utilityWindow], backing: .buffered, defer: false)
+                            styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+            // No .fullSizeContentView: the content sits below the title bar, so scrolled text never runs under the
+            // title and the traffic lights. The transparent title bar shows the window colour, so it still looks seamless.
             p.titlebarAppearsTransparent = true
             p.isFloatingPanel = true
             p.level = .floating
@@ -71,7 +73,7 @@ struct ReportView: View {
                     if let q = r.question { question(q, stored.answers) }
                     trace(r)
                 }
-                .padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 24)
+                .padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 24)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
