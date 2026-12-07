@@ -43,6 +43,8 @@ public struct SphereCard: Sendable, Equatable, Identifiable {
     public var status: String = "active"
     /// Steps ticked off on the snapshot's day (newest first).
     public var doneSteps: [DoneStep] = []
+    /// This line's continuous stretches today in time order (same streaks as "最长连续段"), seconds each.
+    public var runSeconds: [Double] = []
 }
 
 public struct DoneStep: Sendable, Equatable, Identifiable {
@@ -378,7 +380,8 @@ public enum TodayReader {
                        plannedSeconds: plan.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
                        actualSeconds: work.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end - $1.start },
                        longestRunSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                       switchAways: aways[s.id] ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [])
+                       switchAways: aways[s.id] ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [],
+                       runSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) })
         }
         let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
         let dayLines = allSpheres.filter { $0.status != .active }.map(card)
