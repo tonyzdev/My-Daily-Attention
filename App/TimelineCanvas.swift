@@ -43,7 +43,7 @@ struct TimelineCanvas: View {
                 let yy = y(h)
                 var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
                 ctx.stroke(line, with: .color(.white.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                if let ny = nowYForLabels, ny > yy - 8, ny < yy + 20 { continue }
+                if let ny = nowYForLabels, ny > yy - 8, ny < yy + 32 { continue }   // arrow line or the time label above it
                 if h < Self.endHour {
                     ctx.draw(Text(String(format: "%02d:00", Int(h))).font(Theme.mono(10)).foregroundStyle(Theme.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
@@ -98,8 +98,9 @@ struct TimelineCanvas: View {
             var tri = Path()
             tri.move(to: CGPoint(x: 0, y: ny - 6)); tri.addLine(to: CGPoint(x: 9, y: ny)); tri.addLine(to: CGPoint(x: 0, y: ny + 6)); tri.closeSubpath()
             ctx.fill(tri, with: .color(Theme.now))
+            // Time on the left, just above the arrow (the right edge is where the white curve runs).
             ctx.draw(Text(Fmt.hm(snap.now)).font(Theme.mono(10, .semibold)).foregroundStyle(Theme.now),
-                     at: CGPoint(x: W - 8, y: ny - 3), anchor: .bottomTrailing)
+                     at: CGPoint(x: 2, y: ny - 7), anchor: .bottomLeading)
         }
     }
 }
