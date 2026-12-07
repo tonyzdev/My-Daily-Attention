@@ -135,7 +135,9 @@ struct RightColumn: View {
             // Up to 10 lines: the cards scroll when they don't fit.
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0) }
+                    // One scale for every card: the day's largest actual or plan.
+                    let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
+                    ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0, scale: scale) }
                     if !untouched.isEmpty {
                         Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
                             .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
@@ -293,6 +295,8 @@ struct SphereCardView: View {
     let model: AppModel
     let card: SphereCard
     var isToday = true
+    /// Seconds that fill the whole bar (shared by all cards in the list).
+    var scale: Double = 0
     @State private var dropTarget = false
     var body: some View {
         let c = Theme.sphere(card.colorToken)
@@ -317,10 +321,19 @@ struct SphereCardView: View {
                     .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
             }
             HStack(spacing: 6) {
-                Text(card.plannedSeconds > 0 ? Fmt.hours(card.plannedSeconds) : "—")
-                PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, color: c)
-                Text("\(Fmt.hours(card.actualSeconds)) · 最长 \(Fmt.minutes(card.longestRunSeconds)) · 切走 \(card.switchAways)")
-                    .lineLimit(1).fixedSize()
+                // Fixed-width labels on both sides so every card's track is the same width (shared scale).
+                Text(card.plannedSeconds > 0 ? Fmt.hours(card.plannedSeconds) : "—").frame(width: 26, alignment: .leading)
+                PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, runs: card.runSeconds,
+                              scale: max(scale, card.actualSeconds, card.plannedSeconds), color: c)
+                HStack(spacing: 0) {
+                    Text(Fmt.hours(card.actualSeconds))
+                    // Overrun is said in words, not colour.
+                    if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
+                        Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.now).fontWeight(.semibold)
+                    }
+                    Text(" · 最长 \(Fmt.minutes(card.longestRunSeconds))")
+                }
+                .lineLimit(1).fixedSize().frame(width: 122, alignment: .trailing)
             }
             .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
         }
@@ -389,25 +402,53 @@ struct DoneStepRow: View {
     }
 }
 
+/// Plan vs actual on the list's shared scale. Actual is one continuous bar made of the line's stretches in
+/// time order: the longer a stretch ran unbroken, the more solid its colour (fragments are faint). Each
+/// stretch holds its colour over its middle 40% and blends into the next. Plan is a thin outline box.
 struct PlanActualBar: View {
-    let planned: Double, actual: Double, color: Color
+    let planned: Double, actual: Double, runs: [Double], scale: Double, color: Color
+    /// A stretch this long (or longer) is drawn fully opaque.
+    static let solidRunMinutes: Double = 30
+    static func opacity(_ seconds: Double) -> Double { 0.18 + 0.82 * min(1, seconds / 60 / solidRunMinutes) }
+    static let height: CGFloat = 8
+
     var body: some View {
         GeometryReader { g in
             let w = g.size.width
-            let over = planned > 0 && actual > planned
-            let fill: Double = planned > 0 ? min(1, actual / planned) : (actual > 0 ? 1 : 0)
-            let tick: Double? = planned > 0 ? (over ? planned / actual : 1) : nil
+            let unit = scale > 0 ? w / scale : 0
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.07))
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(over ? AnyShapeStyle(LinearGradient(stops: [.init(color: color, location: 0), .init(color: color, location: tick ?? 1), .init(color: Theme.now, location: 1)], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(color))
-                    .frame(width: w * fill)
-                if let tick {
-                    Rectangle().fill(Theme.ink.opacity(0.6)).frame(width: 1.5, height: 9).offset(x: min(w - 1.5, w * tick))
+                if actual > 0 {
+                    // A sliver stays visible as a short square-ended bar, not a dot.
+                    let aw = min(w, max(3, actual * unit))
+                    RoundedRectangle(cornerRadius: aw < 10 ? 1 : 3)
+                        .fill(LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing))
+                        .frame(width: aw, height: Self.height)
+                }
+                if planned > 0 {
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 1.2)
+                        .frame(width: max(4, min(w, planned * unit)), height: Self.height + 4)
                 }
             }
+            .frame(height: g.size.height)
         }
-        .frame(height: 5)
+        .frame(height: Self.height + 4)
+    }
+
+    private var stops: [Gradient.Stop] {
+        let total = runs.reduce(0, +)
+        guard total > 0, runs.count > 1 else {
+            let c = color.opacity(Self.opacity(runs.first ?? actual))
+            return [.init(color: c, location: 0), .init(color: c, location: 1)]
+        }
+        var x = 0.0, out: [Gradient.Stop] = []
+        for r in runs {
+            let c = color.opacity(Self.opacity(r))
+            out.append(.init(color: c, location: (x + r * 0.3) / total))
+            out.append(.init(color: c, location: (x + r * 0.7) / total))
+            x += r
+        }
+        return out
     }
 }
 
