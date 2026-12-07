@@ -342,6 +342,10 @@ public enum Schema {
             CREATE INDEX sphere_checks_open ON sphere_checks(resolved_at);
             """)
         }
+        m.registerMigration("v6_plan_step") { db in
+            // The next step a plan block was scheduled for (nil = a time box such as "集中回消息").
+            try db.execute(sql: "ALTER TABLE plan_blocks ADD COLUMN next_step_id TEXT")
+        }
         return m
     }
 }

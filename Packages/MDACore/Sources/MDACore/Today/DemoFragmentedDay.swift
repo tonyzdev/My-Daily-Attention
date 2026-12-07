@@ -72,16 +72,17 @@ public enum DemoFragmentedDay {
             // Last night's daydream plan for today.
             let plan = Derivation(kind: "plan", producer: .daydream, promptVersion: "demo", scopeStart: d0.unix, scopeEnd: d0.unix + 86_400)
             try plan.insert(db)
+            let earlyStep = IDs.new()   // done at 15:24, before its 16:00 block
             let blocks: [(Double, Double, String, String, Bool)] = [
                 (9, 10.5, "s1", "复现 baseline", true), (10.5, 11, "s3", "集中回消息", false), (11, 12, "s2", "特征工程", false),
-                (14, 15.5, "s1", "写方法对比", true), (15.5, 16, "s3", "消息", false), (16, 17.5, "s6", "回测", false),
+                (14, 15.5, "s1", "写方法对比", true), (15.5, 16, "s3", "消息", false), (16, 17.5, "s6", "整理回测样本", false),
                 (20, 21, "s7", "时间轴", false),
             ]
             for (a, b, k, title, focus) in blocks {
                 try db.execute(sql: """
-                    INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus)
-                    VALUES (?,?,?,?,?,?,'daydream',?,?)
-                    """, arguments: [IDs.new(), plan.id, day, t(a), t(b), ids[k], title, focus])
+                    INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
+                    VALUES (?,?,?,?,?,?,'daydream',?,?,?)
+                    """, arguments: [IDs.new(), plan.id, day, t(a), t(b), ids[k], title, focus, title == "整理回测样本" ? earlyStep : nil])
             }
 
             // What actually happened: phases with weighted lines, short runs, message glances, idle blips.
@@ -159,12 +160,12 @@ public enum DemoFragmentedDay {
             try Inbox.entry(forText: "播客第 3 期的剪辑时间线草稿", source: "demo", now: now.addingTimeInterval(-8))!.insert(db)
 
             // Completions: one ticked by clicking ○, one ticked because the user typed that it was done.
-            func doneStep(_ tok: String, _ text: String, created: Double, done: Double, entry: String?) throws {
+            func doneStep(_ tok: String, _ text: String, created: Double, done: Double, entry: String?, id: String = IDs.new()) throws {
                 guard done < nowH else { return }
                 try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, done_at, done_entry_id) VALUES (?,?,?,?,?,?)",
-                               arguments: [IDs.new(), ids[tok], text, t(created), t(done), entry])
+                               arguments: [id, ids[tok], text, t(created), t(done), entry])
             }
-            try doneStep("s6", "整理回测样本", created: 9, done: 15.4, entry: nil)
+            try doneStep("s6", "整理回测样本", created: 9, done: 15.4, entry: nil, id: earlyStep)
             if 11.3 < nowH {
                 let said = Entry(createdAt: Date(timeIntervalSince1970: t(11.3)), kind: .text, text: "导师的邮件回了", source: "demo")
                 try said.insert(db)
