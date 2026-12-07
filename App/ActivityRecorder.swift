@@ -82,6 +82,7 @@ final class ActivityRecorder {
             mouse: [NSEvent.mouseLocation.x, NSEvent.mouseLocation.y],
             mediaPlaying: front.map { MediaPlayback.frontAppIsPlayingVideo($0) } ?? false)
         base.keys = keyCount; keyCount = 0
+        base.workspace = claudeSessions.workspace(forWindowTitle: base.windowTitle)
         lastKeys = base.keys
         let sample = base
         guard bundle == Self.egoBundle, !locked else { ingest(sample); return }
@@ -110,6 +111,8 @@ final class ActivityRecorder {
     }
 
     // MARK: probes
+
+    private let claudeSessions = ClaudeSessionIndex()
 
     static var axTrusted: Bool { AXIsProcessTrusted() }
     private(set) var lastKeys = 0
