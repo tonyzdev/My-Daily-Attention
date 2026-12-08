@@ -15,11 +15,12 @@ public final class AppCore: Sendable {
     public static let pasteDebounce: TimeInterval = 20
     public static let subtitleEvery: TimeInterval = 20 * 60
 
-    public init(db: AppDatabase, backend: any LLMBackend, archiveRoot: URL? = AppPaths.llmArchiveDir) async {
+    public init(db: AppDatabase, backend: any LLMBackend, secondary: (any LLMBackend)? = nil,
+                archiveRoot: URL? = AppPaths.llmArchiveDir) async {
         self.db = db
         self.backend = backend
         self.settings = SettingsStore(db)
-        self.runner = LLMRunner(db: db, backend: backend, archiveRoot: archiveRoot)
+        self.runner = LLMRunner(db: db, backend: backend, secondary: secondary, archiveRoot: archiveRoot)
         self.queue = JobQueue(db: db)
         self.scheduler = Scheduler(db: db)
 
@@ -52,6 +53,39 @@ public final class AppCore: Sendable {
             guard let day = try await db.writer.read({ try Daydream.shouldFire($0, now: now, settings: s) }) else { return }
             try await Daydream.start(db: db, queue: queue, dayStart: day, trigger: "auto", now: now)
         })
+        // Quota pause over (its reset time came): wake waiting jobs, queue what never got done.
+        let runner = self.runner
+        let primary = backend.name
+        await scheduler.register(.init(id: TriggerID.llmResume, rule: .condition({ now, _ in
+            BackendGate(settings).expiredPause(primary, now: now) != nil
+        })) { now in
+            _ = try await LLMRecovery.resume(db: db, queue: queue, backend: primary, now: now)
+        })
+        // A day whose daydream failed for quota gets a new run once a deep-tier text call can run again.
+        await scheduler.register(.init(id: TriggerID.daydreamBackfill, rule: .condition({ now, _ in
+            guard runner.canRun(tier: .deep, needsPrimary: false, now: now) else { return false }
+            return (try? await db.writer.read { try LLMRecovery.daydreamBackfill($0, now: now) }) != nil
+        })) { now in
+            guard let day = try await db.writer.read({ try LLMRecovery.daydreamBackfill($0, now: now) }) else { return }
+            try await Daydream.start(db: db, queue: queue, dayStart: day, trigger: "auto", now: now)
+        })
+    }
+
+    public var gate: BackendGate { runner.gate }
+
+    public enum ProbeResult: Sendable, Equatable { case back, stillOut(Date), failed(String) }
+
+    /// "现在重试": one tiny call to the primary even while it is paused. Back → resume at once.
+    public func probePrimary(now: Date = Date()) async -> ProbeResult {
+        do {
+            _ = try await runner.run(ProbeTask(), .init(), forcePrimary: true)
+            _ = try await LLMRecovery.resume(db: db, queue: queue, backend: backend.name, now: now)
+            return .back
+        } catch LLMError.quotaExhausted(_, let t) {
+            return .stillOut(t)
+        } catch {
+            return .failed((error as? LLMError)?.description ?? "\(error)")
+        }
     }
 
     /// "立即日梦" (also `--daydream-now`).
@@ -62,6 +96,8 @@ public final class AppCore: Sendable {
 
     public func start() async throws {
         try await queue.start()
+        // Work left undone by an earlier outage (failed jobs): queued again; it waits if its backend still does.
+        try await LLMRecovery.backfill(db: db, queue: queue)
         await scheduler.start()
     }
 

@@ -71,9 +71,42 @@ public struct CodexCLIBackend: LLMBackend {
                                   schemaPath: schema.path, outputPath: out.path, workDir: dir.path)
         let r = try await ProcessRunner.run(executable, args, stdin: Data(request.prompt.utf8), cwd: dir, timeout: request.timeout)
         let tail = String(r.stderr.suffix(4000))
-        guard r.status == 0 else { throw LLMError.processFailed(code: r.status, stderr: tail) }
+        guard r.status == 0 else {
+            if let reset = Self.quotaReset(in: r.stderr + "\n" + r.stdout) { throw LLMError.quotaExhausted(backend: name, resetAt: reset) }
+            throw LLMError.processFailed(code: r.status, stderr: tail)
+        }
         guard let data = try? Data(contentsOf: out), !data.isEmpty else { throw LLMError.emptyOutput }
         return LLMResponse(rawOutput: String(decoding: data, as: UTF8.self), stderrTail: tail, backendName: name)
+    }
+}
+
+extension CodexCLIBackend {
+    /// "You've hit your usage limit. Visit … or try again at Dec 12th, 2026 4:52 PM." → that time (local
+    /// time, as the CLI prints it). An hour from now when the limit message is there but the time doesn't
+    /// parse; nil when it isn't a usage-limit failure.
+    public static func quotaReset(in text: String, now: Date = Date(), timeZone: TimeZone = .current) -> Date? {
+        let lower = text.lowercased()
+        guard lower.contains("usage limit") || lower.contains("rate limit reached") || lower.contains("quota exceeded") else { return nil }
+        let fallback = now.addingTimeInterval(3600)
+        guard let r = text.range(of: "try again at ", options: .caseInsensitive) else { return fallback }
+        var s = String(text[r.upperBound...].prefix { $0 != "\n" }).trimmingCharacters(in: .whitespaces)
+        while let last = s.last, ".!".contains(last) { s.removeLast() }
+        // Drop ordinal suffixes: "12th," → "12,", "1st" → "1".
+        s = s.replacingOccurrences(of: #"(\d+)(st|nd|rd|th)\b"#, with: "$1", options: .regularExpression)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = timeZone
+        for fmt in ["MMM d, yyyy h:mm a", "MMMM d, yyyy h:mm a", "MMM d, yyyy H:mm", "yyyy-MM-dd HH:mm", "h:mm a"] {
+            f.dateFormat = fmt
+            guard let d = f.date(from: s) else { continue }
+            if fmt == "h:mm a" {   // time only: today, or tomorrow if that has passed
+                var cal = Calendar(identifier: .gregorian); cal.timeZone = timeZone
+                let c = cal.dateComponents([.hour, .minute], from: d)
+                guard let t = cal.date(bySettingHour: c.hour ?? 0, minute: c.minute ?? 0, second: 0, of: now) else { continue }
+                return t > now ? t : t.addingTimeInterval(86_400)
+            }
+            return d
+        }
+        return fallback
     }
 }
 

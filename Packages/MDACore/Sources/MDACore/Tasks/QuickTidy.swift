@@ -166,7 +166,7 @@ public struct QuickTidyJob: JobHandler {
     public init(db: AppDatabase, runner: LLMRunner) { self.db = db; self.runner = runner }
 
     public func handle(_ job: Job) async throws -> String? {
-        let (entries, spheres, facts, steps, recent) = try await db.writer.read { db in
+        let (pending, spheres, facts, steps, recent) = try await db.writer.read { db in
             let entries = try Entry.fetchAll(db, sql: """
                 SELECT * FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies) ORDER BY created_at LIMIT 20
                 """)
@@ -178,7 +178,15 @@ public struct QuickTidyJob: JobHandler {
                 """).map { QuickTidy.StepRef(id: $0["id"], sphere_id: $0["sphere_id"], text: $0["text"]) }
             return (entries, spheres, facts, steps, try Self.recentTime(db, now: Date(), spheres: spheres))
         }
-        guard !entries.isEmpty else { return "nothing to tidy" }
+        guard !pending.isEmpty else { return "nothing to tidy" }
+        // Codex out of quota but text can go to DeepSeek: tidy the plain-text entries now; images and links
+        // (they need codex: image input, reading the page) stay untidied and are queued again on resume.
+        var entries = pending
+        if !runner.canRun(tier: QuickTidy.tier, needsPrimary: true), runner.canRun(tier: QuickTidy.tier, needsPrimary: false) {
+            let text = entries.filter { $0.imagePath == nil && $0.url == nil }
+            if text.isEmpty { return "\(entries.count) image/link entries wait for codex" }
+            entries = text
+        }
         // Upload copies: long edge ≤ 1280 px, JPEG, next to the original (original never leaves the Mac).
         var uploads: [String] = []
         var index: [String: Int] = [:]

@@ -631,8 +631,8 @@ public struct DaydreamStepJob: JobHandler {
             }
             if let next = try await nextPayload(after: p, run: run) { try await Self.enqueue(queue, next) }
             return "\(p.key): \(summary) (\(ms / 1000)s)"
-        } catch LLMError.paused {
-            throw LLMError.paused
+        } catch let e as LLMError where e.isDeferral {
+            throw e   // paused / waiting for quota: the run stays open and the step runs later
         } catch {
             let maxAttempts = try await db.writer.read { db in
                 try Int.fetchOne(db, sql: "SELECT max_attempts FROM jobs WHERE id = ?", arguments: [job.id]) ?? 2
