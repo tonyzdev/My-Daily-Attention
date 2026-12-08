@@ -15,6 +15,8 @@ public enum AppPaths {
     public static var llmArchiveDir: URL { supportDir.appendingPathComponent("llm_calls", isDirectory: true) }
     public static var screenshotsDir: URL { supportDir.appendingPathComponent("screenshots", isDirectory: true) }
     public static var inboxDir: URL { supportDir.appendingPathComponent("inbox", isDirectory: true) }
+    /// Phone images that couldn't be decoded, kept as received (so nothing sent is silently lost).
+    public static var phoneQuarantineDir: URL { supportDir.appendingPathComponent("phone-quarantine", isDirectory: true) }
     /// The App's own temp dir; codex runs with its cwd here, never in a user project.
     public static var codexWorkDir: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("MyDailyAttention-codex", isDirectory: true)

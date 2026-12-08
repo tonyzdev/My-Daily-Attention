@@ -1,0 +1,23 @@
+{
+  "name": "mda-phone-relay",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --format=esm --minify --target=safari16 --outfile=public/app.js",
+    "dev": "npm run build && node dev/server.js",
+    "test": "node --test dev/"
+  },
+  "type": "module",
+  "dependencies": {
+    "@upstash/redis": "^1.41.1",
+    "@vercel/blob": "^2.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}
