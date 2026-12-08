@@ -45,6 +45,8 @@ public struct SphereCard: Sendable, Equatable, Identifiable {
     public var doneSteps: [DoneStep] = []
     /// This line's continuous stretches today in time order (same streaks as "最长连续段"), seconds each.
     public var runSeconds: [Double] = []
+    /// Part of `actualSeconds` that came from claiming earlier time ("含追溯 42m").
+    public var claimedSeconds: Double = 0
 }
 
 public struct DoneStep: Sendable, Equatable, Identifiable {
@@ -186,6 +188,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     public static let completedShown = 10
     public var inbox: [InboxRow] = []
     public var upcoming: [ReminderItem] = []
+    /// Today's open "this earlier time may belong to the new line" suggestions (active lines only).
+    public var claims: [ClaimSuggestion] = []
 }
 
 public enum TodayReader {
@@ -225,6 +229,9 @@ public enum TodayReader {
     public static func precedence(_ producer: String) -> Int {
         switch producer { case "user": 3; case "daydream": 2; case "ai_quick": 1; default: 0 }
     }
+    /// A line claim the user confirmed (认领) ranks above every other ai_quick pass, however much newer (a later
+    /// keyframe or subtitle batch can't take the time back), and below daydream and user edits.
+    static func rank(_ d: DerivRow) -> Double { Double(precedence(d.producer)) + (d.coversRunsOnly && d.producer == "ai_quick" ? 0.5 : 0) }
 
     public struct RunRow: Sendable, Equatable, Codable {
         public var id: String
@@ -243,15 +250,19 @@ public enum TodayReader {
     public struct DerivRow: Sendable, Equatable {
         public var id: String; public var producer: String; public var createdAt: Double
         public var scopeStart: Double; public var scopeEnd: Double
-        public init(id: String, producer: String, createdAt: Double, scopeStart: Double, scopeEnd: Double) {
+        /// A line claim: it owns only the stretches it wrote, not its whole scope (the gaps between them
+        /// keep their earlier attribution).
+        public var coversRunsOnly = false
+        public init(id: String, producer: String, createdAt: Double, scopeStart: Double, scopeEnd: Double, coversRunsOnly: Bool = false) {
             self.id = id; self.producer = producer; self.createdAt = createdAt; self.scopeStart = scopeStart; self.scopeEnd = scopeEnd
+            self.coversRunsOnly = coversRunsOnly
         }
     }
 
     /// Effective attribution: higher-precedence (then newer) derivations own their scope; older ones
     /// only fill what is not yet covered. Nothing is deleted — superseded rows just aren't shown.
     public static func resolveRuns(_ derivs: [DerivRow], _ runs: [RunRow]) -> [(RunRow, String)] {
-        let ordered = derivs.sorted { (precedence($0.producer), $0.createdAt) > (precedence($1.producer), $1.createdAt) }
+        let ordered = derivs.sorted { (rank($0), $0.createdAt) > (rank($1), $1.createdAt) }
         let byDeriv = Dictionary(grouping: runs, by: \.derivationId)
         var covered: [Interval] = []
         var out: [(RunRow, String)] = []
@@ -264,7 +275,8 @@ public enum TodayReader {
                     out.append((c, d.producer))
                 }
             }
-            covered.append(Interval(d.scopeStart, d.scopeEnd))
+            if d.coversRunsOnly { covered += (byDeriv[d.id] ?? []).map { Interval($0.start, $0.end) } }
+            else { covered.append(Interval(d.scopeStart, d.scopeEnd)) }
         }
         return out.sorted { $0.0.start < $1.0.start }
     }
@@ -289,6 +301,33 @@ public enum TodayReader {
         }
         if let c = cur { out.append(.init(start: .init(timeIntervalSince1970: c.start), end: .init(timeIntervalSince1970: c.end), sphereId: c.sphere)) }
         return out
+    }
+
+    /// Stored attribution for [from, to): derivations in effect (undone line claims left out) and the
+    /// resolved runs clipped to the range, with their producer.
+    public static func storedResolved(_ db: Database, from: Double, to: Double) throws -> ([DerivRow], [(RunRow, String)]) {
+        let derivs = try Row.fetchAll(db, sql: """
+            SELECT id, producer, created_at, scope_start, scope_end, note FROM derivations
+            WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ? AND \(LineClaims.inEffectSQL("derivations"))
+            """, arguments: [to, from]).map {
+                DerivRow(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"],
+                         scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"],
+                         coversRunsOnly: ($0["note"] as String?)?.hasPrefix(LineClaims.notePrefix) ?? false)
+            }
+        guard !derivs.isEmpty else { return ([], []) }
+        let marks = databaseQuestionMarks(count: derivs.count)
+        let runs = try Row.fetchAll(db, sql: """
+            SELECT * FROM attributed_runs WHERE derivation_id IN (\(marks)) AND end_at > ? AND start_at < ?
+            """, arguments: StatementArguments(derivs.map(\.id) + [from, to])).map {
+                RunRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"],
+                       sphereId: $0["sphere_id"], isSwitch: ($0["is_switch"] as Int? ?? 0) != 0, label: $0["label"])
+            }
+        let resolved: [(RunRow, String)] = resolveRuns(derivs, runs).compactMap { pair in
+            var (r, p) = pair
+            r.start = max(r.start, from); r.end = min(r.end, to)
+            return r.end > r.start ? (r, p) : nil
+        }
+        return (derivs, resolved)
     }
 
     // MARK: Snapshot
@@ -339,30 +378,10 @@ public enum TodayReader {
         }.map(block)).sorted { $0.start < $1.start }
 
         // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
-        let derivs = try Row.fetchAll(db, sql: """
-            SELECT id, producer, created_at, scope_start, scope_end FROM derivations
-            WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ?
-            """, arguments: [d1.unix, d0.unix]).map {
-                DerivRow(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"],
-                         scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"])
-            }
-        var runs: [RunRow] = []
-        if !derivs.isEmpty {
-            let marks = databaseQuestionMarks(count: derivs.count)
-            runs = try Row.fetchAll(db, sql: """
-                SELECT * FROM attributed_runs WHERE derivation_id IN (\(marks)) AND end_at > ? AND start_at < ?
-                """, arguments: StatementArguments(derivs.map(\.id) + [d0.unix, nowU])).map {
-                    RunRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"],
-                           sphereId: $0["sphere_id"], isSwitch: ($0["is_switch"] as Int? ?? 0) != 0, label: $0["label"])
-                }
-        }
-        var resolved: [(RunRow, String)] = resolveRuns(derivs, runs).compactMap { pair in
-            var (r, p) = pair
-            r.start = max(r.start, d0.unix); r.end = min(r.end, nowU)
-            return r.end > r.start ? (r, p) : nil
-        }
+        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: nowU)
+        var resolved = storedRuns
         // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
-        let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" }.map(\.scopeEnd).max() ?? d0.unix)
+        let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
         if tailFrom < nowU {
             resolved += try RuleAttribution.runs(db, from: tailFrom, to: nowU).map { ($0, "rule_live") }
         }
@@ -410,6 +429,7 @@ public enum TodayReader {
             if let e = d.saidEntryID { doneByEntry[e, default: []].append(d) }
         }
 
+        let claimDerivs = Set(derivs.filter(\.coversRunsOnly).map(\.id))
         func card(_ s: Sphere) -> SphereCard {
             SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id,
                        nextStep: s.status == .archived ? nil : nextStep[s.id], nextStepID: s.status == .archived ? nil : nextStepID[s.id],
@@ -417,7 +437,8 @@ public enum TodayReader {
                        actualSeconds: work.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end - $1.start },
                        longestRunSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
                        switchAways: aways[s.id] ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [],
-                       runSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) })
+                       runSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) },
+                       claimedSeconds: work.filter { $0.sphereId == s.id && claimDerivs.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start })
         }
         let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
         let dayLines = allSpheres.filter { $0.status != .active }.map(card)
@@ -511,6 +532,7 @@ public enum TodayReader {
         snap.runs = effective
         snap.dayLines = dayLines
         snap.checks = checks
+        snap.claims = try LineClaims.suggestions(db, dayStart: d0, activeIDs: Set(active.map(\.id)))
         let done = allSpheres.filter { $0.completedAt != nil }.sorted { $0.completedAt! > $1.completedAt! }
         snap.completedCount = done.count
         snap.completed = done.prefix(TodaySnapshot.completedShown).map {

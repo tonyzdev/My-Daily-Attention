@@ -28,6 +28,7 @@ public final class AppCore: Sendable {
         await queue.register(SubtitleAttributionJob.kind, SubtitleAttributionJob(db: db, runner: runner, queue: queue))
         await queue.register(KeyframeJob.kind, KeyframeJob(db: db, runner: runner))
         await queue.register(ScreenshotCleanupJob.kind, ScreenshotCleanupJob(db: db))
+        await queue.register(LineClaimJob.kind, LineClaimJob(db: db, runner: runner))
         await queue.register(DaydreamStepJob.kind, DaydreamStepJob(db: db, runner: runner, queue: queue))
         self.screenshots = ScreenshotPipeline(db: db)
 
@@ -88,6 +89,18 @@ public final class AppCore: Sendable {
     }
 
     public var spheres: SphereStore { SphereStore(db) }
+
+    /// A line just became active (confirmed, brought back, reopened): look for earlier time of today that may be its.
+    public func checkClaims(for sphereID: String) async throws {
+        // One check per line at a time: a queued one absorbs this (dedupe); a running one has already read the
+        // stretches, so a second check now would only ask about the same ones again (a second LLM call).
+        let key = "\(LineClaimJob.kind):\(sphereID)"
+        if try await db.writer.read({ try Bool.fetchOne($0, sql: "SELECT EXISTS(SELECT 1 FROM jobs WHERE dedupe_key = ? AND status = 'running')", arguments: [key]) }) == true {
+            return
+        }
+        try await queue.enqueue(kind: LineClaimJob.kind, priority: .paste, payload: try JSON.string(LineClaimJob.Payload(sphereID: sphereID)),
+                                dedupeKey: "\(LineClaimJob.kind):\(sphereID)")
+    }
 
     /// Inbox: append a raw entry and arm the paste debounce.
     @discardableResult
