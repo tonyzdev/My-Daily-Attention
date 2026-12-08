@@ -166,8 +166,11 @@ struct RightColumn: View {
     let model: AppModel
     let snap: TodaySnapshot
     @AppStorage("widget.barLegendSeen") private var legendSeen = false
-    /// Cards whose middle is below the visible part of the list (the overflow cue).
-    @State private var below = 0
+    /// Bottom edge of the visible part of the card list (for the "下面还有 N 条" cue).
+    @State private var scrollBottom: CGFloat = .infinity
+    /// Natural heights of the scrolling parts, so each takes no more than its content.
+    @State private var cardsH: CGFloat = 0
+    @State private var checksH: CGFloat = 0
     var body: some View {
         // Record of the viewed day (follows the left timeline); proposals, checks, shelf and paste box are "now".
         let day = model.timelineSnapshot(today: snap)
@@ -175,11 +178,20 @@ struct RightColumn: View {
         let cards = Self.cards(day: day, off: off)
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
         // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
+        // Any day: on another day (or for a step whose card isn't in view) the slot goes to the top of the list.
         let slot: (index: Int, color: String, offer: AppModel.UndoOffer)? = {
-            guard off == 0, let u = model.undo, case let .card(i, color) = u.place else { return nil }
-            return (min(i, cards.count), color, u)
+            guard let u = model.undo else { return nil }
+            switch u.place {
+            case let .card(i, color): return (off == 0 ? min(i, cards.count) : 0, color, u)
+            case let .step(id):
+                return cards.contains { $0.doneSteps.contains { $0.id == id } } ? nil : (0, "s3", u)
+            }
         }()
         let rows = cards.count + (slot == nil ? 0 : 1)
+        // Cards whose middle is below the visible part of the list (the undo slot isn't a card). Derived on every
+        // render, so it is right after a card is archived even though the scroll position didn't move.
+        let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
+        let below = (0..<rows).filter { $0 != slot?.index && CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > scrollBottom + 0.5 }.count
         // Two groups and one gap between them: stats → cards → checks/proposals at the top; folds → log → paste box
         // at the bottom. An open fold list grows upward into the gap.
         VStack(alignment: .leading, spacing: Space.s3) {
@@ -217,25 +229,37 @@ struct RightColumn: View {
                     .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
                 }
                 .scrollIndicators(.automatic)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, bottom in
-                    let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
-                    below = cards.indices.filter { CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > bottom + 0.5 }.count
-                }
-                .frame(maxHeight: rows > WidgetGrid.cardsShown ? Self.peekHeight : nil)
-                .fixedSize(horizontal: false, vertical: rows <= WidgetGrid.cardsShown)
-                .layoutPriority(1)
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
+                // Natural height up to three and a half cards; in a short window it gives way last (scrolls).
+                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight),
+                       maxHeight: min(cardsH, rows > WidgetGrid.cardsShown ? Self.peekHeight : .infinity))
             }
+            .layoutPriority(3)   // on the stack the column sees: cards give way last
             if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
-            // Natural height always: an open fold list scrolls rather than squeeze these.
-            ForEach(snap.checks) { CheckRow(model: model, check: $0).fixedSize(horizontal: false, vertical: true) }
-            ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0).fixedSize(horizontal: false, vertical: true) }
+            // Checks and proposals: natural height while there's room; in a short window they scroll (after the log
+            // has given up rows) so the paste box is never cut.
+            if !snap.checks.isEmpty || !snap.proposed.isEmpty {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        ForEach(snap.checks) { CheckRow(model: model, check: $0) }
+                        ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in checksH = h }
+                .frame(minHeight: min(checksH, 48), maxHeight: checksH)
+                .layoutPriority(2)
+            }
             Spacer(minLength: 0)   // the only blank area in the column
             ShelfBar(model: model, snap: snap, isToday: off == 0)
-                .layoutPriority(1)   // an open list takes the gap first; past that it scrolls
+                .layoutPriority(1)   // an open list takes the gap; past that it scrolls (≥ 2 rows) before the log shrinks
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
+                .layoutPriority(1.5)   // the log gives up rows before checks scroll; the paste box itself never shrinks
         }
         .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -471,7 +495,7 @@ struct SphereCardView: View {
             }
             .frame(height: 16)
             Group {
-                if isToday, let d = undoneStep {
+                if let d = undoneStep {
                     // Just ticked: the step stays on its row with 撤销 until the offer lapses.
                     DoneStepRow(step: d, color: c) { model.performUndo() }.transition(.opacity)
                 } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
@@ -638,10 +662,19 @@ struct FoldLabel: View {
     let count: Int
     let isOpen: Bool
     var dot: Color? = nil
+    /// "下一个 17:30" for reminders: shown when the chip is wide enough, else only in the tooltip.
+    var detail: String? = nil
     var body: some View {
         HStack(spacing: Space.s1) {
             if let dot { Circle().fill(dot).frame(width: 4, height: 4) }
-            Text(title)
+            if let detail {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(title) · \(detail)").lineLimit(1)
+                    Text(title)
+                }
+            } else {
+                Text(title)
+            }
             Text("\(count)").font(Theme.num(.caption, .medium))
                 .padding(.horizontal, Space.s1)
                 .background(Capsule().fill(Color.white.opacity(isOpen ? 0.14 : 0.07)))
@@ -695,7 +728,7 @@ struct ShelfBar: View {
             if open != .none {
                 ScrollView(.vertical) { VStack(alignment: .leading, spacing: 0) { list } }
                     .scrollIndicators(.automatic)
-                    .frame(maxHeight: CGFloat(listRows) * Self.rowH)
+                    .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
                     .transition(.opacity)
             }
             HStack(spacing: Space.s2) {
@@ -704,12 +737,13 @@ struct ShelfBar: View {
                 }
                 segment(.completed, "已完成", snap.completedCount)
                 segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
-                segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0)
+                segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0,
+                        detail: isToday ? snap.upcoming.first.map { Fmt.when($0.due, now: snap.now) } : nil)
             }
             .lineLimit(1)
         }
         .font(Theme.font(.body)).foregroundStyle(Theme.faint)
-        .onChange(of: count(open)) { _, n in if n == 0 { open = .none } }
+        .onChange(of: count(open)) { _, n in if n == 0, isToday { open = .none } }   // another day: keep the choice
     }
 
     static let rowH: CGFloat = 24
@@ -796,13 +830,14 @@ struct ShelfBar: View {
         }
     }
 
-    private func segment(_ o: Open, _ title: String, _ n: Int, dot: Color? = nil, onOpen: (() -> Void)? = nil) -> some View {
+    private func segment(_ o: Open, _ title: String, _ n: Int, dot: Color? = nil, detail: String? = nil, onOpen: (() -> Void)? = nil) -> some View {
         Button {
             open = open == o ? .none : o
             if open == o { onOpen?() }
         } label: {
-            FoldLabel(title: title, count: n, isOpen: open == o, dot: dot)
+            FoldLabel(title: title, count: n, isOpen: open == o, dot: dot, detail: detail)
         }
+        .help(detail.map { "下一个 \($0)" } ?? "")
         .buttonStyle(.plain).disabled(n == 0)
     }
 
@@ -822,58 +857,69 @@ struct CaptureArea: View {
     var isToday = true
     @State private var pulse = false
     @State private var draft = ""
+    @State private var logH: CGFloat = 0
     static let timeW: CGFloat = WidgetGrid.textX - Space.s1
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -Space.margin).padding(.bottom, Space.s2)
-            if !isToday, day.recent.isEmpty {
-                Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-            }
-            ForEach(day.recent.reversed()) { r in
-                HStack(spacing: Space.s1) {
-                    // Condensed digits so "15:06" fits the 28pt column and the text lands on 220.
-                    Text(Fmt.hm(r.at)).font(Theme.num(.caption).width(.condensed)).foregroundStyle(Theme.faint)
-                        .lineLimit(1).frame(width: Self.timeW, alignment: .leading)
-                    if let d = r.completed.first {
-                        // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
-                        Text("✓ 完成「\(d.text)」").foregroundStyle(Theme.sphere("s3")).lineLimit(1)
-                        Spacer(minLength: Space.s1)
-                        if isToday, r.completed.count == 1 {
-                            Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
+            // The log keeps the newest rows in view and gives up older ones when the window is short.
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    if !isToday, day.recent.isEmpty {
+                        Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+                    }
+                    ForEach(day.recent.reversed()) { r in
+                        HStack(spacing: Space.s1) {
+                            // Condensed digits so "15:06" fits the 28pt column and the text lands on 220.
+                            Text(Fmt.hm(r.at)).font(Theme.num(.caption).width(.condensed)).foregroundStyle(Theme.faint)
+                                .lineLimit(1).frame(width: Self.timeW, alignment: .leading)
+                            if let d = r.completed.first {
+                                // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
+                                Text("✓ 完成「\(d.text)」").foregroundStyle(Theme.sphere("s3")).lineLimit(1)
+                                Spacer(minLength: Space.s1)
+                                if isToday, r.completed.count == 1 {
+                                    Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                                }
+                            } else {
+                                if let label = IntentText.label(r.intents) {
+                                    Text(label).foregroundStyle(IntentText.color(r.intents)).fixedSize()
+                                }
+                                if let n = r.sphereName {
+                                    Text("→「\(n)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")").foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                                } else if r.inInbox {
+                                    Text("→ 收集箱").foregroundStyle(Theme.dim).fixedSize()
+                                } else if r.intents.isEmpty {
+                                    Text("→ 未归线").foregroundStyle(Theme.dim).fixedSize()
+                                }
+                                Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
+                                if let t = r.remindAt { Text("⏰ \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.sphere("s4")).fixedSize() }
+                                if let t = r.dueAt { Text("截止 \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.now.opacity(0.85)).fixedSize() }
+                                if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
+                            }
                         }
-                    } else {
-                        if let label = IntentText.label(r.intents) {
-                            Text(label).foregroundStyle(IntentText.color(r.intents)).fixedSize()
+                        .font(Theme.font(.caption))
+                        if let a = r.answer {
+                            // A question gets its answer right under it, on the 220 line.
+                            Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
+                                .fixedSize(horizontal: false, vertical: true).padding(.leading, WidgetGrid.textX)
                         }
-                        if let n = r.sphereName {
-                            Text("→「\(n)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")").foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                        } else if r.inInbox {
-                            Text("→ 收集箱").foregroundStyle(Theme.dim).fixedSize()
-                        } else if r.intents.isEmpty {
-                            Text("→ 未归线").foregroundStyle(Theme.dim).fixedSize()
+                    }
+                    if snap.untidied > 0 {
+                        HStack(spacing: Space.s1) {
+                            Circle().fill(Theme.sphere("s4")).frame(width: 8, height: 8).opacity(pulse ? 0.3 : 1)
+                                .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
+                                .frame(width: Self.timeW, alignment: .leading)
+                            Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
+                                .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                         }
-                        Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
-                        if let t = r.remindAt { Text("⏰ \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.sphere("s4")).fixedSize() }
-                        if let t = r.dueAt { Text("截止 \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.now.opacity(0.85)).fixedSize() }
-                        if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
                     }
                 }
-                .font(Theme.font(.caption))
-                if let a = r.answer {
-                    // A question gets its answer right under it, on the 220 line.
-                    Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true).padding(.leading, WidgetGrid.textX)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if snap.untidied > 0 {
-                HStack(spacing: Space.s1) {
-                    Circle().fill(Theme.sphere("s4")).frame(width: 8, height: 8).opacity(pulse ? 0.3 : 1)
-                        .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
-                        .frame(width: Self.timeW, alignment: .leading)
-                    Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
-                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(.bottom)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in logH = h }
+            .frame(maxHeight: logH)
             if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.now).lineLimit(2) }
             TextField(isToday ? "粘贴想法、链接、图片，或写「…做完了」 ⌘V" : "粘贴到今天…  ⌘V", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...4)

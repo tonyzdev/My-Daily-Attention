@@ -30,7 +30,7 @@ final class WidgetPanel: NSPanel {
         isReleasedWhenClosed = false
         // All desktops; stays put during Mission Control / Show Desktop; not in ⌘` cycling.
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        minSize = NSSize(width: 400, height: 460)
+        minSize = NSSize(width: 528, height: 460)   // narrower squeezes the bars to 0 and clips the fold chips
     }
     override var canBecomeKey: Bool { true }   // typing + ⌘V into the widget
     var onPaste: (() -> Void)?
@@ -88,7 +88,7 @@ final class WidgetController {
             panel.setFrame(NSRect(x: f.minX, y: f.maxY - Self.miniSize.height, width: Self.miniSize.width, height: Self.miniSize.height), display: true, animate: true)
         } else if !collapsed, let f = expandedFrame {
             expandedFrame = nil
-            panel.minSize = NSSize(width: 400, height: 460)
+            panel.minSize = NSSize(width: 528, height: 460)   // narrower squeezes the bars to 0 and clips the fold chips
             panel.setFrame(f, display: true, animate: true)
             panel.setFrameAutosaveName(Self.autosaveName)
         }
