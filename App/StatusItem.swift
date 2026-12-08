@@ -288,10 +288,17 @@ private struct DeepSeekKeyRow: View {
                 Text("已存入钥匙串").foregroundStyle(.secondary)
                 Button("更换") { model.forgetDeepSeekKey() }.buttonStyle(.borderless)
             } else {
-                SecureField("粘贴 key", text: $draft).textFieldStyle(.roundedBorder).frame(width: 150)
-                    .onSubmit { model.saveDeepSeekKey(draft); draft = "" }
+                SecureField("粘贴 key", text: $draft).textFieldStyle(.roundedBorder).frame(width: 110)
+                    .onSubmit { save() }
+                Button("保存") { save() }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        // Pasted but not saved, then the section closes: keep it rather than drop it.
+        .onDisappear { save() }
+    }
+    private func save() {
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        model.saveDeepSeekKey(draft); draft = ""
     }
 }
 
@@ -326,11 +333,17 @@ private struct PhoneSettings: View {
                 Text("已存入钥匙串").foregroundStyle(.secondary)
                 Button("更换") { relay.forgetToken() }.buttonStyle(.borderless)
             } else {
-                SecureField("粘贴口令", text: $draftToken).textFieldStyle(.roundedBorder).frame(width: 150)
-                    .onSubmit { relay.saveToken(draftToken); draftToken = "" }
+                SecureField("粘贴口令", text: $draftToken).textFieldStyle(.roundedBorder).frame(width: 110)
+                    .onSubmit { saveToken() }
+                Button("保存") { saveToken() }.disabled(draftToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .onDisappear { saveToken() }
         Text("手机上把截图、文字、链接发到这个地址，会像粘贴一样进来。").font(.caption).foregroundStyle(.secondary)
+    }
+    private func saveToken() {
+        guard !draftToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        relay.saveToken(draftToken); draftToken = ""
     }
 }
 
