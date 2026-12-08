@@ -260,9 +260,39 @@ struct ProposalRow: View {
 struct MiniButton: ButtonStyle {
     var color: Color
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(Theme.font(.caption)).foregroundStyle(color)
-            .padding(.horizontal, 6).padding(.vertical, 1.5)
-            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.15 : 0.07)))
+        Body(label: configuration.label, color: color, pressed: configuration.isPressed)
+    }
+    /// Hover: brighter text and fill, pointing-hand cursor, so it reads as clickable.
+    private struct Body<L: View>: View {
+        let label: L
+        let color: Color
+        let pressed: Bool
+        @State private var hover = false
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
+            let on = hover && enabled
+            label.font(Theme.font(.caption)).foregroundStyle(on ? Theme.ink : color)
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(Capsule().fill(Color.white.opacity(pressed ? 0.2 : on ? 0.14 : 0.07)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0.18 : 0), lineWidth: 1))
+                .contentShape(Capsule())
+                .onHover { hover = $0 }
+                .pointerStyle(enabled ? .link : nil)
+                .animation(.easeOut(duration: 0.12), value: on)
+        }
+    }
+}
+
+/// Hover feedback for plain text buttons (fold toggles): faint fill + pointing hand.
+struct HoverHighlight: ViewModifier {
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+    func body(content: Content) -> some View {
+        content
+            .background(Capsule().fill(Color.white.opacity(hover && enabled ? 0.06 : 0)))
+            .onHover { hover = $0 }
+            .pointerStyle(enabled ? .link : nil)
+            .animation(.easeOut(duration: 0.12), value: hover)
     }
 }
 
@@ -453,35 +483,67 @@ struct PlanActualBar: View {
     }
 }
 
+/// "搁置 1 ›    已完成 2 ›": two separate toggles. Shelved lines are paused (换上 brings one back);
+/// completed lines are history (重新打开 undoes a completion).
+/// One fold toggle: "搁置 [1] ›". Count in a badge, one chevron that turns down when open,
+/// and the open one is highlighted, so it's clear which list is showing.
+struct FoldLabel: View {
+    let title: String
+    let count: Int
+    let isOpen: Bool
+    var note: String? = nil
+    var noteColor: Color = Theme.faint
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title)
+            Text("\(count)").font(Theme.num(.caption, .medium))
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(Capsule().fill(Color.white.opacity(isOpen ? 0.14 : 0.07)))
+            if let note { Text(note).font(Theme.font(.caption)).foregroundStyle(noteColor) }
+            if count > 0 {
+                // Only the rotation is animated: a view-wide .animation also animated the badge and chevron's
+                // position when the list opening pushed this row up, so they trailed behind the text.
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    .animation(.easeOut(duration: 0.15)) { $0.rotationEffect(.degrees(isOpen ? 90 : 0)) }
+            }
+        }
+        .foregroundStyle(isOpen ? Theme.ink : (count > 0 ? Theme.dim : Theme.faint))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Capsule().fill(Color.white.opacity(isOpen ? 0.06 : 0)))
+        .modifier(HoverHighlight())
+        .contentShape(Capsule())
+    }
+}
+
 struct ParkedLine: View {
     let model: AppModel
     let snap: TodaySnapshot
-    @State private var open = false
+    private enum Open { case none, shelved, completed }
+    @State private var open = Open.none
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Rectangle().fill(Theme.line).frame(height: 1).padding(.bottom, 3)
-            Button {
-                open.toggle()
-                if open { model.markShelvedSeen() }
-            } label: {
-                HStack(spacing: 0) {
-                    Text("搁置：")
-                    if snap.shelved.isEmpty { Text("无") }
-                    ForEach(Array(snap.shelved.enumerated()), id: \.element.id) { i, s in
-                        if i > 0 { Text(" · ") }
-                        Text(s.name)
-                        if s.unseen > 0 { Text(" \(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.num(.caption)) }
-                    }
-                    if !snap.shelved.isEmpty { Text(open ? "  ▾" : "  ›") }
-                    if snap.completedCount > 0 { Text("   已完成 \(snap.completedCount)") }
+            HStack(spacing: 8) {
+                Button {
+                    open = open == .shelved ? .none : .shelved
+                    if open == .shelved { model.markShelvedSeen() }
+                } label: {
+                    let unseen = snap.shelved.reduce(0) { $0 + $1.unseen }
+                    FoldLabel(title: "搁置", count: snap.shelved.count, isOpen: open == .shelved,
+                              note: unseen > 0 ? "新 \(unseen)" : nil, noteColor: Theme.sphere("s4"))
                 }
-                .lineLimit(1).contentShape(Rectangle())
+                .buttonStyle(.plain).disabled(snap.shelved.isEmpty)
+                Button { open = open == .completed ? .none : .completed } label: {
+                    FoldLabel(title: "已完成", count: snap.completedCount, isOpen: open == .completed)
+                }
+                .buttonStyle(.plain).disabled(snap.completedCount == 0)
             }
-            .buttonStyle(.plain).disabled(snap.shelved.isEmpty)
-            if open {
+            .lineLimit(1)
+            if open == .shelved {
                 ForEach(snap.shelved) { s in
                     HStack(spacing: 6) {
                         Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
+                        if s.unseen > 0 { Text("\(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.num(.caption)) }
                         Spacer()
                         if snap.active.count < SphereStore.maxActive {
                             Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
@@ -496,8 +558,24 @@ struct ParkedLine: View {
                     .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(4) }
                 }
             }
+            if open == .completed {
+                ForEach(snap.completed) { c in
+                    HStack(spacing: 6) {
+                        Text(Fmt.md(c.completedAt)).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
+                        Text(c.name).foregroundStyle(Theme.dim).lineLimit(1)
+                        Spacer()
+                        Button("重新打开") { model.reopenSphere(c.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                    }
+                    .padding(.leading, 10)
+                }
+                if snap.completedCount > snap.completed.count {
+                    Text("只列最近 \(snap.completed.count) 条").font(Theme.font(.caption)).foregroundStyle(Theme.faint).padding(.leading, 10)
+                }
+            }
         }
         .font(Theme.font(.body)).foregroundStyle(Theme.faint)
+        .onChange(of: snap.shelved.isEmpty) { _, empty in if empty, open == .shelved { open = .none } }
+        .onChange(of: snap.completedCount) { _, n in if n == 0, open == .completed { open = .none } }
     }
 }
 
@@ -527,13 +605,12 @@ struct InboxLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button { open.toggle() } label: {
-                HStack(spacing: 0) {
-                    Text("收集箱 \(snap.inbox.count)")
+                HStack(spacing: 8) {
+                    FoldLabel(title: "收集箱", count: snap.inbox.count, isOpen: open)
                     if !snap.upcoming.isEmpty {
-                        Text("   提醒 \(snap.upcoming.count)")
-                        if let next = snap.upcoming.first { Text(" · 下一个 \(Fmt.when(next.due, now: snap.now))").foregroundStyle(Theme.faint) }
+                        Text("提醒 \(snap.upcoming.count)" + (snap.upcoming.first.map { " · 下一个 \(Fmt.when($0.due, now: snap.now))" } ?? ""))
+                            .foregroundStyle(Theme.faint)
                     }
-                    Text(open ? "  ▾" : "  ›")
                 }
                 .lineLimit(1).contentShape(Rectangle())
             }

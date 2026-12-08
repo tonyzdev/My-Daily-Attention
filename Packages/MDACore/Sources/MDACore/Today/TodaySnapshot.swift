@@ -108,6 +108,13 @@ public struct ReminderItem: Sendable, Equatable, Identifiable {
     public var due: Date
 }
 
+/// A finished line (archived with completed_at): history, can be reopened.
+public struct CompletedSphere: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var completedAt: Date
+}
+
 public struct ShelvedSphere: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
@@ -174,6 +181,9 @@ public struct TodaySnapshot: Sendable, Equatable {
     /// Open "is this line over?" checks (current state, not per day).
     public var checks: [SphereCheck] = []
     public var completedCount: Int = 0
+    /// Most recently completed lines first (at most `completedShown`).
+    public var completed: [CompletedSphere] = []
+    public static let completedShown = 10
     public var inbox: [InboxRow] = []
     public var upcoming: [ReminderItem] = []
 }
@@ -501,7 +511,11 @@ public enum TodayReader {
         snap.runs = effective
         snap.dayLines = dayLines
         snap.checks = checks
-        snap.completedCount = allSpheres.filter { $0.completedAt != nil }.count
+        let done = allSpheres.filter { $0.completedAt != nil }.sorted { $0.completedAt! > $1.completedAt! }
+        snap.completedCount = done.count
+        snap.completed = done.prefix(TodaySnapshot.completedShown).map {
+            CompletedSphere(id: $0.id, name: $0.name, completedAt: Date(timeIntervalSince1970: $0.completedAt!))
+        }
         return snap
     }
 }
