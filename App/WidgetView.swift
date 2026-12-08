@@ -157,6 +157,7 @@ struct RightColumn: View {
             ForEach(snap.checks) { CheckRow(model: model, check: $0) }
             ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
             ParkedLine(model: model, snap: snap)
+            if off == 0, !snap.inbox.isEmpty || !snap.upcoming.isEmpty { InboxLine(model: model, snap: snap) }
             Spacer(minLength: 0)
             if let u = model.undo {
                 UndoBar(offer: u) { model.performUndo() }
@@ -500,6 +501,77 @@ struct ParkedLine: View {
     }
 }
 
+/// How a paste's intents read in one word ("待办·提醒").
+enum IntentText {
+    static func label(_ raw: [String]) -> String? {
+        let xs = raw.compactMap(QuickTidy.Intent.init(rawValue:))
+        guard !xs.isEmpty else { return nil }
+        // "在做" alongside something else says nothing extra.
+        let shown = xs.count > 1 ? xs.filter { $0 != .log } : xs
+        return shown.prefix(2).map(\.label).joined(separator: "·")
+    }
+    static func color(_ raw: [String]) -> Color {
+        let xs = Set(raw.compactMap(QuickTidy.Intent.init(rawValue:)))
+        if xs.contains(.remind) || xs.contains(.deadline) { return Theme.sphere("s4") }
+        if xs.contains(.todo) { return Theme.sphere("s3") }
+        if xs.contains(.question) || xs.contains(.preference) { return Theme.sphere("s2") }
+        return Theme.dim
+    }
+}
+
+/// "收集箱 2 · 提醒 1 ›": pastes with no clear line, and reminders/deadlines still ahead.
+struct InboxLine: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    @AppStorage("widget.inbox.open") private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 0) {
+                    Text("收集箱 \(snap.inbox.count)")
+                    if !snap.upcoming.isEmpty {
+                        Text("   提醒 \(snap.upcoming.count)")
+                        if let next = snap.upcoming.first { Text(" · 下一个 \(Fmt.when(next.due, now: snap.now))").foregroundStyle(Theme.faint) }
+                    }
+                    Text(open ? "  ▾" : "  ›")
+                }
+                .lineLimit(1).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ForEach(snap.upcoming) { r in
+                    HStack(spacing: 6) {
+                        Text(r.kind == "deadline" ? "截止" : "⏰").foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4"))
+                        Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                        Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
+                        Spacer()
+                        Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                    }
+                    .padding(.leading, 10)
+                }
+                ForEach(snap.inbox) { e in
+                    HStack(spacing: 6) {
+                        if let l = IntentText.label(e.intents) { Text(l).foregroundStyle(IntentText.color(e.intents)).fixedSize() }
+                        Text(e.title).foregroundStyle(Theme.dim).lineLimit(1).help(e.text ?? e.title)
+                        Spacer()
+                        if !snap.active.isEmpty {
+                            Menu {
+                                ForEach(snap.active) { a in Button(a.name) { model.fileEntry(e.id, to: a.id) } }
+                            } label: {
+                                Text("归到…").font(Theme.font(.caption))
+                            }
+                            .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
+                        }
+                        Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
+                    }
+                    .padding(.leading, 10)
+                }
+            }
+        }
+        .font(Theme.font(.body)).foregroundStyle(Theme.faint)
+    }
+}
+
 struct CaptureArea: View {
     let model: AppModel
     let snap: TodaySnapshot
@@ -525,13 +597,28 @@ struct CaptureArea: View {
                             Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
                         }
                     } else {
-                        Text(r.sphereName.map { "→「\($0)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")" } ?? "→ 未归线")
-                            .foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                        if let label = IntentText.label(r.intents) {
+                            Text(label).foregroundStyle(IntentText.color(r.intents)).fixedSize()
+                        }
+                        if let n = r.sphereName {
+                            Text("→「\(n)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")").foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                        } else if r.inInbox {
+                            Text("→ 收集箱").foregroundStyle(Theme.dim).fixedSize()
+                        } else if r.intents.isEmpty {
+                            Text("→ 未归线").foregroundStyle(Theme.dim).fixedSize()
+                        }
                         Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
+                        if let t = r.remindAt { Text("⏰ \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.sphere("s4")).fixedSize() }
+                        if let t = r.dueAt { Text("截止 \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.now.opacity(0.85)).fixedSize() }
                         if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
                     }
                 }
                 .font(Theme.font(.caption))
+                if let a = r.answer {
+                    // A question gets its answer right under it.
+                    Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 40)
+                }
             }
             if snap.untidied > 0 {
                 HStack(spacing: 6) {

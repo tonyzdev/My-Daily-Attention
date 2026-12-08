@@ -141,21 +141,32 @@ public enum DemoFragmentedDay {
                 if TodayReader.isWork(sid) { prev = sid }
             }
 
-            // Pasted material: three tidied, one waiting.
+            // Pasted material: tidied with intents (one note without a line waits in the inbox), one untidied.
             let tidy = Derivation(kind: "entry_tidy", producer: .aiQuick, promptVersion: "demo")
             try tidy.insert(db)
-            let pasted: [(Double, Entry.Kind, String?, String?, String, String, String, [String])] = [
-                (10.2, .link, nil, "https://arxiv.org/abs/2612.01234", "s1", "paper", "Test-time training 在 ARC 上的消融", ["论文"]),
-                (15.1, .text, "放量突破后的样本单独回测", nil, "s6", "idea", "放量突破样本单独回测", ["想法"]),
-                (19.6, .link, nil, "https://www.xiaohongshu.com/explore/demo", "s8", "reference", "北欧风客厅布光参考", ["参考", "未读到内容"]),
+            let pasted: [(Double, Entry.Kind, String?, String?, String?, String, String, [String], [String], String?)] = [
+                (10.2, .link, nil, "https://arxiv.org/abs/2612.01234", "s1", "paper", "Test-time training 在 ARC 上的消融", ["论文"], ["note"], nil),
+                (13.4, .text, "编程提示词示例", nil, nil, "other", "编程提示词示例", [], ["note"], nil),
+                (15.1, .text, "放量突破后的样本单独回测", nil, "s6", "idea", "放量突破样本单独回测", ["想法"], ["draft"], nil),
+                (15.5, .text, "今天 Kaggle 花了多少时间", nil, nil, "other", "今天 Kaggle 用时", [], ["question"],
+                 "今天到现在 Kaggle 竞赛记录了 1.2 小时，最长一段 18 分钟。"),
+                (15.6, .text, "17:30 提醒我给房东打电话", nil, nil, "task", "给房东打电话", [], ["todo", "remind"], nil),
+                (19.6, .link, nil, "https://www.xiaohongshu.com/explore/demo", "s8", "reference", "北欧风客厅布光参考", ["参考", "未读到内容"], ["note"], nil),
             ]
-            for (h, kind, text, url, tok, type, title, tags) in pasted where h < nowH {
+            for (h, kind, text, url, tok, type, title, tags, intents, answer) in pasted where h < nowH {
                 let e = Entry(createdAt: Date(timeIntervalSince1970: t(h)), kind: kind, text: text, url: url, source: "demo")
                 try e.insert(db)
                 try db.execute(sql: """
-                    INSERT INTO entry_tidies (id, derivation_id, entry_id, sphere_id, material_type, title, summary, tags)
-                    VALUES (?,?,?,?,?,?,?,?)
-                    """, arguments: [IDs.new(), tidy.id, e.id, ids[tok], type, title, title, try JSON.string(tags)])
+                    INSERT INTO entry_tidies (id, derivation_id, entry_id, sphere_id, material_type, title, summary, tags, intents, answer)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """, arguments: [IDs.new(), tidy.id, e.id, tok.flatMap { ids[$0] }, type, title, title, try JSON.string(tags), try JSON.string(intents), answer])
+                if tok != nil || intents == ["question"] {
+                    try db.execute(sql: "INSERT INTO entry_filings (entry_id, filed_at) VALUES (?, ?)", arguments: [e.id, t(h)])
+                }
+                if intents.contains("remind") {
+                    try db.execute(sql: "INSERT INTO reminders (id, entry_id, kind, text, due_at, created_at) VALUES (?, ?, 'remind', ?, ?, ?)",
+                                   arguments: [IDs.new(), e.id, title, t(17.5), t(h)])
+                }
             }
             try Inbox.entry(forText: "播客第 3 期的剪辑时间线草稿", source: "demo", now: now.addingTimeInterval(-8))!.insert(db)
 
@@ -173,6 +184,7 @@ public enum DemoFragmentedDay {
                     INSERT INTO entry_tidies (id, derivation_id, entry_id, sphere_id, material_type, title, summary, tags)
                     VALUES (?,?,?,?,'task','导师邮件已回复','导师邮件已回复','[]')
                     """, arguments: [IDs.new(), tidy.id, said.id, ids["s3"]])
+                try db.execute(sql: "INSERT INTO entry_filings (entry_id, filed_at) VALUES (?, ?)", arguments: [said.id, t(11.3)])
                 try doneStep("s3", "回复导师邮件", created: 8.7, done: 11.3, entry: said.id)
             }
             // Last night's review thinks the Kaggle competition may be over: a question, nothing archived.
