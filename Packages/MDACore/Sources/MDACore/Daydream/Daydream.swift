@@ -881,7 +881,8 @@ public struct DaydreamStepJob: JobHandler {
             shotRefs.append(.init(ref: "S\(paths.count)", time: Daydream.hm(s.captured_at), sphere: sphere, ocr: ocr))
         }
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
-                                         facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs, imagePaths: paths)
+                                         facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs,
+                                         imagePaths: runner.textOnly ? [] : paths)   // text-only: the S refs keep their OCR
         let result = try await runner.run(DaydreamReview(), input, jobID: jobID)
         let out = result.output
         let refs = Dictionary(uniqueKeysWithValues: recon.timeline.map { ($0.ref, $0.run_id) })

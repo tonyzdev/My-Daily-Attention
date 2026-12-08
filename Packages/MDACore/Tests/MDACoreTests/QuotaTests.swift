@@ -1,4 +1,7 @@
+import CoreGraphics
+import CoreText
 import Foundation
+import ImageIO
 import GRDB
 import Testing
 @testable import MDACore
@@ -115,33 +118,99 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         #expect(await core.scheduler.tick(now: reset.addingTimeInterval(10)).contains(TriggerID.llmResume) == false, "fires once")
     }
 
-    /// Fallback on: text tidies go to DeepSeek while codex is out; an image waits; a link waits.
-    @Test func fallbackRunsTextOnSecondaryImagesWait() async throws {
-        let support = FileManager.default.temporaryDirectory.appendingPathComponent("mda-quota-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: support) }
+    /// A screenshot with readable text (for the OCR path).
+    static func textPNG(_ text: String) -> Data {
+        let w = 900, h = 220
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 72, nil)
+        let str = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font,
+                                                                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0, green: 0, blue: 0, alpha: 1)])
+        ctx.textPosition = CGPoint(x: 40, y: 80)
+        CTLineDraw(CTLineCreateWithAttributedString(str), ctx)
+        let out = NSMutableData()
+        let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dst, ctx.makeImage()!, nil); CGImageDestinationFinalize(dst)
+        return out as Data
+    }
+
+    /// DeepSeek selected: text, a screenshot and a link all go to DeepSeek — the screenshot as local OCR text,
+    /// the link as page text fetched here. Codex is never called; the call's input says where the text came from.
+    @Test func deepseekGetsOCRAndPageTextNeverCodex() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-quota-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try AppDatabase.inMemory()
+        let codex = QuotaFake(reset: Date()) { r, _ in try tidyEcho(r) }
+        codex.back = true
+        let ds = QuotaFake(name: "deepseek", reset: Date(), enforces: false, images: false) { r, _ in try Self.fullTidy(r) }
+        ds.back = true
+        let core = await AppCore(db: db, backend: codex, secondary: ds, archiveRoot: nil)
+        try await core.setBackend(.deepseek)
+        await core.queue.register(QuickTidyJob.kind, QuickTidyJob(db: db, runner: core.runner, pageText: { u in
+            u.host == "example.com" ? LocalText.Page(title: "投放复盘模板", text: "一、各渠道 ROI") : nil }))
+        let t0 = Date()
+        for e in try Inbox.entries(for: [.text("想法 A"), .text("https://example.com/x"), .text("https://unreachable.test/y"),
+                                         .imageData(Self.textPNG("INVOICE 4821"))], imageDir: dir, source: "paste", now: t0) {
+            try await core.addEntry(e)
+        }
+        await core.scheduler.tick(now: t0.addingTimeInterval(30))
+        while try await core.queue.runOnce() != nil {}
+        #expect(codex.calls == 0 && ds.calls == 1)
+        #expect(try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM entry_tidies") } == 4)
+        let call = try #require(try await db.writer.read { try String.fetchOne($0, sql: "SELECT backend || '|' || image_count || '|' || web_search || '|' || input_json FROM llm_calls") })
+        #expect(call.hasPrefix("deepseek|0|0|"))
+        let input = try JSON.decode(QuickTidy.Input.self, String(call.split(separator: "|", maxSplits: 3)[3]))
+        #expect(input.localInputs == true && input.imagePaths.isEmpty)
+        let img = try #require(input.items.first { $0.kind == "image" })
+        #expect(img.source == "ocr" && (img.localText ?? "").contains("4821"), "OCR read the screenshot: \(img.localText ?? "nil")")
+        #expect(input.items.first { $0.url == "https://example.com/x" }.map { $0.source == "page_text" && ($0.localText ?? "").contains("投放复盘模板") } == true)
+        #expect(input.items.first { $0.url == "https://unreachable.test/y" }?.source == "url_only")
+        #expect(input.items.first { $0.text == "想法 A" }?.source == nil)
+        // Keyframes are skipped on DeepSeek (no codex call either).
+        let k = try await KeyframeJob(db: db, runner: core.runner).handle(Job(id: 1, kind: KeyframeJob.kind, priority: 15, payload: #"{"picks":[]}"#, attempts: 0))
+        #expect(k?.hasPrefix("skipped") == true && codex.calls == 0)
+    }
+
+    /// Codex selected and out of quota: nothing goes to DeepSeek (no fallback), the job waits. Switching to
+    /// DeepSeek wakes it and it runs there at once; switching back while still paused puts new work to waiting.
+    @Test func switchingWhilePaused() async throws {
         let db = try AppDatabase.inMemory()
         let reset = Date().addingTimeInterval(86_400)
         let codex = QuotaFake(reset: reset) { r, _ in try tidyEcho(r) }
         let ds = QuotaFake(name: "deepseek", reset: reset, enforces: false, images: false) { r, _ in try Self.fullTidy(r) }
         ds.back = true
         let core = await AppCore(db: db, backend: codex, secondary: ds, archiveRoot: nil)
-        try core.gate.pause("codex-cli", until: reset)
         let t0 = Date()
-        for e in try Inbox.entries(for: [.text("想法 A"), .text("https://example.com/x"), .imageData(InboxTests.pngData(width: 20, height: 10))],
-                                   imageDir: support, source: "paste", now: t0) { try await core.addEntry(e) }
+        try await core.addEntry(Entry(createdAt: t0, kind: .text, text: "想法 A", source: "paste"))
         await core.scheduler.tick(now: t0.addingTimeInterval(30))
         while try await core.queue.runOnce() != nil {}
-        #expect(codex.calls == 0 && ds.calls == 1)
-        let tidied = try await db.writer.read { try String.fetchAll($0, sql: "SELECT e.kind FROM entry_tidies t JOIN entries e ON e.id = t.entry_id") }
-        #expect(tidied == ["text"])
-        let call = try await db.writer.read { try String.fetchOne($0, sql: "SELECT backend || '|' || model || '|' || status FROM llm_calls") }
-        #expect(call == "deepseek|deepseek-flash|ok")
-        // Codex back: the link and the image are queued again (backfill) and go to codex.
-        codex.back = true
-        await core.scheduler.tick(now: reset.addingTimeInterval(1))
+        #expect(codex.calls == 1 && ds.calls == 0, "quota hit on codex; DeepSeek untouched")
+        #expect(try await db.writer.read { try String.fetchOne($0, sql: "SELECT status || '|' || error FROM jobs WHERE kind = 'quick_tidy'") } == "queued|waiting: codex-cli")
+
+        try await core.setBackend(.deepseek)
         while try await core.queue.runOnce() != nil {}
-        #expect(codex.calls == 1)
-        #expect(try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM entry_tidies") } == 3)
+        #expect(codex.calls == 1 && ds.calls == 1)
+        #expect(try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM entry_tidies") } == 1)
+
+        try await core.setBackend(.codex)
+        try await core.addEntry(Entry(createdAt: t0.addingTimeInterval(60), kind: .text, text: "想法 B", source: "paste"))
+        await core.scheduler.tick(now: t0.addingTimeInterval(100))
+        while try await core.queue.runOnce() != nil {}
+        #expect(codex.calls == 1 && ds.calls == 1, "paused codex isn't called; DeepSeek isn't selected")
+        #expect(try await db.writer.read { try String.fetchOne($0, sql: "SELECT status FROM jobs WHERE kind = 'quick_tidy' ORDER BY id DESC") } == "queued")
+    }
+
+    @Test func pageTextParsing() async throws {
+        let html = "<html><head><title>投放 &amp; 复盘</title><style>p{}</style></head><body><nav>菜单</nav><script>x()</script><h1>标题</h1><p>第一段&nbsp;内容</p><p>第二段</p></body></html>"
+        let p = try #require(LocalText.parse(html))
+        #expect(p.title == "投放 & 复盘")
+        #expect(p.text == "标题\n第一段 内容\n第二段")
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("mda-page-\(UUID()).html")
+        try html.write(to: f, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: f) }
+        #expect(await LocalText.page(f)?.title == "投放 & 复盘")
+        #expect(await LocalText.page(URL(string: "ftp://x/y")!) == nil)
     }
 
     /// A backend that doesn't enforce the schema: invalid JSON shape → one retry with the problems; both
@@ -153,7 +222,7 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         }
         ds.back = true
         let runner = LLMRunner(db: db, backend: FakeBackend { _ in "" }, secondary: ds, archiveRoot: nil)
-        try runner.settings.set(SettingKey.fastBackend, "deepseek")
+        try runner.gate.setChoice(.deepseek)
         let r = try await runner.run(ProbeTask(), .init())
         #expect(r.output.ok)
         let rows = try await db.writer.read { try String.fetchAll($0, sql: """
@@ -190,21 +259,24 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         #expect(sys.contains("JSON Schema") && sys.contains(#""required":["ok"]"#))
     }
 
-    /// Routing: images/links never go to DeepSeek; tier choice honoured; no key → codex.
+    /// Routing: only the selected backend, whatever the tier; codex paused → wait (no fallback); DeepSeek
+    /// without a key → wait (never codex).
     @Test func routing() throws {
         let db = try AppDatabase.inMemory()
         let ds = QuotaFake(name: "deepseek", reset: Date(), enforces: false, images: false) { _, _ in "" }
         let runner = LLMRunner(db: db, backend: FakeBackend { _ in "" }, secondary: ds, archiveRoot: nil)
-        func name(_ tier: LLMTier, _ primary: Bool) -> String {
-            switch runner.route(tier: tier, needsPrimary: primary) { case .run(let b, _): b.name; case .wait(let b, _): "wait:\(b)" }
+        func name(_ tier: LLMTier) -> String {
+            switch runner.route(tier: tier) { case .run(let b, _): b.name; case .wait(let b, _): "wait:\(b)" }
         }
-        #expect(name(.fast, false) == "fake")
-        try runner.settings.set(SettingKey.deepBackend, "deepseek")
-        #expect(name(.deep, false) == "deepseek" && name(.deep, true) == "fake" && name(.fast, false) == "fake")
+        #expect(name(.fast) == "fake" && name(.deep) == "fake" && !runner.textOnly)
         try runner.gate.pause("fake", until: Date().addingTimeInterval(60))
-        #expect(name(.fast, false) == "deepseek" && name(.fast, true) == "wait:fake")
-        try runner.settings.set(SettingKey.deepseekFallback, false)
-        #expect(name(.fast, false) == "wait:fake")
+        #expect(name(.fast) == "wait:fake" && name(.deep) == "wait:fake")
+        try runner.gate.setChoice(.deepseek)
+        #expect(name(.fast) == "deepseek" && name(.deep) == "deepseek" && runner.textOnly)
+        if case .run(_, let m) = runner.route(tier: .fast) { #expect(m.reasoningEffort == "none" && m.model == "deepseek-chat") }
+        if case .run(_, let m) = runner.route(tier: .deep) { #expect(m.reasoningEffort == "high") }
+        let nokey = LLMRunner(db: db, backend: FakeBackend { _ in "" }, secondary: DeepSeekBackend(apiKey: { nil }), archiveRoot: nil)
+        if case .wait(let b, _) = nokey.route(tier: .fast) { #expect(b == "deepseek") } else { Issue.record("no key must wait") }
     }
 
     /// A daydream that failed for quota (the old error text) gets one new run when calls can run again; while
@@ -226,7 +298,6 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         }
         #expect(try await db.writer.read { try LLMRecovery.daydreamBackfill($0, now: now) } == d0)
         try core.gate.pause("codex-cli", until: now.addingTimeInterval(3600))
-        try core.settings.set(SettingKey.deepseekFallback, false)
         #expect(await core.scheduler.tick(now: now).contains(TriggerID.daydreamBackfill) == false)
         try core.gate.clearPause("codex-cli")
         #expect(await core.scheduler.tick(now: now).contains(TriggerID.daydreamBackfill))

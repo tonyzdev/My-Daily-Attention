@@ -108,6 +108,12 @@ struct StatusMenu: View {
             }
             if let until = model.codexPausedUntil {
                 QuotaLine(model: model, until: until)
+            } else if model.backend == .deepseek {
+                HStack(spacing: 4) {
+                    Image(systemName: model.deepseekHasKey ? "checkmark.circle" : "exclamationmark.triangle")
+                    Text(model.deepseekHasKey ? "DeepSeek · \(model.dsFastModel)" : "DeepSeek 未设置 API key，AI 任务排队等待").lineLimit(1)
+                }
+                .font(Theme.font(.caption)).foregroundStyle(model.deepseekHasKey ? Color.secondary : Color.orange)
             } else {
                 HStack(spacing: 4) {
                     Image(systemName: model.codexOK ? "checkmark.circle" : "exclamationmark.triangle")
@@ -137,10 +143,9 @@ struct StatusMenu: View {
     private var stats: some View {
         HStack(spacing: Space.s2) {
             MiniStat(value: "\(model.counts["shots_kept"] ?? 0)", label: "截图", help: "今天保留 \(model.counts["shots_kept"] ?? 0) 张，重复跳过 \(model.counts["shots_dup"] ?? 0) 张")
-            let ds = model.counts["llm_deepseek_today"] ?? 0, cx = model.counts["llm_codex_today"] ?? 0
-            let both = ds > 0 || model.deepseekHasKey
-            MiniStat(value: both ? "\(cx) · \(ds)" : "\(cx)", label: both ? "Codex/DS" : "AI 调用",
-                     help: "今天的 AI 调用：Codex \(cx) 次，DeepSeek \(ds) 次（含失败和重试）")
+            let isDS = model.backend == .deepseek
+            let n = model.counts[isDS ? "llm_deepseek_today" : "llm_codex_today"] ?? 0
+            MiniStat(value: "\(n)", label: "AI 调用", help: "今天调用 \(isDS ? "DeepSeek" : "Codex") 的次数（含失败和重试）")
             MiniStat(value: "\(model.counts["images_today"] ?? 0)", label: "上传图片", help: "今天随 AI 调用上传的图片")
             MiniStat(value: "\(model.counts["jobs_queued"] ?? 0)", label: "队列", help: "等待中的 AI 任务")
         }
@@ -219,14 +224,20 @@ struct StatusMenu: View {
     }
 
     @ViewBuilder private var aiSettings: some View {
-        TierRow(title: "快速档", help: "归线、整理粘贴、认领检查", choice: $model.fastBackend, codexModel: $model.fastModel,
-                placeholder: ModelConfig.defaultFast.model)
-        TierRow(title: "日梦档", help: "夜里的日梦", choice: $model.deepBackend, codexModel: $model.deepModel,
-                placeholder: ModelConfig.defaultDeep.model)
-        DeepSeekKeyRow(model: model)
-        Row("额度用完时文字任务改用 DeepSeek", help: "Codex 额度用完时，文字任务改用 DeepSeek") { Toggle("", isOn: $model.deepseekFallback).labelsHidden() }
-        Text("开着时，窗口标题、网址和截图里识别出的文字会发给 DeepSeek。图片和要读网页的链接仍然等 Codex。")
-            .font(Theme.font(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Row("使用", help: "所有 AI 任务都用这一个；切换后从下一个任务开始生效") {
+            Picker("", selection: $model.backend) { Text("Codex").tag(BackendChoice.codex); Text("DeepSeek").tag(BackendChoice.deepseek) }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+        }
+        if model.backend == .codex {
+            Row("快速档", help: "归线、整理粘贴、认领检查") { ModelField(placeholder: ModelConfig.defaultFast.model, text: $model.fastModel) }
+            Row("日梦档", help: "夜里的日梦") { ModelField(placeholder: ModelConfig.defaultDeep.model, text: $model.deepModel) }
+        } else {
+            Row("快速档", help: "归线、整理粘贴、认领检查；不开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsFastModel) }
+            Row("日梦档", help: "夜里的日梦；开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsDeepModel) }
+            DeepSeekKeyRow(model: model)
+            Text("用 DeepSeek 时，窗口标题、网址、截图的 OCR 文字和本机抓取的网页正文会发给 DeepSeek。图片先在本机识别成文字再发。")
+                .font(Theme.font(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder private var daydreamSettings: some View {
@@ -254,32 +265,17 @@ private struct QuotaLine: View {
                     .buttonStyle(.borderless).disabled(model.probing)
             }
             .foregroundStyle(.orange)
-            Text(model.probeNote ?? (model.deepseekFallback && model.deepseekHasKey ? "文字任务暂用 DeepSeek；图片和链接等恢复后补做"
-                                     : "AI 任务排队等待，恢复后自动补做"))
-                .foregroundStyle(.secondary).lineLimit(1)
+            Text(model.probeNote ?? "AI 任务排队等待，恢复后自动补做").foregroundStyle(.secondary).lineLimit(1)
+            Text("可在 AI 模型里切到 DeepSeek").foregroundStyle(.tertiary).lineLimit(1)
         }
         .font(Theme.font(.caption))
     }
 }
 
-/// "快速档  [Codex|DeepSeek]", then the codex model field when codex is chosen.
-private struct TierRow: View {
-    let title: String, help: String
-    @Binding var choice: BackendChoice
-    @Binding var codexModel: String
+private struct ModelField: View {
     let placeholder: String
-    var body: some View {
-        Row(title, help: help) {
-            Picker("", selection: $choice) { Text("Codex").tag(BackendChoice.codex); Text("DeepSeek").tag(BackendChoice.deepseek) }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
-        }
-        if choice == .codex {
-            Row("模型") { TextField(placeholder, text: $codexModel).textFieldStyle(.roundedBorder).frame(width: 160) }
-                .padding(.leading, 12)
-        } else {
-            Text("deepseek-chat；图片和要读网页的任务仍走 Codex").font(Theme.font(.caption)).foregroundStyle(.secondary).padding(.leading, 12)
-        }
-    }
+    @Binding var text: String
+    var body: some View { TextField(placeholder, text: $text).textFieldStyle(.roundedBorder).frame(width: 160) }
 }
 
 /// DeepSeek API key: Keychain only; shown as saved / not saved.

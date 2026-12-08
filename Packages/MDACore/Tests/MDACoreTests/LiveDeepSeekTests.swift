@@ -26,7 +26,7 @@ import Testing
         let db = try AppDatabase.inMemory()
         let ds = DeepSeekBackend(apiKey: { ProcessInfo.processInfo.environment["MDA_DEEPSEEK_API_KEY"] })
         let r = LLMRunner(db: db, backend: FakeBackend { _ in throw LLMError.backendUnavailable("codex not used") }, secondary: ds, archiveRoot: nil)
-        try r.settings.set(SettingKey.fastBackend, "deepseek")
+        try r.gate.setChoice(.deepseek)
         return (r, db)
     }
     static func calls(_ db: AppDatabase) throws -> [String] {

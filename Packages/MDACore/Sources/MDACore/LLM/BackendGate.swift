@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which backend a tier uses, whether a backend is paused for quota, and the fallback rule. All in `settings`,
+/// Which backend the app uses (one for everything) and whether codex is paused for quota. All in `settings`,
 /// so a pause survives a restart.
 public enum BackendChoice: String, Codable, Sendable, CaseIterable { case codex, deepseek }
 
@@ -23,10 +23,9 @@ public struct BackendGate: Sendable {
     public func pause(_ backend: String, until: Date) throws { try settings.set(Self.pauseKey(backend), until.unix) }
     public func clearPause(_ backend: String) throws { try settings.set(Self.pauseKey(backend), 0.0) }
 
-    public func choice(for tier: LLMTier) -> BackendChoice {
-        BackendChoice(rawValue: settings.get(tier == .fast ? SettingKey.fastBackend : SettingKey.deepBackend, default: "codex")) ?? .codex
+    public var choice: BackendChoice { BackendChoice(rawValue: settings.get(SettingKey.backend, default: "codex")) ?? .codex }
+    public func setChoice(_ c: BackendChoice) throws { try settings.set(SettingKey.backend, c.rawValue) }
+    public func deepseekModel(for tier: LLMTier) -> String {
+        settings.get(tier == .fast ? SettingKey.deepseekFastModel : SettingKey.deepseekDeepModel, default: DeepSeekBackend.defaultModel)
     }
-    /// "Codex 额度用完时，文字任务改用 DeepSeek" (default on).
-    public var fallbackToDeepSeek: Bool { settings.get(SettingKey.deepseekFallback, default: true) }
-    public var deepseekModel: String { settings.get(SettingKey.deepseekModel, default: DeepSeekBackend.defaultModel) }
 }

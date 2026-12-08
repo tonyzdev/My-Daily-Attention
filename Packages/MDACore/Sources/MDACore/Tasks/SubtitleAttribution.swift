@@ -133,7 +133,7 @@ public struct SubtitleAttributionJob: JobHandler {
                                                 arguments: [result.callID]) else { return [] }
             return try KeyframePicker.pick(db, derivationID: did)
         }
-        if !picks.isEmpty, let queue {
+        if !picks.isEmpty, !runner.textOnly, let queue {
             try await queue.enqueue(kind: KeyframeJob.kind, priority: .keyframe, payload: try JSON.string(KeyframeJob.Payload(picks: picks)))
         }
         return "batch \(batchID): \(lines.count) lines → \(n) runs, \(picks.count) keyframes via \(result.callID)"

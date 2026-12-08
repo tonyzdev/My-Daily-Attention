@@ -6,9 +6,9 @@ import GRDB
 /// archive every attempt (DB row in `llm_calls` + files) → decode.
 public struct LLMRunner: Sendable {
     public let db: AppDatabase
-    /// The primary backend (codex). Tasks with images or web search always use it.
+    /// Codex.
     public let backend: any LLMBackend
-    /// Optional second backend for text-only tasks (DeepSeek).
+    /// DeepSeek (text only). Used only when it is the selected backend; never as a fallback.
     public let secondary: (any LLMBackend)?
     public let archiveRoot: URL?
     public let settings: SettingsStore
@@ -29,30 +29,35 @@ public struct LLMRunner: Sendable {
     }
     /// The secondary's model: thinking off for the fast tier (latency), on for deep.
     public func secondaryConfig(for tier: LLMTier) -> ModelConfig {
-        ModelConfig(model: gate.deepseekModel, reasoningEffort: tier == .fast ? "none" : "high")
+        ModelConfig(model: gate.deepseekModel(for: tier), reasoningEffort: tier == .fast ? "none" : "high")
     }
+    /// The selected backend takes text only (DeepSeek): jobs send OCR text instead of images, fetched page text
+    /// instead of links, and skip what only images can answer (keyframes).
+    public var textOnly: Bool { gate.choice == .deepseek }
 
     public enum Route: Sendable {
         case run(any LLMBackend, ModelConfig)
         case wait(backend: String, until: Date)
     }
 
-    /// Where a call goes now. The tier's chosen backend; tasks with images / web search always go to the primary.
-    /// The primary paused for quota: text tasks go to the secondary when the fallback is on, the rest wait.
-    public func route(tier: LLMTier, needsPrimary: Bool, now: Date = Date(), forcePrimary: Bool = false) -> Route {
+    static let deepseekName = "deepseek"
+
+    /// Where a call goes now: always the selected backend, never the other one. Codex paused for quota → wait
+    /// (until the reset, or until the user switches). DeepSeek without a key → wait (until a key is saved).
+    public func route(tier: LLMTier, now: Date = Date(), forcePrimary: Bool = false) -> Route {
         if forcePrimary { return .run(backend, modelConfig(for: tier)) }
-        let g = gate
-        let second = secondary.flatMap { $0.isConfigured && !needsPrimary ? $0 : nil }
-        if let second, g.choice(for: tier) == .deepseek { return .run(second, secondaryConfig(for: tier)) }
-        if let until = g.pausedUntil(backend.name, now: now) {
-            if let second, g.fallbackToDeepSeek { return .run(second, secondaryConfig(for: tier)) }
-            return .wait(backend: backend.name, until: until)
+        switch gate.choice {
+        case .deepseek:
+            guard let s = secondary, s.isConfigured else { return .wait(backend: Self.deepseekName, until: now.addingTimeInterval(3600)) }
+            return .run(s, secondaryConfig(for: tier))
+        case .codex:
+            if let until = gate.pausedUntil(backend.name, now: now) { return .wait(backend: backend.name, until: until) }
+            return .run(backend, modelConfig(for: tier))
         }
-        return .run(backend, modelConfig(for: tier))
     }
 
-    public func canRun(tier: LLMTier, needsPrimary: Bool, now: Date = Date()) -> Bool {
-        if case .run = route(tier: tier, needsPrimary: needsPrimary, now: now) { return true }
+    public func canRun(tier: LLMTier, now: Date = Date()) -> Bool {
+        if case .run = route(tier: tier, now: now) { return true }
         return false
     }
 
@@ -70,9 +75,13 @@ public struct LLMRunner: Sendable {
         var lastBackend: String?
         for _ in 0..<4 {
             let (be, model): (any LLMBackend, ModelConfig)
-            switch route(tier: T.tier, needsPrimary: !images.isEmpty || search, forcePrimary: forcePrimary) {
+            switch route(tier: T.tier, forcePrimary: forcePrimary) {
             case .wait(let b, let until): throw LLMError.waiting(backend: b, until: until)
             case .run(let b, let m): (be, model) = (b, m)
+            }
+            // Jobs turn images / links into local text for a text-only backend; anything left is a bug, not a call.
+            if (!images.isEmpty && !be.supportsImages) || (search && !be.supportsWebSearch) {
+                throw LLMError.backendUnavailable("\(be.name) can't take images or read links (\(T.name))")
             }
             if lastBackend != be.name { feedback = nil }
             lastBackend = be.name

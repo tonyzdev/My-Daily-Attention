@@ -14,6 +14,7 @@ struct MyDailyAttentionApp: App {
 ///   --demo-now HH:mm      shift the clock to this Beijing time (demo only)
 ///   --demo-claim          … plus a new line with a "this earlier time may be yours" suggestion (--demo-claimed: already claimed)
 ///   --demo-quota          … with codex out of quota until 12/12 16:52 (the menu's quota line)
+///   --demo-deepseek       … with DeepSeek as the selected backend
 ///   --demo-lines N        archive the active lines past the first N (demo only)
 ///   --demo-archive-undo   archive the second card and keep its undo on offer (demo only)
 ///   --demo-step-undo      tick the first card's next step and keep its undo on offer (demo only)
@@ -279,10 +280,16 @@ final class AppModel {
     var ddAfterHour = 22 { didSet { if oldValue != ddAfterHour { try? core?.settings.set(DaydreamKey.afterHour, ddAfterHour) } } }
     var ddAwayMinutes = 45 { didSet { if oldValue != ddAwayMinutes { try? core?.settings.set(DaydreamKey.awayMinutes, ddAwayMinutes) } } }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
-    /// Which backend each tier uses; DeepSeek fallback while codex is out of quota.
-    var fastBackend = BackendChoice.codex { didSet { if oldValue != fastBackend { try? core?.settings.set(SettingKey.fastBackend, fastBackend.rawValue) } } }
-    var deepBackend = BackendChoice.codex { didSet { if oldValue != deepBackend { try? core?.settings.set(SettingKey.deepBackend, deepBackend.rawValue) } } }
-    var deepseekFallback = true { didSet { if oldValue != deepseekFallback { try? core?.settings.set(SettingKey.deepseekFallback, deepseekFallback) } } }
+    /// The one AI backend for every task (takes effect for the next job).
+    var backend = BackendChoice.codex {
+        didSet {
+            guard oldValue != backend, let core else { return }
+            let c = backend
+            Task { try? await core.setBackend(c); await refreshCounts() }
+        }
+    }
+    var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
+    var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
     var deepseekHasKey = DeepSeekKey.shared.isSet
     /// Codex out of quota until this time (nil: not paused). Refreshed with the counts.
     var codexPausedUntil: Date?
@@ -290,7 +297,10 @@ final class AppModel {
     var probeNote: String?
     var probing = false
 
-    func saveDeepSeekKey(_ k: String) { DeepSeekKey.shared.save(k); deepseekHasKey = DeepSeekKey.shared.isSet }
+    func saveDeepSeekKey(_ k: String) {
+        DeepSeekKey.shared.save(k); deepseekHasKey = DeepSeekKey.shared.isSet
+        if let core { Task { try? await core.deepseekKeyChanged() } }
+    }
     func forgetDeepSeekKey() { DeepSeekKey.shared.forget(); deepseekHasKey = DeepSeekKey.shared.isSet }
 
     /// "现在重试": one tiny codex call; back → the queue drains and missed work is queued again.
@@ -553,6 +563,7 @@ final class AppModel {
                     let t = c.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 16, minute: 52))!
                     try BackendGate(SettingsStore(db)).pause(backend.name, until: t)
                 }
+                if CommandLine.arguments.contains("--demo-deepseek") { try BackendGate(SettingsStore(db)).setChoice(.deepseek) }
                 core = await AppCore(db: db, backend: backend, secondary: deepseek, archiveRoot: nil)  // queue not started: no codex calls
             } else {
                 let core = await AppCore(db: try AppDatabase.onDisk(), backend: backend, secondary: deepseek)
@@ -567,7 +578,8 @@ final class AppModel {
                 fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
                 deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
                 let g = BackendGate(st)
-                fastBackend = g.choice(for: .fast); deepBackend = g.choice(for: .deep); deepseekFallback = g.fallbackToDeepSeek
+                self.backend = g.choice
+                dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
             }
             if !isDemo { await notifier.requestAuthorization() }
             let h = await backend.health()
@@ -632,7 +644,7 @@ final class AppModel {
             c["shots_dup"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NOT NULL", arguments: [d0]) ?? 0
             return c
         }) ?? [:]
-        codexPausedUntil = core.gate.pausedUntil(core.backend.name)
+        codexPausedUntil = core.gate.choice == .codex ? core.gate.pausedUntil(core.backend.name) : nil
     }
 
     /// M0 acceptance: one QuickTidy through the real paste → debounce → queue → codex path.

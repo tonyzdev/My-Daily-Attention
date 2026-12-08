@@ -63,7 +63,7 @@ public final class AppCore: Sendable {
         })
         // A day whose daydream failed for quota gets a new run once a deep-tier text call can run again.
         await scheduler.register(.init(id: TriggerID.daydreamBackfill, rule: .condition({ now, _ in
-            guard runner.canRun(tier: .deep, needsPrimary: false, now: now) else { return false }
+            guard runner.canRun(tier: .deep, now: now) else { return false }
             return (try? await db.writer.read { try LLMRecovery.daydreamBackfill($0, now: now) }) != nil
         })) { now in
             guard let day = try await db.writer.read({ try LLMRecovery.daydreamBackfill($0, now: now) }) else { return }
@@ -72,6 +72,16 @@ public final class AppCore: Sendable {
     }
 
     public var gate: BackendGate { runner.gate }
+
+    /// Switch the app's one backend. Takes effect for the next job: jobs waiting on either backend (codex quota,
+    /// DeepSeek without a key) are woken and route again — to the new one, or back to waiting.
+    public func setBackend(_ c: BackendChoice) async throws {
+        try gate.setChoice(c)
+        try await queue.resumeWaiting(backend.name)
+        try await queue.resumeWaiting(LLMRunner.deepseekName)
+    }
+    /// A DeepSeek key was saved: jobs waiting for one run now.
+    public func deepseekKeyChanged() async throws { try await queue.resumeWaiting(LLMRunner.deepseekName) }
 
     public enum ProbeResult: Sendable, Equatable { case back, stillOut(Date), failed(String) }
 
