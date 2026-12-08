@@ -15,7 +15,11 @@ final class StatusItemController: NSObject {
         self.model = model
         self.widget = widget
         super.init()
-        item.button?.image = NSImage(systemSymbolName: "timeline.selection", accessibilityDescription: "My Daily Attention")
+        // Alpha-only glyph from design/logo/final; as a template image the menu bar tints it for light and dark.
+        let glyph = NSImage(named: "MenuBarIcon")
+        glyph?.isTemplate = true
+        glyph?.accessibilityDescription = "My Daily Attention"
+        item.button?.image = glyph ?? NSImage(systemSymbolName: "timeline.selection", accessibilityDescription: "My Daily Attention")
         item.button?.target = self
         item.button?.action = #selector(toggle)
         popover.behavior = .transient
