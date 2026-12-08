@@ -19,7 +19,7 @@ enum WidgetLayer: String, CaseIterable, Identifiable {
 
 final class WidgetPanel: NSPanel {
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 720),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 528, height: 720),
                    styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         isFloatingPanel = false
         hidesOnDeactivate = false
@@ -64,7 +64,7 @@ final class WidgetController {
         panel.onPaste = { Task { @MainActor in await model.pasteFromPasteboard() } }
         if !panel.setFrameUsingName(Self.autosaveName) {
             let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            panel.setFrame(NSRect(x: vf.maxX - 520 - 24, y: vf.maxY - 720 - 24, width: 520, height: 720), display: false)
+            panel.setFrame(NSRect(x: vf.maxX - 528 - 24, y: vf.maxY - 720 - 24, width: 528, height: 720), display: false)
         }
         panel.setFrameAutosaveName(Self.autosaveName)
     }

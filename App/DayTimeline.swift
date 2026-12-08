@@ -16,14 +16,7 @@ struct DayTimeline: View {
         let isToday = model.viewOffset == 0
         let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(today.dayStart) / 3600)
         VStack(spacing: 0) {
-            // Fixed lane header: the hour grid scrolls underneath it, never over it.
-            ZStack(alignment: .leading) {
-                Text("计划").offset(x: TimelineCanvas.planX + 4)
-                Text("实际").offset(x: TimelineCanvas.actX + 2)
-            }
-            .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-            .frame(maxWidth: .infinity, minHeight: 18, maxHeight: 18, alignment: .leading)
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+            // The lane names live in the widget's shared header band (HeaderBand), so both columns' first rows align.
             DayScroller(contentHeight: TimelineCanvas.height, scroll: model.timelineScroll, nowY: nowY,
                         canPrev: model.canGoPrevDay, canNext: model.canGoNextDay,
                         onPull: { p in if p != pull { pull = p } },
@@ -35,15 +28,15 @@ struct DayTimeline: View {
             }
         }
         .overlay(alignment: .top) {
-            if pull.edge < 0 { PullHint(pull: pull, target: Fmt.dateBar(model.viewedDayStart.addingTimeInterval(-86_400))).padding(.top, 24) }
+            if pull.edge < 0 { PullHint(pull: pull, target: Fmt.dateBar(model.viewedDayStart.addingTimeInterval(-86_400))).padding(.top, 12) }
         }
         .overlay(alignment: .bottom) {
-            if pull.edge > 0 { PullHint(pull: pull, target: Fmt.dateBar(model.viewedDayStart.addingTimeInterval(86_400))).padding(.bottom, 10) }
+            if pull.edge > 0 { PullHint(pull: pull, target: Fmt.dateBar(model.viewedDayStart.addingTimeInterval(86_400))).padding(.bottom, 12) }
         }
         .overlay {
             if let flash {
-                Text(flash).font(Theme.num(.title, .semibold)).foregroundStyle(Theme.ink)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
+                Text(flash).font(Theme.num(.body, .semibold)).foregroundStyle(Theme.ink)
+                    .padding(.horizontal, Space.s4).padding(.vertical, Space.s2)
                     .background(Capsule().fill(.black.opacity(0.45)))
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                     .allowsHitTesting(false)
@@ -64,7 +57,7 @@ struct LaneLabel: View {
     let text: String
     var body: some View {
         Text(text).font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-            .padding(.horizontal, 4).padding(.vertical, 1)
+            .padding(.horizontal, Space.s1)
             .background(Capsule().fill(Theme.glass.opacity(0.85)))
     }
 }
@@ -82,7 +75,7 @@ struct PullHint: View {
     var body: some View {
         let p = min(max(pull.progress, 0), 1)
         let ready = p >= 1 && pull.allowed
-        HStack(spacing: 4) {
+        HStack(spacing: Space.s1) {
             Image(systemName: pull.edge < 0 ? "chevron.up" : "chevron.down")
                 .rotationEffect(.degrees(ready ? 180 : 0))
             Text(!pull.allowed ? (pull.edge < 0 ? "没有更早的记录" : "之后还没有计划")
@@ -90,7 +83,7 @@ struct PullHint: View {
         }
         .font(Theme.font(.caption, .medium)).lineLimit(1)
         .foregroundStyle(ready ? Theme.ink : Theme.dim)
-        .padding(.horizontal, 8).padding(.vertical, 4)
+        .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
         .background(Capsule().fill(Color.black.opacity(0.35 + 0.25 * p)))
         .overlay(Capsule().trim(from: 0, to: pull.allowed ? p : 0).stroke(Theme.now.opacity(0.85), lineWidth: 1.5))
         .scaleEffect(0.85 + 0.15 * p)

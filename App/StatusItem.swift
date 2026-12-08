@@ -61,7 +61,7 @@ struct StatusMenu: View {
             stats
             actions
             Divider()
-            VStack(spacing: 2) {
+            VStack(spacing: Space.s1) {
                 SettingsSection(title: "小组件", icon: "rectangle.on.rectangle", open: $openWidget) { widgetSettings }
                 SettingsSection(title: "记录与截图", icon: "record.circle", open: $openRecord) { recordSettings }
                 SettingsSection(title: "AI 模型", icon: "sparkles", open: $openAI) { aiSettings }
@@ -76,22 +76,23 @@ struct StatusMenu: View {
             .buttonStyle(.borderless).foregroundStyle(.secondary)
         }
         .toggleStyle(.switch).controlSize(.small)
-        .font(.system(size: 12))
-        .padding(14).frame(width: 320)
+        .font(Theme.font(.body))
+        .padding(Space.margin).frame(width: 320)
     }
 
     // MARK: Top
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("My Daily Attention").font(.system(size: 13, weight: .semibold))
-                if model.isDemo { Text("示例数据").font(.caption).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: Space.s2) {
+            // The 示例数据 badge sits on the title's baseline (both plain text, no capsule shifting it).
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                Text("My Daily Attention").font(Theme.font(.body, .semibold))
+                if model.isDemo { Text("示例数据").font(Theme.font(.caption)).foregroundStyle(.secondary) }
                 Spacer()
                 Button { Task { await model.refresh(); await model.refreshCounts() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).help("刷新")
             }
-            HStack(spacing: 6) {
+            HStack(spacing: Space.s2) {
                 StatePill(on: !model.recordingPaused, onText: "记录中", offText: "记录已暂停", isOn: Binding(
                     get: { !model.recordingPaused }, set: { model.recordingPaused = !$0 }))
                     .help("⌃⌥⌘P 也可以暂停/恢复（含截图）")
@@ -103,27 +104,27 @@ struct StatusMenu: View {
                 Image(systemName: model.codexOK ? "checkmark.circle" : "exclamationmark.triangle")
                 Text(model.codexStatus).lineLimit(1)
             }
-            .font(.caption).foregroundStyle(model.codexOK ? Color.secondary : Color.red)
+            .font(Theme.font(.caption)).foregroundStyle(model.codexOK ? Color.secondary : Color.red)
         }
     }
 
     private var permissions: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("需要权限").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text("需要权限").font(Theme.font(.caption, .semibold)).foregroundStyle(.orange)
             PermRow(title: "辅助功能（窗口标题）", ok: model.permAccessibility, status: model.permAccessibility ? "已允许" : "未允许",
                     url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
             PermRow(title: "自动化（ego lite 网址）", ok: model.permAutomation == "已允许", status: model.permAutomation,
                     url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
-            if model.permAutomation == "未询问" { Button("请求 ego lite 自动化权限") { model.requestEgoAutomation() }.font(.caption) }
+            if model.permAutomation == "未询问" { Button("请求 ego lite 自动化权限") { model.requestEgoAutomation() }.font(Theme.font(.caption)) }
             PermRow(title: "屏幕录制（截图）", ok: model.permScreen, status: model.permScreen ? "已允许" : "未允许",
                     url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
-        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.1)))
+        .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.orange.opacity(0.1)))
     }
 
     private var stats: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Space.s2) {
             MiniStat(value: "\(model.counts["shots_kept"] ?? 0)", label: "截图", help: "今天保留 \(model.counts["shots_kept"] ?? 0) 张，重复跳过 \(model.counts["shots_dup"] ?? 0) 张")
             MiniStat(value: "\(model.counts["llm_calls_today"] ?? 0)", label: "AI 调用", help: "今天调用 codex 的次数")
             MiniStat(value: "\(model.counts["images_today"] ?? 0)", label: "上传图片", help: "今天随 AI 调用上传的图片")
@@ -132,8 +133,8 @@ struct StatusMenu: View {
     }
 
     private var actions: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Grid(horizontalSpacing: Space.s2, verticalSpacing: Space.s2) {
                 GridRow {
                     ActionButton(title: "查看字幕", icon: "captions.bubble") { model.presentSubtitles?() }
                     ActionButton(title: "立即归线", icon: "arrow.triangle.branch", help: "不等 20 分钟，把还没归线的记录交给 AI") {
@@ -153,7 +154,7 @@ struct StatusMenu: View {
                 Text(d.status == "running" ? "日梦中（\(d.day)）：\(d.stepTitle)，已 \(Int(Date().timeIntervalSince(d.startedAt) / 60)) 分钟"
                      : d.status == "failed" ? "上次日梦失败（\(d.day)）：\(d.error ?? "")"
                      : "上次日梦 \(d.day)，用时 \(Int((d.finishedAt ?? d.startedAt).timeIntervalSince(d.startedAt) / 60)) 分钟")
-                    .font(.caption).foregroundStyle(d.status == "failed" ? Color.red : Color.secondary).lineLimit(3)
+                    .font(Theme.font(.caption)).foregroundStyle(d.status == "failed" ? Color.red : Color.secondary).lineLimit(3)
             }
             if let e = model.daydreamError { Note(text: e, color: .red) }
         }
@@ -189,7 +190,7 @@ struct StatusMenu: View {
             Picker("", selection: $model.shotInterval) { Text("10 秒").tag(10.0); Text("30 秒").tag(30.0) }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
         }
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Space.s1) {
             Text("不截图的 App")
             TextField("bundle id，逗号分隔", text: $model.shotExcluded).textFieldStyle(.roundedBorder)
         }
@@ -198,9 +199,9 @@ struct StatusMenu: View {
                 Image(systemName: "checkmark.shield")
                 Text("辅助功能、自动化、屏幕录制都已允许")
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(Theme.font(.caption)).foregroundStyle(.secondary)
         }
-        Text("密码管理器、银行支付类 App 和无痕窗口默认不截。").font(.caption).foregroundStyle(.secondary)
+        Text("密码管理器、银行支付类 App 和无痕窗口默认不截。").font(Theme.font(.caption)).foregroundStyle(.secondary)
     }
 
     @ViewBuilder private var aiSettings: some View {
@@ -228,10 +229,10 @@ private struct Row<C: View>: View {
     var body: some View {
         HStack {
             Text(title)
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.s2)
             control
         }
-        .frame(minHeight: 22)
+        .frame(minHeight: 24)
         .help(help ?? "")
     }
 }
@@ -241,21 +242,21 @@ private struct SettingsSection<C: View>: View {
     @Binding var open: Bool
     @ViewBuilder let content: C
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.s1) {
             Button { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s2) {
                     Image(systemName: icon).frame(width: 16).foregroundStyle(.secondary)
-                    Text(title).font(.system(size: 12, weight: .medium))
+                    Text(title).font(Theme.font(.body, .medium))
                     Spacer()
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(Theme.font(.caption, .semibold)).foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
-                .padding(.vertical, 5).contentShape(Rectangle())
+                .frame(height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             if open {
-                VStack(alignment: .leading, spacing: 6) { content }
-                    .padding(.leading, 24).padding(.bottom, 8)
+                VStack(alignment: .leading, spacing: Space.s2) { content }
+                    .padding(.leading, Space.s6).padding(.bottom, Space.s2)
                     .transition(.opacity)
             }
         }
@@ -267,13 +268,13 @@ private struct StatePill: View {
     @Binding var isOn: Bool
     var body: some View {
         Button { isOn.toggle() } label: {
-            HStack(spacing: 5) {
-                Circle().fill(on ? Color.green : Color.orange).frame(width: 6, height: 6)
+            HStack(spacing: Space.s1) {
+                Circle().fill(on ? Color.green : Color.orange).frame(width: 8, height: 8)
                 Text(on ? onText : offText)
                 Image(systemName: on ? "pause.fill" : "play.fill").font(.system(size: 8)).foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .padding(.horizontal, 8).padding(.vertical, 4)
+            .font(Theme.font(.caption))
+            .padding(.horizontal, Space.s2).frame(height: 24)
             .background(Capsule().fill(Color.primary.opacity(0.07)))
         }
         .buttonStyle(.plain)
@@ -284,13 +285,14 @@ private struct StatePill: View {
 private struct MiniStat: View {
     let value: String, label: String, help: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+        // Same block as the widget's stat tiles: value 20 + label 11, radius 8 (8 side padding: four fit in 296).
+        VStack(alignment: .leading, spacing: 0) {
+            Text(value).font(Theme.stat())
+            Text(label).font(Theme.font(.caption)).foregroundStyle(.secondary).lineLimit(1)
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
+        .padding(.horizontal, Space.s2).padding(.vertical, Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.primary.opacity(0.05)))
         .help(help)
     }
 }
@@ -302,14 +304,14 @@ private struct ActionButton: View {
     @Environment(\.isEnabled) private var enabled
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).frame(width: 14)
+            HStack(spacing: Space.s2) {
+                Image(systemName: icon).frame(width: 16)
                 Text(title).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 9).padding(.vertical, 6)
+            .padding(.horizontal, Space.s2).frame(height: 32)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
+            .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.primary.opacity(0.07)))
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.4)
         }
@@ -320,7 +322,7 @@ private struct ActionButton: View {
 
 private struct Note: View {
     let text: String, color: Color
-    var body: some View { Text(text).font(.caption).foregroundStyle(color).fixedSize(horizontal: false, vertical: true) }
+    var body: some View { Text(text).font(Theme.font(.caption)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true) }
 }
 
 struct PermRow: View {
@@ -333,6 +335,6 @@ struct PermRow: View {
             Text(status).foregroundStyle(.secondary)
             if !ok { Button("打开") { NSWorkspace.shared.open(URL(string: url)!) } }
         }
-        .font(.caption)
+        .font(Theme.font(.caption))
     }
 }
