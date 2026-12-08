@@ -61,6 +61,12 @@ public enum DemoFragmentedDay {
             ids["fun"] = Leisure.id
             var shelved = Sphere(name: "读书笔记", status: .shelved); shelved.shelvedUnseen = 3
             try shelved.insert(db)
+            // Two finished lines (history; reopenable from the "已完成" row).
+            for (name, daysAgo) in [("毕业论文答辩", 3.0), ("签证材料", 12.0)] {
+                var done = Sphere(name: name, status: .archived)
+                done.completedAt = d0.unix - daysAgo * 86_400
+                try done.insert(db)
+            }
             let proposed = Sphere(name: "播客剪辑", status: .proposed)
             try proposed.insert(db)
 

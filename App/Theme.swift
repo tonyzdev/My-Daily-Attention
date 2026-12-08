@@ -100,6 +100,7 @@ enum Fmt {
     static let bj = TimeZone(identifier: "Asia/Shanghai")!
     static func hm(_ d: Date) -> String { format(d, "HH:mm") }
     static func dateBar(_ d: Date) -> String { format(d, "MM/dd EEE") }
+    static func md(_ d: Date) -> String { format(d, "MM/dd") }
     /// "15:00" today, "明天 15:00", otherwise "12/09 15:00".
     static func when(_ d: Date, now: Date) -> String {
         let day = format(d, "yyyy-MM-dd")

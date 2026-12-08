@@ -376,6 +376,7 @@ final class AppModel {
         sphereOp { try $0.complete(id, now: now()) }
         offerUndo("「\(name)」已完成并归档") { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
     }
+    func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) } }
     func answerCheck(_ check: SphereCheck, _ a: SphereStore.CheckAnswer) {
         sphereOp { try $0.answerCheck(check.id, a, now: now()) }
         if a == .completed {
