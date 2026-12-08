@@ -371,6 +371,7 @@ final class AppModel {
     func rejectSphere(_ id: String) { sphereOp { try $0.reject(id, now: now()) } }
     func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) }; checkClaims(id) }
     func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
+    func renameSphere(_ id: String, to name: String) { sphereOp { try $0.rename(id, to: name, now: now()) } }
     func markShelvedSeen() { sphereOp { try $0.markShelvedSeen() } }
     func completeStep(_ id: String, text: String) {
         sphereOp { try $0.completeNextStep(id, now: now()) }

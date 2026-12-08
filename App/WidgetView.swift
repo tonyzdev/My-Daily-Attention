@@ -484,6 +484,10 @@ struct SphereCardView: View {
     /// Seconds that fill the whole bar (shared by all cards in the list).
     var scale: Double = 0
     @State private var dropTarget = false
+    /// Renaming in place (right-click → 改名): Enter or clicking away saves, Esc cancels.
+    @State private var renaming = false
+    @State private var newName = ""
+    @FocusState private var nameFocused: Bool
     /// A step of this card whose undo is on offer right now.
     var undoneStep: DoneStep? {
         guard case let .step(id) = model.undo?.place else { return nil }
@@ -494,7 +498,19 @@ struct SphereCardView: View {
         let current = isToday && card.isCurrent
         VStack(alignment: .leading, spacing: Space.s1) {
             HStack(spacing: Space.s2) {
-                Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                if renaming {
+                    TextField("线名", text: $newName).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .padding(.horizontal, Space.s1)
+                        .background(RoundedRectangle(cornerRadius: Space.bar).fill(Color.black.opacity(0.25)))
+                        .focused($nameFocused)
+                        .onSubmit { commitRename() }
+                        .onExitCommand { renaming = false }
+                        .onChange(of: nameFocused) { _, f in if !f, renaming { commitRename() } }
+                        .onAppear { nameFocused = true }
+                } else {
+                    Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                }
                 if current { Text("● 现在").font(Theme.font(.caption)).foregroundStyle(Theme.now) }
                 if card.claimedSeconds >= 60 {
                     Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
@@ -541,6 +557,7 @@ struct SphereCardView: View {
         .opacity(card.status == "active" ? 1 : 0.75)
         .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
         .contextMenu {
+            Button("改名") { newName = card.name; renaming = true }
             if card.status == "active" || card.status == "shelved" {
                 Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
             }
@@ -552,6 +569,11 @@ struct SphereCardView: View {
             guard isToday, let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
             model.activateSphere(id, replacing: card.id); return true
         } isTargeted: { dropTarget = isToday && $0 }
+    }
+    private func commitRename() {
+        renaming = false
+        let n = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty, n != card.name { model.renameSphere(card.id, to: n) }
     }
 }
 
