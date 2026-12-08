@@ -2,15 +2,48 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm run build",
   "outputDirectory": "public",
-  "regions": ["hkg1"],
+  "regions": [
+    "hkg1"
+  ],
   "functions": {
-    "api/items/wait.js": { "maxDuration": 300 },
-    "api/**/*.js": { "maxDuration": 15 }
+    "api/items/wait.js": {
+      "maxDuration": 300
+    },
+    "api/config.js": {
+      "maxDuration": 15
+    },
+    "api/presence.js": {
+      "maxDuration": 15
+    },
+    "api/upload.js": {
+      "maxDuration": 15
+    },
+    "api/items/index.js": {
+      "maxDuration": 15
+    },
+    "api/items/ack.js": {
+      "maxDuration": 15
+    },
+    "api/items/file.js": {
+      "maxDuration": 15
+    },
+    "api/items/status.js": {
+      "maxDuration": 15
+    }
   },
   "headers": [
-    { "source": "/(.*)", "headers": [
-      { "key": "X-Content-Type-Options", "value": "nosniff" },
-      { "key": "Referrer-Policy", "value": "no-referrer" }
-    ] }
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        }
+      ]
+    }
   ]
 }

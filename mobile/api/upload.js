@@ -6,7 +6,8 @@ import { deny, json } from '../lib/http.js';
 
 export async function POST(request) {
   const no = deny(request); if (no) return no;
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== 'object') return json({ error: 'bad json' }, 400);
   try {
     const res = await handleUpload({
       request,

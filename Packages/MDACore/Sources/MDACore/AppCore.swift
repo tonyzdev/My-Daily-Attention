@@ -89,26 +89,51 @@ public final class AppCore: Sendable {
 
     public var spheres: SphereStore { SphereStore(db) }
 
+    /// Every case but a thrown error means the item is handled and may be acked. A throw (disk, database) means
+    /// try again later: the relay keeps it.
+    public enum PhoneIngest: Equatable, Sendable {
+        case added, duplicate
+        /// Blank text: nothing to keep.
+        case blank
+        /// The id isn't the relay's shape (`^[A-Za-z0-9_-]{8,40}$`); it would end up in a file name, so it's dropped.
+        case badID
+        /// An image that doesn't decode: its bytes are kept at this path instead of blocking the queue.
+        case quarantined(String)
+    }
+    public static func validPhoneID(_ s: String) -> Bool {
+        (8...40).contains(s.count) && s.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") }
+    }
+
     /// One item from the phone relay, filed exactly like a paste (source "phone"). The entry id is derived from the
-    /// relay's item id, so an item delivered twice (received, but the ack got lost) is added once. Returns false
-    /// for a repeat. Only after this returns is the item safe to ack.
+    /// relay's item id, so an item delivered twice (received, but the ack got lost) is added once (`.duplicate`).
+    /// Only after this returns is the item safe to ack.
     @discardableResult
-    public func ingestPhone(itemID: String, _ item: InboxItem, imageDir: URL = AppPaths.inboxDir, now: Date = Date()) async throws -> Bool {
+    public func ingestPhone(itemID: String, _ item: InboxItem, imageDir: URL = AppPaths.inboxDir,
+                            quarantineDir: URL = AppPaths.phoneQuarantineDir, now: Date = Date()) async throws -> PhoneIngest {
+        guard Self.validPhoneID(itemID) else { return .badID }
         let id = Self.phoneEntryID(itemID)
-        if try await db.writer.read({ try Entry.exists($0, key: id) }) { return false }
+        if try await db.writer.read({ try Entry.exists($0, key: id) }) { return .duplicate }
         let entry: Entry?
-        switch item {
-        case .text(let s): entry = Inbox.entry(forText: s, source: "phone", now: now, id: id)
-        case .imageData(let d): entry = try Inbox.entry(forImage: d, dir: imageDir, source: "phone", now: now, id: id)
-        case .imageFile(let u): entry = try Inbox.entry(forImage: Data(contentsOf: u), dir: imageDir, source: "phone", now: now, id: id)
+        do {
+            switch item {
+            case .text(let s): entry = Inbox.entry(forText: s, source: "phone", now: now, id: id)
+            case .imageData(let d): entry = try Inbox.entry(forImage: d, dir: imageDir, source: "phone", now: now, id: id)
+            case .imageFile(let u): entry = try Inbox.entry(forImage: Data(contentsOf: u), dir: imageDir, source: "phone", now: now, id: id)
+            }
+        } catch ImageDownscale.Failure.unreadable {
+            let data: Data? = switch item { case .imageData(let d): d; case .imageFile(let u): try? Data(contentsOf: u); case .text: nil }
+            try FileManager.default.createDirectory(at: quarantineDir, withIntermediateDirectories: true)
+            let url = quarantineDir.appendingPathComponent(itemID + ".bin")
+            try (data ?? Data()).write(to: url, options: .atomic)
+            return .quarantined(url.path)
         }
-        guard let entry else { return true }   // blank text: nothing to keep, but done with it
+        guard let entry else { return .blank }
         let added = try await db.writer.write { db -> Bool in
             try entry.insert(db, onConflict: .ignore)
             return db.changesCount > 0
         }
         if added { try await scheduler.notify(TriggerID.pasteTidy, at: Date(timeIntervalSince1970: entry.createdAt)) }
-        return added
+        return added ? .added : .duplicate
     }
     public static func phoneEntryID(_ itemID: String) -> String { "phone_" + itemID }
 

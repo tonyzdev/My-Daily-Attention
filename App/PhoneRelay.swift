@@ -93,31 +93,56 @@ final class PhoneRelay {
         }
     }
 
+    /// Items in seq order. Each is either handled (ingested, a repeat, blank, quarantined, gone from the relay)
+    /// and acked, or it stops the batch: the ones before it are acked and the cursor stays below it, so it comes
+    /// back on the next wait. Only a relay 404 that says `missing` counts as gone; any other status is retried.
     private func handle(_ items: [Item], base: URL, token: String) async throws {
         guard let core = model.core else { return }
         var done: [Int] = []
-        for it in items {
-            let item: InboxItem
-            switch it.kind {
-            case "image":
-                let (data, resp) = try await session.data(for: request(base, "api/items/file", query: ["seq": "\(it.seq)"], token: token))
-                guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                    // The upload is gone (deleted, expired): nothing to keep; ack so it stops coming back.
-                    SelfTest.log("phone relay: image \(it.id) missing on relay"); done.append(it.seq); continue
+        var stop: Error?
+        for it in items.sorted(by: { $0.seq < $1.seq }) {
+            do {
+                guard AppCore.validPhoneID(it.id) else {
+                    SelfTest.log("phone relay: dropped item with bad id seq=\(it.seq)"); done.append(it.seq); continue
                 }
-                item = .imageData(data)
-            default:
-                item = .text(it.text ?? "")
+                let item: InboxItem
+                switch it.kind {
+                case "image":
+                    switch try await download(base, seq: it.seq, token: token) {
+                    case .some(let data): item = .imageData(data)
+                    case .none: SelfTest.log("phone relay: image \(it.id) missing on relay"); done.append(it.seq); continue
+                    }
+                default:
+                    item = .text(it.text ?? "")
+                }
+                let r = try await core.ingestPhone(itemID: it.id, item, now: model.now())
+                SelfTest.log("phone ingested id=\(it.id) kind=\(it.kind) result=\(r) relay_lag_ms=\(Int(Date().timeIntervalSince1970 * 1000) - it.at)")
+                if r == .added { lastReceived = Date() }
+                done.append(it.seq)
+            } catch is CancellationError {
+                stop = CancellationError(); break
+            } catch {
+                SelfTest.log("phone relay: item \(it.id) seq=\(it.seq) kept for later: \(error)")
+                stop = error; break
             }
-            let added = try await core.ingestPhone(itemID: it.id, item, now: model.now())
-            SelfTest.log("phone ingested id=\(it.id) kind=\(it.kind) new=\(added) relay_lag_ms=\(Int(Date().timeIntervalSince1970 * 1000) - it.at)")
-            if added { lastReceived = Date() }
-            done.append(it.seq)
         }
         await model.refresh()
-        guard !done.isEmpty else { return }
-        let _: AckResponse = try await call(base, "api/items/ack", body: ["seqs": done], token: token)
-        try core.settings.set(Self.cursorKey, done.max()!)
+        if !done.isEmpty {
+            let _: AckResponse = try await call(base, "api/items/ack", body: ["seqs": done], token: token)
+            try core.settings.set(Self.cursorKey, done.max()!)
+        }
+        if let stop { throw stop }
+    }
+
+    /// An item's image: the bytes; nil when the relay says it's definitely gone (404 with `missing`). Anything
+    /// else throws, so the item stays queued.
+    private func download(_ base: URL, seq: Int, token: String) async throws -> Data? {
+        let (data, resp) = try await session.data(for: request(base, "api/items/file", query: ["seq": "\(seq)"], token: token))
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 200 { return data }
+        struct Missing: Decodable { let missing: Bool? }
+        if status == 404, (try? JSONDecoder().decode(Missing.self, from: data))?.missing == true { return nil }
+        throw HTTPError(status: status)
     }
 
     private func nap(_ seconds: Double) async {
