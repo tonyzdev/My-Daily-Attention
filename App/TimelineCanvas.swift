@@ -13,14 +13,19 @@ struct TimelineCanvas: View {
     static let startHour = 0.0, endHour = 24.0, bandStart = 6.0
     static let hourHeight: CGFloat = 40
     /// Space above 00:00 and below 24:00 so the first/last tick and its label aren't clipped by the edges.
-    static let inset: CGFloat = 10
+    static let inset: CGFloat = 12
     static var height: CGFloat { CGFloat(endHour - startHour) * hourHeight + 2 * inset }
     static func y(hour: Double) -> CGFloat { inset + CGFloat(hour - startHour) * hourHeight }
-    static let planX: CGFloat = 46, planW: CGFloat = 44
-    static let actX: CGFloat = 96, actW: CGFloat = 30
+    /// Lanes on the 4pt grid: plan 48–92, 4 gap, actual 96–128.
+    static let planX: CGFloat = 48, planW: CGFloat = 44
+    static let actX: CGFloat = 96, actW: CGFloat = 32
+    /// A plan block at least this tall shows its line's first two characters.
+    static let labelMinHeight: CGFloat = 20
     static let curveW: CGFloat = 44
 
     var body: some View {
+        let names = Dictionary((snap.active + snap.dayLines).map { ($0.id, $0.name) } + snap.shelved.map { ($0.id, $0.name) },
+                               uniquingKeysWith: { a, _ in a })
         Canvas { ctx, size in
             let W = size.width, H = size.height
             func y(_ hour: Double) -> CGFloat { Self.y(hour: hour) }
@@ -80,7 +85,11 @@ struct TimelineCanvas: View {
                 }
                 ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
                 if b.source == "user" { ctx.stroke(shape, with: .color(Theme.ink.opacity(0.7)), lineWidth: 1) }
-                // No text in blocks: the lanes are too narrow for it; colour says which line.
+                // Plan blocks tall enough carry the line's first two characters (11pt); short ones rely on colour.
+                if b.lane == .plan, rect.height >= Self.labelMinHeight, let id = b.sphereId, let name = names[id] {
+                    ctx.draw(Text(String(name.prefix(2))).font(Theme.font(.caption, .semibold)).foregroundStyle(Color.black.opacity(0.72)),
+                             at: CGPoint(x: rect.minX + Space.s1, y: rect.minY + Space.s1), anchor: .topLeading)
+                }
             }
             for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4, opacity: 0.95) }
             for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2, opacity: 0.8) }

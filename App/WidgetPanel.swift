@@ -19,7 +19,7 @@ enum WidgetLayer: String, CaseIterable, Identifiable {
 
 final class WidgetPanel: NSPanel {
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 720),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 528, height: 720),
                    styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         isFloatingPanel = false
         hidesOnDeactivate = false
@@ -30,7 +30,7 @@ final class WidgetPanel: NSPanel {
         isReleasedWhenClosed = false
         // All desktops; stays put during Mission Control / Show Desktop; not in ⌘` cycling.
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        minSize = NSSize(width: 400, height: 460)
+        minSize = NSSize(width: 528, height: 460)   // narrower squeezes the bars to 0 and clips the fold chips
     }
     override var canBecomeKey: Bool { true }   // typing + ⌘V into the widget
     var onPaste: (() -> Void)?
@@ -64,7 +64,7 @@ final class WidgetController {
         panel.onPaste = { Task { @MainActor in await model.pasteFromPasteboard() } }
         if !panel.setFrameUsingName(Self.autosaveName) {
             let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            panel.setFrame(NSRect(x: vf.maxX - 520 - 24, y: vf.maxY - 720 - 24, width: 520, height: 720), display: false)
+            panel.setFrame(NSRect(x: vf.maxX - 528 - 24, y: vf.maxY - 720 - 24, width: 528, height: 720), display: false)
         }
         panel.setFrameAutosaveName(Self.autosaveName)
     }
@@ -88,7 +88,7 @@ final class WidgetController {
             panel.setFrame(NSRect(x: f.minX, y: f.maxY - Self.miniSize.height, width: Self.miniSize.width, height: Self.miniSize.height), display: true, animate: true)
         } else if !collapsed, let f = expandedFrame {
             expandedFrame = nil
-            panel.minSize = NSSize(width: 400, height: 460)
+            panel.minSize = NSSize(width: 528, height: 460)   // narrower squeezes the bars to 0 and clips the fold chips
             panel.setFrame(f, display: true, animate: true)
             panel.setFrameAutosaveName(Self.autosaveName)
         }

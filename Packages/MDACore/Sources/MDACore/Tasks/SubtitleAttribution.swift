@@ -142,7 +142,7 @@ public struct SubtitleAttributionJob: JobHandler {
     static func previousContext(_ db: Database, before: Double, spheres: [Sphere]) throws -> String? {
         guard let r = try Row.fetchOne(db, sql: """
             SELECT r.sphere_id, r.label, r.end_at FROM attributed_runs r JOIN derivations d ON d.id = r.derivation_id
-            WHERE d.kind = 'attribution' AND d.producer != 'rule' AND r.end_at <= ? + 1 AND r.end_at > ? - 3600
+            WHERE d.kind = 'attribution' AND d.producer != 'rule' AND r.end_at <= ? + 1 AND r.end_at > ? - 3600 AND \(LineClaims.inEffectSQL("d"))
             ORDER BY r.end_at DESC, d.created_at DESC LIMIT 1
             """, arguments: [before, before]) else { return nil }
         let sid: String? = r["sphere_id"]
@@ -235,7 +235,7 @@ public enum RuleAttribution {
         let rows = try Row.fetchAll(db, sql: """
             SELECT r.sphere_id, r.segment_ids FROM attributed_runs r JOIN derivations d ON d.id = r.derivation_id
             WHERE d.kind = 'attribution' AND d.producer IN ('ai_quick','daydream','user') AND r.sphere_id IS NOT NULL
-              AND r.end_at > ? ORDER BY d.created_at, r.start_at
+              AND r.end_at > ? AND \(LineClaims.inEffectSQL("d")) ORDER BY d.created_at, r.start_at
             """, arguments: [since])
         var segToSphere: [String: String] = [:]
         for r in rows {

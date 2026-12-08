@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v4"
+    public static let promptVersion = "quick_tidy.v5"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -120,6 +120,8 @@ public struct QuickTidy: LLMTask {
         2. sphere_id：只有内容明显属于某条已有工作线时才填（提到了这条线的主题，或是这条线某个下一步的完成/新待办）。
            只是名字或领域沾边不算；note/draft/remind/question/preference 拿不准就填 null，它会进收集箱等用户处理。不要硬塞。
            proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的线时才提议，否则 null。杂务/邮件归到杂务类的线。
+           用户说"我要做 X""开始搞 X""接下来做 X"这类话、X 是一件要持续一段时间的事、又没有合适的已有线时，提议新线，名字用 X 的简短说法（不超过 12 字）。
+           一次性的小事（"我要回个邮件""我要订机票"）不提议新线。
         3. material_type 只是标签（arXiv 等论文链接用 paper）。链接请用网页搜索/打开读取内容后再判断；图片按 imageIndex 对应附带的第几张图，请看图。
            content_read：真的读到了链接内容或看到了图才填 true；读不到时如实填 false，并只根据已有信息整理，不要编造内容。
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。

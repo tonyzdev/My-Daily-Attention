@@ -2,6 +2,25 @@ import AppKit
 import MDACore
 import SwiftUI
 
+/// Widget grid (528 wide): window radius 20; left timeline 176 incl. the 1pt divider; top bar 40; one shared
+/// 32pt header band under it; right column with a 12 margin on all sides → content x 188…516 (width 328).
+/// Right-column keylines: 188 frame edge / colour bar, 200 line name / icon, 220 text and progress bar, 516 right edge.
+enum WidgetGrid {
+    static let leftColumn: CGFloat = 176      // incl. divider
+    static let topBar: CGFloat = 40
+    static let band: CGFloat = 32
+    /// Offsets inside the right column's content (x = 188 + offset).
+    static let nameX: CGFloat = 12            // 200
+    static let textX: CGFloat = 32            // 220
+    static let icon: CGFloat = 16
+    /// Cards: three fixed rows (name / next step or empty / progress), 60 high, 8 apart → pitch 68.
+    static let cardHeight: CGFloat = 60
+    static let cardGap: CGFloat = 8
+    static let cardsShown = 3
+    /// Right-hand numbers on a card ("计划 1h · 实际 1.8h +0.8h"), fixed so every bar has the same width.
+    static let numbersWidth: CGFloat = 148
+}
+
 struct WidgetRoot: View {
     let model: AppModel
     let onCollapseChange: (Bool) -> Void
@@ -20,8 +39,10 @@ struct WidgetRoot: View {
             }
         }
         .background(GlassBackground(tint: NSColor(Theme.glass), opacity: ThemeStore.shared.bgOpacity, blur: ThemeStore.shared.bgBlur))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line))
+        // The window shape is the container shape: elements touching its edge use ConcentricRectangle.
+        .containerShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Space.window, style: .continuous).strokeBorder(Theme.line))
         .environment(\.colorScheme, .dark)
         .onChange(of: model.isCollapsed, initial: true) { _, v in onCollapseChange(v) }
     }
@@ -34,17 +55,17 @@ struct WidgetView: View {
     var body: some View {
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
-            Divider().overlay(Theme.line)
+            HeaderBand(model: model, snap: snap)
             HStack(spacing: 0) {
                 DayTimeline(model: model, today: snap)
-                    .frame(width: 176)
+                    .frame(width: WidgetGrid.leftColumn - 1)
                 Rectangle().fill(Theme.line).frame(width: 1)
                 RightColumn(model: model, snap: snap)
             }
         }
         // Press and drag anywhere that isn't a control to move the widget (buttons, fields, cards' menus keep working).
         .background(WindowDragArea()).movesWindow()
-        .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 14, height: 14) }
+        .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 16, height: 16) }
         .onDrop(of: PasteReader.dropTypes, isTargeted: nil) { providers in
             PasteReader.items(from: providers) { items in Task { await model.ingest(items, source: "drop") } }
             return true
@@ -52,12 +73,13 @@ struct WidgetView: View {
     }
 }
 
+/// 40 high; capsules 16 high, 12 from the edges.
 struct TopBar: View {
     let model: AppModel
     let snap: TodaySnapshot
     var body: some View {
-        HStack(spacing: 8) {
-            Text(Fmt.dateBar(model.viewOffset == 0 ? snap.now : model.viewedDayStart)).font(Theme.num(.body))
+        HStack(spacing: Space.s2) {
+            Text(Fmt.dateBar(model.viewOffset == 0 ? snap.now : model.viewedDayStart)).font(Theme.num(.body, .medium)).foregroundStyle(Theme.ink)
                 .contentTransition(.numericText(value: Double(model.viewOffset)))
                 .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.viewOffset)
             if model.viewOffset != 0 {
@@ -66,7 +88,7 @@ struct TopBar: View {
                 Button { model.goToday() } label: { Chip(text: "回到今天", color: Theme.ink) }.buttonStyle(.plain)
             }
             if model.isDemo { Chip(text: "示例数据", color: Theme.dim) }
-            Spacer()
+            Spacer(minLength: 0)
             Button { model.presentSubtitles?() } label: {
                 if model.recording {
                     let n = model.recordingNow
@@ -87,12 +109,40 @@ struct TopBar: View {
             }
             if !model.codexOK { Chip(text: "codex 异常", color: Theme.now).help(model.codexStatus) }
         }
-        .font(Theme.font(.body)).foregroundStyle(Theme.dim)
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, Space.margin)
+        .frame(height: WidgetGrid.topBar)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
         .background(WindowDragArea()).movesWindow()
     }
 }
 
+/// One 32pt band across both columns, so their first rows line up: lane names on the left, the right
+/// column's heading on the right.
+struct HeaderBand: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    var body: some View {
+        let off = model.viewOffset
+        let day = model.timelineSnapshot(today: snap)
+        HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                Text("计划").frame(width: TimelineCanvas.planW).offset(x: TimelineCanvas.planX)
+                Text("实际").frame(width: TimelineCanvas.actW).offset(x: TimelineCanvas.actX)
+            }
+            .frame(width: WidgetGrid.leftColumn - 1, alignment: .leading)
+            Rectangle().fill(Theme.line).frame(width: 1)
+            Text(off == 0 ? "今天到目前为止（记录值）" : off > 0 ? "\(Fmt.dateBar(day.dayStart)) · 计划" : "\(Fmt.dateBar(day.dayStart)) 的记录值")
+                .padding(.horizontal, Space.margin)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
+        .frame(height: WidgetGrid.band)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .background(WindowDragArea()).movesWindow()
+    }
+}
+
+/// 16 high capsule, 11pt.
 struct Chip: View {
     let text: String
     var color: Color
@@ -106,7 +156,8 @@ struct Chip: View {
             }
         }
         .font(Theme.font(.caption)).lineLimit(1)
-        .padding(.horizontal, 7).padding(.vertical, 2)
+        .padding(.horizontal, Space.s2)
+        .frame(height: 16)
         .background(Capsule().fill(Color.white.opacity(0.07)))
     }
 }
@@ -114,61 +165,117 @@ struct Chip: View {
 struct RightColumn: View {
     let model: AppModel
     let snap: TodaySnapshot
+    @AppStorage("widget.barLegendSeen") private var legendSeen = false
+    /// Bottom edge of the visible part of the card list (for the "下面还有 N 条" cue).
+    @State private var scrollBottom: CGFloat = .infinity
+    /// Natural heights of the scrolling parts, so each takes no more than its content.
+    @State private var cardsH: CGFloat = 0
+    @State private var checksH: CGFloat = 0
     var body: some View {
         // Record of the viewed day (follows the left timeline); proposals, checks, shelf and paste box are "now".
         let day = model.timelineSnapshot(today: snap)
         let off = model.viewOffset
         let cards = Self.cards(day: day, off: off)
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                SectionLabel(left: off == 0 ? "今天到目前为止（记录值）" : off > 0 ? "\(Fmt.dateBar(day.dayStart)) · 计划" : "\(Fmt.dateBar(day.dayStart)) 的记录值")
-                HStack(spacing: 6) {
-                    StatTile(value: off > 0 ? "—" : Fmt.hours(day.stats.atComputerSeconds), label: "在电脑前")
-                    StatTile(value: off > 0 ? "—" : Fmt.minutes(day.stats.longestRunSeconds), label: "最长连续段")
-                    StatTile(value: off > 0 ? "—" : "\(day.stats.switches)", label: "工作线切换")
-                }
+        // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
+        // Any day: on another day (or for a step whose card isn't in view) the slot goes to the top of the list.
+        let slot: (index: Int, color: String, offer: AppModel.UndoOffer)? = {
+            guard let u = model.undo else { return nil }
+            switch u.place {
+            case let .card(i, color): return (off == 0 ? min(i, cards.count) : 0, color, u)
+            case let .step(id):
+                return cards.contains { $0.doneSteps.contains { $0.id == id } } ? nil : (0, "s3", u)
+            case let .line(id):   // right under the line's card, where its 认领 row was
+                guard let j = cards.firstIndex(where: { $0.id == id }) else { return (0, "s3", u) }
+                return (j + 1, cards[j].colorToken, u)
+            }
+        }()
+        let rows = cards.count + (slot == nil ? 0 : 1)
+        // Cards whose middle is below the visible part of the list (the undo slot isn't a card). Derived on every
+        // render, so it is right after a card is archived even though the scroll position didn't move.
+        let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
+        let below = (0..<rows).filter { $0 != slot?.index && CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > scrollBottom + 0.5 }.count
+        // Two groups and one gap between them: stats → cards → checks/proposals at the top; folds → log → paste box
+        // at the bottom. An open fold list grows upward into the gap.
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                StatTile(value: off > 0 ? "—" : Fmt.hours(day.stats.atComputerSeconds), label: "在电脑前")
+                StatTile(value: off > 0 ? "—" : Fmt.minutes(day.stats.longestRunSeconds), label: "最长连续段")
+                StatTile(value: off > 0 ? "—" : "\(day.stats.switches)", label: "工作线切换")
             }
             .contentTransition(.numericText())
-            SectionLabel(left: off == 0 ? "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)",
-                         right: "计划 ┃ 实际").padding(.bottom, -6)
-            // Up to 10 lines: the cards scroll when they don't fit.
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 10) {
-                    // One scale for every card: the day's largest actual or plan.
-                    let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
-                    ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0, scale: scale) }
-                    if !untouched.isEmpty {
-                        Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
-                            .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
-                    }
+            VStack(alignment: .leading, spacing: Space.s2) {
+                SectionLabel(left: (off == 0 ? "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)")
+                             + (below > 0 ? " · 下面还有 \(below) 条" : ""))
+                    .contentTransition(.numericText())
+                if !legendSeen, !cards.isEmpty {
+                    // First use: what the bar means (replaces the old "计划 ┃ 实际" header).
+                    BarLegend { legendSeen = true }.padding(.leading, WidgetGrid.textX)   // on the 220 line, above the bars
                 }
-                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
-                .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
+                // More than three: the list shows half of the fourth card, so it's plain there's more below.
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
+                        // One scale for every card: the day's largest actual or plan.
+                        let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
+                        ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
+                            if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                            SphereCardView(model: model, card: card, isToday: off == 0, scale: scale)
+                            // Earlier time of today that may be this line's (suggested; nothing moves without 认领).
+                            if off == 0, let sug = snap.claims.first(where: { $0.sphereId == card.id }) {
+                                ClaimRow(model: model, suggestion: sug, lineName: card.name, color: Theme.sphere(card.colorToken))
+                                    .padding(.top, -Space.s1)   // 4 from its card, not the 8 between cards
+                                    .transition(.opacity)
+                            }
+                        }
+                        if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                        if !untouched.isEmpty {
+                            Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
+                                .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
+                        }
+                    }
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
+                    .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
+                }
+                .scrollIndicators(.automatic)
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
+                // Natural height up to three and a half cards; in a short window it gives way last (scrolls).
+                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight),
+                       maxHeight: min(cardsH, rows > WidgetGrid.cardsShown ? Self.peekHeight : .infinity))
             }
-            .scrollIndicators(.automatic)
-            .frame(maxHeight: cards.count > 3 ? .infinity : nil)
-            .fixedSize(horizontal: false, vertical: cards.count <= 3)
-            .layoutPriority(1)
+            .layoutPriority(3)   // on the stack the column sees: cards give way last
             if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
-            ForEach(snap.checks) { CheckRow(model: model, check: $0) }
-            ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
-            ParkedLine(model: model, snap: snap)
-            if off == 0, !snap.inbox.isEmpty || !snap.upcoming.isEmpty { InboxLine(model: model, snap: snap) }
-            Spacer(minLength: 0)
-            if let u = model.undo {
-                UndoBar(offer: u) { model.performUndo() }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            // Checks and proposals: natural height while there's room; in a short window they scroll (after the log
+            // has given up rows) so the paste box is never cut.
+            if !snap.checks.isEmpty || !snap.proposed.isEmpty {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        ForEach(snap.checks) { CheckRow(model: model, check: $0) }
+                        ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in checksH = h }
+                .frame(minHeight: min(checksH, 48), maxHeight: checksH)
+                .layoutPriority(2)
             }
+            Spacer(minLength: 0)   // the only blank area in the column
+            ShelfBar(model: model, snap: snap, isToday: off == 0)
+                .layoutPriority(1)   // an open list takes the gap; past that it scrolls (≥ 2 rows) before the log shrinks
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
+                .layoutPriority(1.5)   // the log gives up rows before checks scroll; the paste box itself never shrinks
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.undo?.id)
-        .padding(.horizontal, 12).padding(.top, 12)
+        .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    /// Three cards and half of the fourth.
+    static let peekHeight = CGFloat(WidgetGrid.cardsShown) * (WidgetGrid.cardHeight + WidgetGrid.cardGap) + WidgetGrid.cardHeight / 2
 
     /// Today: the active lines. Another day: every line that had plan, activity or a ticked step that day
     /// (incl. since-shelved or completed ones), most time first; planned-but-untouched lines stay (that's the mismatch).
@@ -179,19 +286,57 @@ struct RightColumn: View {
     }
 }
 
-struct UndoBar: View {
+/// "▭ 计划  ▬ 实际 · 知道了": shown until dismissed.
+struct BarLegend: View {
+    let onDismiss: () -> Void
+    var body: some View {
+        HStack(spacing: Space.s1) {
+            RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.45), lineWidth: 1).frame(width: 16, height: 8)
+            Text("计划")
+            RoundedRectangle(cornerRadius: 2).fill(Theme.dim).frame(width: 16, height: 4).padding(.leading, Space.s1)
+            Text("实际")
+            Spacer(minLength: 0)
+            Button("知道了", action: onDismiss).buttonStyle(MiniButton(color: Theme.faint))
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+    }
+}
+
+/// An archived line's card slot for the few seconds its undo is offered: same 60pt box and 4pt bar at 188,
+/// "「杂务」已完成并归档" at 200, 撤销 flush right. When the offer lapses the slot collapses.
+struct UndoSlotRow: View {
     let offer: AppModel.UndoOffer
+    let color: String
     let action: () -> Void
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.sphere("s3"))
-            Text(offer.text).foregroundStyle(Theme.ink).lineLimit(1)
-            Spacer(minLength: 4)
+        let c = Theme.sphere(color)
+        HStack(spacing: Space.s1) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(c.opacity(0.8)).frame(width: WidgetGrid.icon)
+            Text(offer.text).foregroundStyle(Theme.dim).lineLimit(1)
+            Spacer(minLength: Space.s2)
             Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
         }
         .font(Theme.font(.body))
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Capsule().fill(Color.black.opacity(0.45)))
+        .padding(.leading, WidgetGrid.nameX)
+        .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight)
+        .background(c.opacity(0.06))
+        .overlay(alignment: .leading) { Rectangle().fill(c.opacity(0.4)).frame(width: 4) }
+        .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
+        .transition(.opacity)
+    }
+}
+
+/// A row framed like a line card: 4pt colour bar at 188, title at 200, details at 220.
+struct BarredRow<Content: View>: View {
+    let color: Color
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s1) { content() }
+            .padding(.leading, WidgetGrid.nameX).padding(.trailing, Space.s2).padding(.vertical, Space.s2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.opacity(0.06))
+            .overlay(alignment: .leading) { Rectangle().fill(color.opacity(0.8)).frame(width: 4) }
+            .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
     }
 }
 
@@ -205,21 +350,22 @@ struct CheckRow: View {
         case "maybe_done": "「\(check.sphereName)」看起来已经完成了？"
         default: "「\(check.sphereName)」还在进行吗？"
         }
-        VStack(alignment: .leading, spacing: 4) {
+        BarredRow(color: Theme.dim) {
             Text(title).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-            Text("依据：" + check.evidence).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
-            HStack(spacing: 5) {
-                if check.kind == "stale" {
-                    Button("在等") { model.answerCheck(check, .waiting) }.buttonStyle(MiniButton(color: Theme.dim))
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("依据：" + check.evidence).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
+                HStack(spacing: Space.s1) {
+                    if check.kind == "stale" {
+                        Button("在等") { model.answerCheck(check, .waiting) }.buttonStyle(MiniButton(color: Theme.dim))
+                    }
+                    Button("还在做") { model.answerCheck(check, .ongoing) }.buttonStyle(MiniButton(color: Theme.dim))
+                    Button("搁置") { model.answerCheck(check, .shelved) }.buttonStyle(MiniButton(color: Theme.dim))
+                    Spacer()
+                    Button("完成归档") { model.answerCheck(check, .completed) }.buttonStyle(MiniButton(color: Theme.sphere("s3")))
                 }
-                Button("还在做") { model.answerCheck(check, .ongoing) }.buttonStyle(MiniButton(color: Theme.dim))
-                Button("搁置") { model.answerCheck(check, .shelved) }.buttonStyle(MiniButton(color: Theme.dim))
-                Spacer()
-                Button("完成归档") { model.answerCheck(check, .completed) }.buttonStyle(MiniButton(color: Theme.sphere("s3")))
             }
+            .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
         }
-        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.sphere("s3").opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
     }
 }
 
@@ -230,30 +376,34 @@ struct ProposalRow: View {
     @State private var name = ""
     @State private var editing = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text("AI 提议新工作线").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4"))
-                Spacer()
-                Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))
-                Button(editing ? "确认改名" : "改名") {
-                    if editing { model.confirmSphere(proposal.id, name: name) } else { name = proposal.name; editing = true }
-                }.buttonStyle(MiniButton(color: Theme.dim))
-                if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.sphere("s4"))) }
+        BarredRow(color: Theme.sphere("s4")) {
+            HStack(spacing: Space.s1) {
+                if editing {
+                    TextField("线名", text: $name).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
+                        .padding(.horizontal, Space.s1)
+                        .background(RoundedRectangle(cornerRadius: Space.bar).fill(Color.black.opacity(0.25)))
+                        .onSubmit { model.confirmSphere(proposal.id, name: name) }
+                } else {
+                    Text(proposal.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                }
+                Text("AI 提议的新线").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")).fixedSize()
+                Spacer(minLength: 0)
             }
-            if editing {
-                TextField("线名", text: $name).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.25)))
-                    .onSubmit { model.confirmSphere(proposal.id, name: name) }
-            } else {
-                Text(proposal.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                if !proposal.evidence.isEmpty {
+                    Text("依据：" + proposal.evidence.joined(separator: " · ")).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
+                }
+                HStack(spacing: Space.s1) {
+                    Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                    Button(editing ? "确认改名" : "改名") {
+                        if editing { model.confirmSphere(proposal.id, name: name) } else { name = proposal.name; editing = true }
+                    }.buttonStyle(MiniButton(color: Theme.dim))
+                    Spacer()
+                    if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.sphere("s4"))) }
+                }
             }
-            if !proposal.evidence.isEmpty {
-                Text("依据：" + proposal.evidence.joined(separator: " · ")).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
-            }
+            .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
         }
-        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.sphere("s4").opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
     }
 }
 
@@ -272,7 +422,7 @@ struct MiniButton: ButtonStyle {
         var body: some View {
             let on = hover && enabled
             label.font(Theme.font(.caption)).foregroundStyle(on ? Theme.ink : color)
-                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .padding(.horizontal, Space.s2).frame(height: 16)
                 .background(Capsule().fill(Color.white.opacity(pressed ? 0.2 : on ? 0.14 : 0.07)))
                 .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0.18 : 0), lineWidth: 1))
                 .contentShape(Capsule())
@@ -283,7 +433,7 @@ struct MiniButton: ButtonStyle {
     }
 }
 
-/// Hover feedback for plain text buttons (fold toggles): faint fill + pointing hand.
+/// Hover feedback for plain buttons (shelf segments): faint fill + pointing hand.
 struct HoverHighlight: ViewModifier {
     @State private var hover = false
     @Environment(\.isEnabled) private var enabled
@@ -305,23 +455,28 @@ struct SectionLabel: View {
             Spacer()
             if let right { Text(right) }
         }
-        .font(Theme.font(.caption)).tracking(0.8).foregroundStyle(Theme.faint)
+        .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
     }
 }
 
+/// Stat block: radius 8, padding 8 / 12, value 20 + label 11. Shared by the widget and the morning report.
 struct StatTile: View {
+    /// Width of one tile in the widget's three-up row: (328 − 2 × 8) / 3.
+    static let width: CGFloat = 104
     let value: String, label: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(value).font(Theme.stat()).foregroundStyle(Theme.ink)
             Text(label).font(Theme.font(.caption)).foregroundStyle(Theme.faint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 7).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+        .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
+        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
     }
 }
 
+/// Fixed three rows, 60 high: name (200) / next step, else the latest ticked step, else empty (icon 200, text 220) /
+/// progress bar (220) with "计划 · 实际" ending at 516.
 struct SphereCardView: View {
     let model: AppModel
     let card: SphereCard
@@ -329,58 +484,68 @@ struct SphereCardView: View {
     /// Seconds that fill the whole bar (shared by all cards in the list).
     var scale: Double = 0
     @State private var dropTarget = false
+    /// A step of this card whose undo is on offer right now.
+    var undoneStep: DoneStep? {
+        guard case let .step(id) = model.undo?.place else { return nil }
+        return card.doneSteps.first { $0.id == id }
+    }
     var body: some View {
         let c = Theme.sphere(card.colorToken)
         let current = isToday && card.isCurrent
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            HStack(spacing: Space.s2) {
                 Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 if current { Text("● 现在").font(Theme.font(.caption)).foregroundStyle(Theme.now) }
+                if card.claimedSeconds >= 60 {
+                    Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+                        .padding(.horizontal, Space.s1).background(Capsule().fill(Color.white.opacity(0.07)))
+                        .help("其中 \(Fmt.minutes(card.claimedSeconds)) 是确认这条线后，从今天早些时候认领来的（右键可撤销）")
+                }
                 if card.status != "active" {
                     Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Color.white.opacity(0.07)))
+                        .padding(.horizontal, Space.s1).background(Capsule().fill(Color.white.opacity(0.07)))
                 }
             }
-            // Ticked on this day (today: the last two, so "done" stays visible instead of the card looking empty).
-            ForEach(isToday ? Array(card.doneSteps.prefix(2)) : card.doneSteps) { d in
-                DoneStepRow(step: d, color: c)
-                    .transition(.asymmetric(insertion: .opacity, removal: .opacity))
+            .frame(height: 16)
+            Group {
+                if let d = undoneStep {
+                    // Just ticked: the step stays on its row with 撤销 until the offer lapses.
+                    DoneStepRow(step: d, color: c) { model.performUndo() }.transition(.opacity)
+                } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
+                    StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
+                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+                } else if let d = card.doneSteps.last {
+                    DoneStepRow(step: d, color: c).transition(.opacity)
+                } else {
+                    Color.clear   // keeps the rhythm: every card has three rows
+                }
             }
-            if isToday, let step = card.nextStep, let sid = card.nextStepID {
-                StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
-                    .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
-            }
-            HStack(spacing: 6) {
-                // Fixed-width labels on both sides so every card's track is the same width (shared scale).
-                Text(card.plannedSeconds > 0 ? Fmt.hours(card.plannedSeconds) : "—").frame(width: 26, alignment: .leading)
+            .frame(height: 16)
+            HStack(spacing: Space.s2) {
                 PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, runs: card.runSeconds,
                               scale: max(scale, card.actualSeconds, card.plannedSeconds), color: c)
-                HStack(spacing: 0) {
-                    Text(Fmt.hours(card.actualSeconds))
-                    // Overrun is said in words, not colour.
-                    if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
-                        Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.now).fontWeight(.semibold)
-                    }
-                    Text(" · 最长 \(Fmt.minutes(card.longestRunSeconds))")
-                }
-                .lineLimit(1).fixedSize().frame(width: 122, alignment: .trailing)
+                CardNumbers(card: card).frame(width: WidgetGrid.numbersWidth, alignment: .trailing)
             }
-            .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+            .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+            .frame(height: 12)
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.doneSteps)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.nextStepID)
-        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: undoneStep?.id)
+        .padding(.leading, WidgetGrid.nameX).padding(.vertical, Space.s1)
+        .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight, alignment: .topLeading)
         .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : current ? c.opacity(0.10) : .clear)
-        .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 8, topTrailingRadius: 8))
-        .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 3) }
+        .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 4) }
+        .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
         .opacity(card.status == "active" ? 1 : 0.75)
+        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
         .contextMenu {
             if card.status == "active" || card.status == "shelved" {
                 Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
             }
             if card.status == "active" { Button("搁置这条线") { model.shelveSphere(card.id) } }
+            if isToday, card.claimedSeconds > 0 { Button("撤销追溯的 \(Fmt.minutes(card.claimedSeconds))") { model.undoClaim(sphereID: card.id, name: card.name) } }
         }
         // Drop a shelved line here: it comes in, this one goes to the shelf.
         .dropDestination(for: String.self) { ids, _ in
@@ -390,8 +555,81 @@ struct SphereCardView: View {
     }
 }
 
+/// "之前 10:20–11:05 在飞书「增长组」，可能属于这条线 · 共 42m · 认领 / 不要", under the line's card. Same keylines as a
+/// card: chevron in the 200 column, text on the 220 line, buttons flush with 516; spacing and type from the grid.
+/// Expands to the individual stretches (time · place · reason), also on 220.
+struct ClaimRow: View {
+    let model: AppModel
+    let suggestion: ClaimSuggestion
+    let lineName: String
+    let color: Color
+    @State private var open = CommandLine.arguments.contains("--demo-claim-open")   // demo screenshots only
+    var body: some View {
+        let places = Set(suggestion.items.map(\.place)).count
+        VStack(alignment: .leading, spacing: Space.s1) {
+            HStack(alignment: .center, spacing: Space.s2) {
+                Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0)).frame(width: WidgetGrid.icon)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("之前 \(Fmt.hm(suggestion.start))–\(Fmt.hm(suggestion.end)) 在\(suggestion.mainPlace)\(places > 1 ? " 等 \(places) 处" : "")")
+                                .font(Theme.font(.body)).foregroundStyle(Theme.ink).lineLimit(1)
+                            (Text("可能属于这条线 · 共 ") + Text(Fmt.minutes(suggestion.totalSeconds)).foregroundStyle(Theme.ink)
+                             + Text(" · \(suggestion.items.count) 段"))
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(open ? "收起" : "展开看每一段")
+                Spacer(minLength: Space.s1)
+                Button("不要") { model.dismissClaim(suggestion) }.buttonStyle(MiniButton(color: Theme.faint))
+                Button("认领") { model.claim(suggestion, lineName: lineName) }.buttonStyle(MiniButton(color: Theme.ink))
+            }
+            if open {
+                ForEach(suggestion.items, id: \.start) { it in
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                        Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
+                            .font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                        Text(it.place).foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                        Text(it.reason).foregroundStyle(Theme.faint).lineLimit(1).help("现记在 \(it.currentlyIn)")
+                        Spacer(minLength: Space.s1)
+                        // Where it sits now, when the stretches don't all sit in the same place.
+                        if Set(suggestion.items.map(\.currentlyIn)).count > 1 {
+                            Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint).lineLimit(1).fixedSize()
+                        }
+                    }
+                    .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+                }
+            }
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+        .padding(.leading, WidgetGrid.nameX).padding(.trailing, Space.s2).padding(.vertical, Space.s2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(color.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: Space.card, style: .continuous).strokeBorder(color.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+    }
+}
+
+/// "计划 1h · 实际 1.8h +0.8h": overrun is said in words.
+struct CardNumbers: View {
+    let card: SphereCard
+    var body: some View {
+        HStack(spacing: 0) {
+            if card.plannedSeconds > 0 { Text("计划 \(Fmt.hours(card.plannedSeconds)) · ") }
+            Text("实际 ")
+            Text(Fmt.hours(card.actualSeconds)).foregroundStyle(Theme.dim)
+            if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
+                Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.now).fontWeight(.semibold)
+            }
+        }
+        .font(Theme.num(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
+    }
+}
+
 /// An open next step: click the circle → it fills with a tick, the text is struck through, then it is completed
-/// (an undo bar appears for a few seconds).
+/// (an undo bar appears for a few seconds). Icon in the 200 column, text at 220.
 struct StepRow: View {
     let model: AppModel
     let stepID: String
@@ -400,22 +638,22 @@ struct StepRow: View {
     @State private var ticked = false
     @State private var hover = false
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
+        HStack(spacing: Space.s1) {
             Button {
                 guard !ticked else { return }
                 withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { ticked = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { model.completeStep(stepID, text: text) }
             } label: {
                 Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
-                    .font(Theme.font(.title))
+                    .font(Theme.font(.body))
                     .foregroundStyle(ticked ? color : hover ? Theme.ink : Theme.faint)
                     .scaleEffect(ticked ? 1.15 : 1)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 16, height: 16).contentShape(Rectangle())
+                    .frame(width: WidgetGrid.icon, height: WidgetGrid.icon).contentShape(Rectangle())
             }
             .buttonStyle(.plain).onHover { hover = $0 }.help("做完了，勾掉")
             Text("下一步：\(text)").font(Theme.font(.body)).foregroundStyle(ticked ? Theme.faint : Theme.dim)
-                .strikethrough(ticked, color: Theme.faint).lineLimit(2)
+                .strikethrough(ticked, color: Theme.faint).lineLimit(1)
         }
     }
 }
@@ -423,19 +661,26 @@ struct StepRow: View {
 struct DoneStepRow: View {
     let step: DoneStep
     let color: Color
+    /// Set while its undo is on offer: 撤销 flush with the card's right edge.
+    var onUndo: (() -> Void)? = nil
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: "checkmark.circle.fill").font(Theme.font(.body)).foregroundStyle(color.opacity(0.8)).frame(width: 16)
-            Text(step.text).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
+        HStack(spacing: Space.s1) {
+            Image(systemName: "checkmark.circle.fill").font(Theme.font(.body)).foregroundStyle(color.opacity(0.8))
+                .frame(width: WidgetGrid.icon, height: WidgetGrid.icon)
+            Text(step.text).font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
             Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
+            if let onUndo {
+                Spacer(minLength: Space.s2)
+                Button("撤销", action: onUndo).buttonStyle(MiniButton(color: Theme.ink))
+            }
         }
-        .font(Theme.font(.caption))
     }
 }
 
 /// Plan vs actual on the list's shared scale. Actual is one continuous bar made of the line's stretches in
 /// time order: the longer a stretch ran unbroken, the more solid its colour (fragments are faint). Each
-/// stretch holds its colour over its middle 40% and blends into the next. Plan is a thin outline box.
+/// stretch holds its colour over its middle 40% and blends into the next. Plan is an outline box 2pt outside
+/// the bar, so its corner is concentric with the bar's (4 + 2 = 6).
 struct PlanActualBar: View {
     let planned: Double, actual: Double, runs: [Double], scale: Double, color: Color
     /// A stretch this long (or longer) is drawn fully opaque.
@@ -449,16 +694,16 @@ struct PlanActualBar: View {
             let unit = scale > 0 ? w / scale : 0
             ZStack(alignment: .leading) {
                 if actual > 0 {
-                    // A sliver stays visible as a short square-ended bar, not a dot.
-                    let aw = min(w, max(3, actual * unit))
-                    RoundedRectangle(cornerRadius: aw < 10 ? 1 : 3)
+                    // A sliver stays visible as a short bar, not a dot.
+                    let aw = min(w, max(4, actual * unit))
+                    RoundedRectangle(cornerRadius: min(Space.bar, aw / 2))
                         .fill(LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing))
                         .frame(width: aw, height: Self.height)
                 }
                 if planned > 0 {
-                    RoundedRectangle(cornerRadius: 3)
-                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 1.2)
-                        .frame(width: max(4, min(w, planned * unit)), height: Self.height + 4)
+                    RoundedRectangle(cornerRadius: Space.bar + 2)
+                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                        .frame(width: max(Space.s3, min(w, planned * unit)), height: Self.height + 4)
                 }
             }
             .frame(height: g.size.height)
@@ -483,99 +728,41 @@ struct PlanActualBar: View {
     }
 }
 
-/// "搁置 1 ›    已完成 2 ›": two separate toggles. Shelved lines are paused (换上 brings one back);
-/// completed lines are history (重新打开 undoes a completion).
-/// One fold toggle: "搁置 [1] ›". Count in a badge, one chevron that turns down when open,
-/// and the open one is highlighted, so it's clear which list is showing.
+/// One segment of the shelf bar: "搁置 1 ›". Count in a badge, a chevron that turns down when open.
 struct FoldLabel: View {
     let title: String
     let count: Int
     let isOpen: Bool
-    var note: String? = nil
-    var noteColor: Color = Theme.faint
+    var dot: Color? = nil
+    /// "下一个 17:30" for reminders: shown when the chip is wide enough, else only in the tooltip.
+    var detail: String? = nil
     var body: some View {
-        HStack(spacing: 5) {
-            Text(title)
+        HStack(spacing: Space.s1) {
+            if let dot { Circle().fill(dot).frame(width: 4, height: 4) }
+            if let detail {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(title) · \(detail)").lineLimit(1)
+                    Text(title)
+                }
+            } else {
+                Text(title)
+            }
             Text("\(count)").font(Theme.num(.caption, .medium))
-                .padding(.horizontal, 5).padding(.vertical, 1)
+                .padding(.horizontal, Space.s1)
                 .background(Capsule().fill(Color.white.opacity(isOpen ? 0.14 : 0.07)))
-            if let note { Text(note).font(Theme.font(.caption)).foregroundStyle(noteColor) }
             if count > 0 {
                 // Only the rotation is animated: a view-wide .animation also animated the badge and chevron's
                 // position when the list opening pushed this row up, so they trailed behind the text.
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
                     .animation(.easeOut(duration: 0.15)) { $0.rotationEffect(.degrees(isOpen ? 90 : 0)) }
             }
         }
+        .font(Theme.font(.caption))
         .foregroundStyle(isOpen ? Theme.ink : (count > 0 ? Theme.dim : Theme.faint))
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(Capsule().fill(Color.white.opacity(isOpen ? 0.06 : 0)))
+        .frame(maxWidth: .infinity).frame(height: 24)
+        .background(Capsule().fill(Color.white.opacity(isOpen ? 0.1 : 0.04)))
         .modifier(HoverHighlight())
         .contentShape(Capsule())
-    }
-}
-
-struct ParkedLine: View {
-    let model: AppModel
-    let snap: TodaySnapshot
-    private enum Open { case none, shelved, completed }
-    @State private var open = Open.none
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Rectangle().fill(Theme.line).frame(height: 1).padding(.bottom, 3)
-            HStack(spacing: 8) {
-                Button {
-                    open = open == .shelved ? .none : .shelved
-                    if open == .shelved { model.markShelvedSeen() }
-                } label: {
-                    let unseen = snap.shelved.reduce(0) { $0 + $1.unseen }
-                    FoldLabel(title: "搁置", count: snap.shelved.count, isOpen: open == .shelved,
-                              note: unseen > 0 ? "新 \(unseen)" : nil, noteColor: Theme.sphere("s4"))
-                }
-                .buttonStyle(.plain).disabled(snap.shelved.isEmpty)
-                Button { open = open == .completed ? .none : .completed } label: {
-                    FoldLabel(title: "已完成", count: snap.completedCount, isOpen: open == .completed)
-                }
-                .buttonStyle(.plain).disabled(snap.completedCount == 0)
-            }
-            .lineLimit(1)
-            if open == .shelved {
-                ForEach(snap.shelved) { s in
-                    HStack(spacing: 6) {
-                        Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
-                        if s.unseen > 0 { Text("\(s.unseen)").foregroundStyle(Theme.sphere("s4")).font(Theme.num(.caption)) }
-                        Spacer()
-                        if snap.active.count < SphereStore.maxActive {
-                            Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
-                        } else {
-                            Menu("换上") {
-                                ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
-                            }
-                            .menuStyle(.borderlessButton).fixedSize().font(Theme.font(.caption))
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(4) }
-                }
-            }
-            if open == .completed {
-                ForEach(snap.completed) { c in
-                    HStack(spacing: 6) {
-                        Text(Fmt.md(c.completedAt)).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
-                        Text(c.name).foregroundStyle(Theme.dim).lineLimit(1)
-                        Spacer()
-                        Button("重新打开") { model.reopenSphere(c.id) }.buttonStyle(MiniButton(color: Theme.faint))
-                    }
-                    .padding(.leading, 10)
-                }
-                if snap.completedCount > snap.completed.count {
-                    Text("只列最近 \(snap.completed.count) 条").font(Theme.font(.caption)).foregroundStyle(Theme.faint).padding(.leading, 10)
-                }
-            }
-        }
-        .font(Theme.font(.body)).foregroundStyle(Theme.faint)
-        .onChange(of: snap.shelved.isEmpty) { _, empty in if empty, open == .shelved { open = .none } }
-        .onChange(of: snap.completedCount) { _, n in if n == 0, open == .completed { open = .none } }
     }
 }
 
@@ -597,58 +784,143 @@ enum IntentText {
     }
 }
 
-/// "收集箱 2 · 提醒 1 ›": pastes with no clear line, and reminders/deadlines still ahead.
-struct InboxLine: View {
+/// One row of four equal segments — 搁置 / 已完成 / 收集箱 / 提醒 — each opening its own list below
+/// (one at a time). Shelved lines are paused (换上); completed are history (重新打开); the inbox holds pastes
+/// with no clear line; reminders and deadlines still ahead.
+struct ShelfBar: View {
     let model: AppModel
     let snap: TodaySnapshot
-    @AppStorage("widget.inbox.open") private var open = false
+    var isToday = true
+    enum Open: String { case none, shelved, completed, inbox, reminders }
+    @AppStorage("widget.shelf.open") private var open = Open.none
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button { open.toggle() } label: {
-                HStack(spacing: 8) {
-                    FoldLabel(title: "收集箱", count: snap.inbox.count, isOpen: open)
-                    if !snap.upcoming.isEmpty {
-                        Text("提醒 \(snap.upcoming.count)" + (snap.upcoming.first.map { " · 下一个 \(Fmt.when($0.due, now: snap.now))" } ?? ""))
-                            .foregroundStyle(Theme.faint)
-                    }
-                }
-                .lineLimit(1).contentShape(Rectangle())
+        // The fold row stays put just above the log; an open list sits on top of it, growing upward into the
+        // column's gap, and scrolls once it would push into the cards.
+        VStack(alignment: .leading, spacing: Space.s1) {
+            if open != .none {
+                ScrollView(.vertical) { VStack(alignment: .leading, spacing: 0) { list } }
+                    .scrollIndicators(.automatic)
+                    .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
+                    .transition(.opacity)
             }
-            .buttonStyle(.plain)
-            if open {
-                ForEach(snap.upcoming) { r in
-                    HStack(spacing: 6) {
-                        Text(r.kind == "deadline" ? "截止" : "⏰").foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4"))
-                        Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
-                        Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
-                        Spacer()
-                        Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
-                    }
-                    .padding(.leading, 10)
+            HStack(spacing: Space.s2) {
+                segment(.shelved, "搁置", snap.shelved.count, dot: snap.shelved.contains { $0.unseen > 0 } ? Theme.sphere("s4") : nil) {
+                    model.markShelvedSeen()
                 }
-                ForEach(snap.inbox) { e in
-                    HStack(spacing: 6) {
-                        if let l = IntentText.label(e.intents) { Text(l).foregroundStyle(IntentText.color(e.intents)).fixedSize() }
-                        Text(e.title).foregroundStyle(Theme.dim).lineLimit(1).help(e.text ?? e.title)
-                        Spacer()
-                        if !snap.active.isEmpty {
-                            Menu {
-                                ForEach(snap.active) { a in Button(a.name) { model.fileEntry(e.id, to: a.id) } }
-                            } label: {
-                                Text("归到…").font(Theme.font(.caption))
-                            }
-                            .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
-                        }
-                        Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
-                    }
-                    .padding(.leading, 10)
-                }
+                segment(.completed, "已完成", snap.completedCount)
+                segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
+                segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0,
+                        detail: isToday ? snap.upcoming.first.map { Fmt.when($0.due, now: snap.now) } : nil)
             }
+            .lineLimit(1)
         }
         .font(Theme.font(.body)).foregroundStyle(Theme.faint)
+        .onChange(of: count(open)) { _, n in if n == 0, isToday { open = .none } }   // another day: keep the choice
+    }
+
+    static let rowH: CGFloat = 24
+    /// Rows the open list shows (its natural height in rows).
+    private var listRows: Int {
+        switch open {
+        case .shelved: snap.shelved.count
+        case .completed: snap.completed.count + (snap.completedCount > snap.completed.count ? 1 : 0)
+        case .inbox: isToday ? snap.inbox.count : 0
+        case .reminders: isToday ? snap.upcoming.count : 0
+        case .none: 0
+        }
+    }
+
+    @ViewBuilder private var list: some View {
+        switch open {
+        case .shelved:
+            ForEach(snap.shelved) { s in
+                row {
+                    Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
+                    if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")) }
+                    Spacer()
+                    if snap.active.count < SphereStore.maxActive {
+                        Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
+                    } else {
+                        Menu {
+                            ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
+                        } label: { Text("换上") }
+                        .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
+                    }
+                }
+                .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(Space.s1) }
+            }
+        case .completed:
+            ForEach(snap.completed) { c in
+                row {
+                    Text(Fmt.md(c.completedAt)).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
+                    Text(c.name).foregroundStyle(Theme.dim).lineLimit(1)
+                    Spacer()
+                    Button("重新打开") { model.reopenSphere(c.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
+            if snap.completedCount > snap.completed.count {
+                row { Text("只列最近 \(snap.completed.count) 条").font(Theme.font(.caption)).foregroundStyle(Theme.faint) }
+            }
+        case .inbox:
+            ForEach(snap.inbox) { e in
+                row {
+                    if let l = IntentText.label(e.intents) { Text(l).font(Theme.font(.caption)).foregroundStyle(IntentText.color(e.intents)).fixedSize() }
+                    Text(e.title).foregroundStyle(Theme.dim).lineLimit(1).help(e.text ?? e.title)
+                    Spacer()
+                    if !snap.active.isEmpty {
+                        Menu {
+                            ForEach(snap.active) { a in Button(a.name) { model.fileEntry(e.id, to: a.id) } }
+                        } label: { Text("归到…") }
+                        .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
+                    }
+                    Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
+        case .reminders:
+            ForEach(snap.upcoming) { r in
+                row {
+                    Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
+                        .foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4")).fixedSize()
+                    Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
+                    Spacer()
+                    Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func count(_ o: Open) -> Int {
+        switch o {
+        case .shelved: snap.shelved.count
+        case .completed: snap.completedCount
+        case .inbox: isToday ? snap.inbox.count : 0
+        case .reminders: isToday ? snap.upcoming.count : 0
+        case .none: 1
+        }
+    }
+
+    private func segment(_ o: Open, _ title: String, _ n: Int, dot: Color? = nil, detail: String? = nil, onOpen: (() -> Void)? = nil) -> some View {
+        Button {
+            open = open == o ? .none : o
+            if open == o { onOpen?() }
+        } label: {
+            FoldLabel(title: title, count: n, isOpen: open == o, dot: dot, detail: detail)
+        }
+        .help(detail.map { "下一个 \($0)" } ?? "")
+        .buttonStyle(.plain).disabled(n == 0)
+    }
+
+    /// List rows: text at the 220 line, controls flush with 516.
+    private func row<C: View>(@ViewBuilder _ c: () -> C) -> some View {
+        HStack(spacing: Space.s2) { c() }.frame(height: Self.rowH).padding(.leading, WidgetGrid.textX)
     }
 }
 
+/// Paste log and paste box. Rows: a 28pt time column + 4 gap, so the text (and a question's answer under
+/// it) starts on the 220 line.
 struct CaptureArea: View {
     let model: AppModel
     let snap: TodaySnapshot
@@ -657,70 +929,86 @@ struct CaptureArea: View {
     var isToday = true
     @State private var pulse = false
     @State private var draft = ""
+    @State private var logH: CGFloat = 0
+    static let timeW: CGFloat = WidgetGrid.textX - Space.s1
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -12).padding(.bottom, 4)
-            if !isToday, day.recent.isEmpty {
-                Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-            }
-            ForEach(day.recent.reversed()) { r in
-                HStack(spacing: 4) {
-                    Text(Fmt.hm(r.at)).font(Theme.num(.caption)).foregroundStyle(Theme.faint)
-                    if let d = r.completed.first {
-                        // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
-                        Text("✓ 完成「\(d.text)」").foregroundStyle(Theme.sphere("s3")).lineLimit(1)
-                        Spacer(minLength: 2)
-                        if isToday, r.completed.count == 1 {
-                            Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -Space.margin).padding(.bottom, Space.s2)
+            // The log keeps the newest rows in view and gives up older ones when the window is short.
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    if !isToday, day.recent.isEmpty {
+                        Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+                    }
+                    ForEach(day.recent.reversed()) { r in
+                        HStack(spacing: Space.s1) {
+                            // Condensed digits so "15:06" fits the 28pt column and the text lands on 220.
+                            Text(Fmt.hm(r.at)).font(Theme.num(.caption).width(.condensed)).foregroundStyle(Theme.faint)
+                                .lineLimit(1).frame(width: Self.timeW, alignment: .leading)
+                            if let d = r.completed.first {
+                                // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
+                                Text("✓ 完成「\(d.text)」").foregroundStyle(Theme.sphere("s3")).lineLimit(1)
+                                Spacer(minLength: Space.s1)
+                                if isToday, r.completed.count == 1 {
+                                    Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                                }
+                            } else {
+                                if let label = IntentText.label(r.intents) {
+                                    Text(label).foregroundStyle(IntentText.color(r.intents)).fixedSize()
+                                }
+                                if let n = r.sphereName {
+                                    Text("→「\(n)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")").foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                                } else if r.inInbox {
+                                    Text("→ 收集箱").foregroundStyle(Theme.dim).fixedSize()
+                                } else if r.intents.isEmpty {
+                                    Text("→ 未归线").foregroundStyle(Theme.dim).fixedSize()
+                                }
+                                Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
+                                if let t = r.remindAt { Text("⏰ \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.sphere("s4")).fixedSize() }
+                                if let t = r.dueAt { Text("截止 \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.now.opacity(0.85)).fixedSize() }
+                                if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
+                            }
                         }
-                    } else {
-                        if let label = IntentText.label(r.intents) {
-                            Text(label).foregroundStyle(IntentText.color(r.intents)).fixedSize()
+                        .font(Theme.font(.caption))
+                        if let a = r.answer {
+                            // A question gets its answer right under it, on the 220 line.
+                            Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
+                                .fixedSize(horizontal: false, vertical: true).padding(.leading, WidgetGrid.textX)
                         }
-                        if let n = r.sphereName {
-                            Text("→「\(n)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")").foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                        } else if r.inInbox {
-                            Text("→ 收集箱").foregroundStyle(Theme.dim).fixedSize()
-                        } else if r.intents.isEmpty {
-                            Text("→ 未归线").foregroundStyle(Theme.dim).fixedSize()
+                    }
+                    if snap.untidied > 0 {
+                        HStack(spacing: Space.s1) {
+                            Circle().fill(Theme.sphere("s4")).frame(width: 8, height: 8).opacity(pulse ? 0.3 : 1)
+                                .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
+                                .frame(width: Self.timeW, alignment: .leading)
+                            Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
+                                .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                         }
-                        Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
-                        if let t = r.remindAt { Text("⏰ \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.sphere("s4")).fixedSize() }
-                        if let t = r.dueAt { Text("截止 \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.now.opacity(0.85)).fixedSize() }
-                        if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
                     }
                 }
-                .font(Theme.font(.caption))
-                if let a = r.answer {
-                    // A question gets its answer right under it.
-                    Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true).padding(.leading, 40)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if snap.untidied > 0 {
-                HStack(spacing: 6) {
-                    Circle().fill(Theme.sphere("s4")).frame(width: 6, height: 6).opacity(pulse ? 0.3 : 1)
-                        .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
-                    Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
-                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(.bottom)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in logH = h }
+            .frame(maxHeight: logH)
             if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.now).lineLimit(2) }
             TextField(isToday ? "粘贴想法、链接、图片，或写「…做完了」 ⌘V" : "粘贴到今天…  ⌘V", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...4)
                 .font(Theme.font(.body)).foregroundStyle(Theme.ink)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.2)))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
+                .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
+                .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.black.opacity(0.2)))
+                .overlay(RoundedRectangle(cornerRadius: Space.card, style: .continuous).strokeBorder(Theme.line))
+                .padding(.top, Space.s1)
                 .onSubmit {
                     let t = draft; draft = ""
                     Task { await model.ingest([.text(t)], source: "typed") }
                 }
         }
-        .padding(.bottom, 12)
     }
 }
 
+/// Collapsed widget during a focus block: 12 margin, 11 / 13 / 11 type, 4pt progress capsule.
 struct MiniView: View {
     let focus: FocusBlockState
     let now: Date
@@ -728,10 +1016,10 @@ struct MiniView: View {
     var body: some View {
         let total = focus.end.timeIntervalSince(focus.start)
         let left = max(0, focus.end.timeIntervalSince(now))
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Space.s1) {
             Text("专注中 · \(focus.sphereName) · 还剩 \(Int((left / 60).rounded())) 分钟")
                 .font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
-            Text(focus.title ?? focus.sphereName).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            Text(focus.title ?? focus.sphereName).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
             if let s = focus.nextStep {
                 Text("下一步（你写的）：\(s)").font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
             }
@@ -743,7 +1031,7 @@ struct MiniView: View {
             }
             .frame(height: 4)
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
+        .padding(Space.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WindowDragArea()).movesWindow()
         .contentShape(Rectangle())
