@@ -50,6 +50,7 @@ struct StatusMenu: View {
     @AppStorage("menu.open.record") private var openRecord = false
     @AppStorage("menu.open.ai") private var openAI = false
     @AppStorage("menu.open.daydream") private var openDaydream = false
+    @AppStorage("menu.open.phone") private var openPhone = false
 
     private var permsOK: Bool { model.permAccessibility && model.permScreen && model.permAutomation == "已允许" }
 
@@ -66,6 +67,7 @@ struct StatusMenu: View {
                 SettingsSection(title: "记录与截图", icon: "record.circle", open: $openRecord) { recordSettings }
                 SettingsSection(title: "AI 模型", icon: "sparkles", open: $openAI) { aiSettings }
                 SettingsSection(title: "日梦", icon: "moon.stars", open: $openDaydream) { daydreamSettings }
+                if let p = model.phone { SettingsSection(title: "手机", icon: "iphone", open: $openPhone) { PhoneSettings(relay: p) } }
             }
             Divider()
             HStack {
@@ -104,6 +106,7 @@ struct StatusMenu: View {
                 Text(model.codexStatus).lineLimit(1)
             }
             .font(.caption).foregroundStyle(model.codexOK ? Color.secondary : Color.red)
+            if let p = model.phone, p.state != .off { PhoneStatusLine(relay: p) }
         }
     }
 
@@ -214,6 +217,45 @@ struct StatusMenu: View {
             .disabled(!model.ddEnabled)
         Row("离开电脑满") { Stepper("\(model.ddAwayMinutes) 分钟", value: $model.ddAwayMinutes, in: 15...120, step: 15).monospacedDigit() }
             .disabled(!model.ddEnabled)
+    }
+}
+
+// MARK: - Phone relay
+
+/// "手机：已连接 · 上次收到 12:03" under the codex line.
+private struct PhoneStatusLine: View {
+    let relay: PhoneRelay
+    var body: some View {
+        let (icon, text, bad): (String, String, Bool) = switch relay.state {
+        case .connected: ("iphone", "手机：已连接" + (relay.lastReceived.map { " · 上次收到 \(Fmt.hm($0))" } ?? ""), false)
+        case .connecting: ("iphone", "手机：连接中…", false)
+        case .failing(let why): ("iphone.slash", "手机：\(why)，稍后重试", true)
+        case .off: ("iphone.slash", "手机：未设置", false)
+        }
+        HStack(spacing: 4) { Image(systemName: icon); Text(text).lineLimit(1) }
+            .font(.caption).foregroundStyle(bad ? Color.orange : Color.secondary)
+    }
+}
+
+/// Relay address (settings) and token (Keychain; shown only as saved / not saved).
+private struct PhoneSettings: View {
+    @Bindable var relay: PhoneRelay
+    @State private var draftToken = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("中转地址")
+            TextField("https://….vercel.app", text: $relay.relayURL).textFieldStyle(.roundedBorder)
+        }
+        Row("口令") {
+            if relay.hasToken {
+                Text("已存入钥匙串").foregroundStyle(.secondary)
+                Button("更换") { relay.forgetToken() }.buttonStyle(.borderless)
+            } else {
+                SecureField("粘贴口令", text: $draftToken).textFieldStyle(.roundedBorder).frame(width: 150)
+                    .onSubmit { relay.saveToken(draftToken); draftToken = "" }
+            }
+        }
+        Text("手机上把截图、文字、链接发到这个地址，会像粘贴一样进来。").font(.caption).foregroundStyle(.secondary)
     }
 }
 

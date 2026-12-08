@@ -89,6 +89,29 @@ public final class AppCore: Sendable {
 
     public var spheres: SphereStore { SphereStore(db) }
 
+    /// One item from the phone relay, filed exactly like a paste (source "phone"). The entry id is derived from the
+    /// relay's item id, so an item delivered twice (received, but the ack got lost) is added once. Returns false
+    /// for a repeat. Only after this returns is the item safe to ack.
+    @discardableResult
+    public func ingestPhone(itemID: String, _ item: InboxItem, imageDir: URL = AppPaths.inboxDir, now: Date = Date()) async throws -> Bool {
+        let id = Self.phoneEntryID(itemID)
+        if try await db.writer.read({ try Entry.exists($0, key: id) }) { return false }
+        let entry: Entry?
+        switch item {
+        case .text(let s): entry = Inbox.entry(forText: s, source: "phone", now: now, id: id)
+        case .imageData(let d): entry = try Inbox.entry(forImage: d, dir: imageDir, source: "phone", now: now, id: id)
+        case .imageFile(let u): entry = try Inbox.entry(forImage: Data(contentsOf: u), dir: imageDir, source: "phone", now: now, id: id)
+        }
+        guard let entry else { return true }   // blank text: nothing to keep, but done with it
+        let added = try await db.writer.write { db -> Bool in
+            try entry.insert(db, onConflict: .ignore)
+            return db.changesCount > 0
+        }
+        if added { try await scheduler.notify(TriggerID.pasteTidy, at: Date(timeIntervalSince1970: entry.createdAt)) }
+        return added
+    }
+    public static func phoneEntryID(_ itemID: String) -> String { "phone_" + itemID }
+
     /// Inbox: append a raw entry and arm the paste debounce.
     @discardableResult
     public func addEntry(_ e: Entry) async throws -> Entry {

@@ -264,6 +264,7 @@ final class AppModel {
     var report: Daydream.StoredReport?
     var daydreamError: String?
     var presentReport: (() -> Void)?
+    var phone: PhoneRelay?
     var presentSubtitles: (() -> Void)?
     var presentAppearance: (() -> Void)?
     /// A manual run the user started here: open its report as soon as it is done.
@@ -467,6 +468,10 @@ final class AppModel {
             startRefreshLoop()
             refreshPermissions()
             applyRecording()
+            // Phone → Mac relay. Off in demo mode unless a test relay is given in the environment.
+            if !isDemo || ProcessInfo.processInfo.environment["MDA_RELAY_URL"] != nil {
+                let p = PhoneRelay(model: self); phone = p; p.start()
+            }
         } catch {
             lastError = "\(error)"
         }

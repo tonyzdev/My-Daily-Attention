@@ -12,14 +12,14 @@ public enum InboxItem: Sendable, Equatable {
 
 public enum Inbox {
     /// Classify text: a lone http(s) URL is a link; text containing a URL keeps the text and records the URL.
-    public static func entry(forText raw: String, source: String, now: Date = Date()) -> Entry? {
+    public static func entry(forText raw: String, source: String, now: Date = Date(), id: String = IDs.new()) -> Entry? {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         let urls = detectURLs(t)
         if let u = urls.first, t == u || t == "<\(u)>" {
-            return Entry(createdAt: now, kind: .link, url: u, source: source)
+            return Entry(id: id, createdAt: now, kind: .link, url: u, source: source)
         }
-        return Entry(createdAt: now, kind: .text, text: t, url: urls.first, source: source)
+        return Entry(id: id, createdAt: now, kind: .text, text: t, url: urls.first, source: source)
     }
 
     public static func detectURLs(_ s: String) -> [String] {
@@ -32,9 +32,8 @@ public enum Inbox {
 
     /// Store the original image (PNG) under `dir` and return the entry. The original stays local; only a
     /// downscaled copy is ever uploaded (see `ImageDownscale`).
-    public static func entry(forImage data: Data, dir: URL, source: String, now: Date = Date()) throws -> Entry {
+    public static func entry(forImage data: Data, dir: URL, source: String, now: Date = Date(), id: String = IDs.new()) throws -> Entry {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let id = IDs.new()
         let url = dir.appendingPathComponent("\(id).png")
         try ImageDownscale.writePNG(from: data, to: url)
         return Entry(id: id, createdAt: now, kind: .image, imagePath: url.path, source: source)
