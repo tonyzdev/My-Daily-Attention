@@ -174,6 +174,14 @@ struct RightColumn: View {
         let off = model.viewOffset
         let cards = Self.cards(day: day, off: off)
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
+        // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
+        let slot: (index: Int, color: String, offer: AppModel.UndoOffer)? = {
+            guard off == 0, let u = model.undo, case let .card(i, color) = u.place else { return nil }
+            return (min(i, cards.count), color, u)
+        }()
+        let rows = cards.count + (slot == nil ? 0 : 1)
+        // Two groups and one gap between them: stats → cards → checks/proposals at the top; folds → log → paste box
+        // at the bottom. An open fold list grows upward into the gap.
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s2) {
                 StatTile(value: off > 0 ? "—" : Fmt.hours(day.stats.atComputerSeconds), label: "在电脑前")
@@ -194,13 +202,18 @@ struct RightColumn: View {
                     VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
                         // One scale for every card: the day's largest actual or plan.
                         let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
-                        ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0, scale: scale) }
+                        ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
+                            if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                            SphereCardView(model: model, card: card, isToday: off == 0, scale: scale)
+                        }
+                        if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
                         if !untouched.isEmpty {
                             Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
                                 .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
                         }
                     }
                     .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
                     .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
                 }
                 .scrollIndicators(.automatic)
@@ -208,25 +221,22 @@ struct RightColumn: View {
                     let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
                     below = cards.indices.filter { CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > bottom + 0.5 }.count
                 }
-                .frame(maxHeight: cards.count > WidgetGrid.cardsShown ? Self.peekHeight : nil)
-                .fixedSize(horizontal: false, vertical: cards.count <= WidgetGrid.cardsShown)
+                .frame(maxHeight: rows > WidgetGrid.cardsShown ? Self.peekHeight : nil)
+                .fixedSize(horizontal: false, vertical: rows <= WidgetGrid.cardsShown)
                 .layoutPriority(1)
             }
             if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
-            ForEach(snap.checks) { CheckRow(model: model, check: $0) }
-            ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
+            // Natural height always: an open fold list scrolls rather than squeeze these.
+            ForEach(snap.checks) { CheckRow(model: model, check: $0).fixedSize(horizontal: false, vertical: true) }
+            ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0).fixedSize(horizontal: false, vertical: true) }
+            Spacer(minLength: 0)   // the only blank area in the column
             ShelfBar(model: model, snap: snap, isToday: off == 0)
-            Spacer(minLength: 0)
-            if let u = model.undo {
-                UndoBar(offer: u) { model.performUndo() }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+                .layoutPriority(1)   // an open list takes the gap first; past that it scrolls
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.undo?.id)
         .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -259,19 +269,27 @@ struct BarLegend: View {
     }
 }
 
-struct UndoBar: View {
+/// An archived line's card slot for the few seconds its undo is offered: same 60pt box and 4pt bar at 188,
+/// "「杂务」已完成并归档" at 200, 撤销 flush right. When the offer lapses the slot collapses.
+struct UndoSlotRow: View {
     let offer: AppModel.UndoOffer
+    let color: String
     let action: () -> Void
     var body: some View {
-        HStack(spacing: Space.s2) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.sphere("s3"))
-            Text(offer.text).foregroundStyle(Theme.ink).lineLimit(1)
-            Spacer(minLength: Space.s1)
+        let c = Theme.sphere(color)
+        HStack(spacing: Space.s1) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(c.opacity(0.8)).frame(width: WidgetGrid.icon)
+            Text(offer.text).foregroundStyle(Theme.dim).lineLimit(1)
+            Spacer(minLength: Space.s2)
             Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
         }
         .font(Theme.font(.body))
-        .padding(.horizontal, Space.s3).frame(height: 32)
-        .background(Capsule().fill(Color.black.opacity(0.45)))
+        .padding(.leading, WidgetGrid.nameX)
+        .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight)
+        .background(c.opacity(0.06))
+        .overlay(alignment: .leading) { Rectangle().fill(c.opacity(0.4)).frame(width: 4) }
+        .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
+        .transition(.opacity)
     }
 }
 
@@ -433,6 +451,11 @@ struct SphereCardView: View {
     /// Seconds that fill the whole bar (shared by all cards in the list).
     var scale: Double = 0
     @State private var dropTarget = false
+    /// A step of this card whose undo is on offer right now.
+    var undoneStep: DoneStep? {
+        guard case let .step(id) = model.undo?.place else { return nil }
+        return card.doneSteps.first { $0.id == id }
+    }
     var body: some View {
         let c = Theme.sphere(card.colorToken)
         let current = isToday && card.isCurrent
@@ -448,7 +471,10 @@ struct SphereCardView: View {
             }
             .frame(height: 16)
             Group {
-                if isToday, let step = card.nextStep, let sid = card.nextStepID {
+                if isToday, let d = undoneStep {
+                    // Just ticked: the step stays on its row with 撤销 until the offer lapses.
+                    DoneStepRow(step: d, color: c) { model.performUndo() }.transition(.opacity)
+                } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
                     StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                 } else if let d = card.doneSteps.last {
@@ -468,6 +494,7 @@ struct SphereCardView: View {
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.doneSteps)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.nextStepID)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: undoneStep?.id)
         .padding(.leading, WidgetGrid.nameX).padding(.vertical, Space.s1)
         .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight, alignment: .topLeading)
         .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : current ? c.opacity(0.10) : .clear)
@@ -538,12 +565,18 @@ struct StepRow: View {
 struct DoneStepRow: View {
     let step: DoneStep
     let color: Color
+    /// Set while its undo is on offer: 撤销 flush with the card's right edge.
+    var onUndo: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: Space.s1) {
             Image(systemName: "checkmark.circle.fill").font(Theme.font(.body)).foregroundStyle(color.opacity(0.8))
                 .frame(width: WidgetGrid.icon, height: WidgetGrid.icon)
             Text(step.text).font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
             Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
+            if let onUndo {
+                Spacer(minLength: Space.s2)
+                Button("撤销", action: onUndo).buttonStyle(MiniButton(color: Theme.ink))
+            }
         }
     }
 }
@@ -656,7 +689,15 @@ struct ShelfBar: View {
     enum Open: String { case none, shelved, completed, inbox, reminders }
     @AppStorage("widget.shelf.open") private var open = Open.none
     var body: some View {
+        // The fold row stays put just above the log; an open list sits on top of it, growing upward into the
+        // column's gap, and scrolls once it would push into the cards.
         VStack(alignment: .leading, spacing: Space.s1) {
+            if open != .none {
+                ScrollView(.vertical) { VStack(alignment: .leading, spacing: 0) { list } }
+                    .scrollIndicators(.automatic)
+                    .frame(maxHeight: CGFloat(listRows) * Self.rowH)
+                    .transition(.opacity)
+            }
             HStack(spacing: Space.s2) {
                 segment(.shelved, "搁置", snap.shelved.count, dot: snap.shelved.contains { $0.unseen > 0 } ? Theme.sphere("s4") : nil) {
                     model.markShelvedSeen()
@@ -666,68 +707,83 @@ struct ShelfBar: View {
                 segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0)
             }
             .lineLimit(1)
-            switch open {
-            case .shelved:
-                ForEach(snap.shelved) { s in
-                    row {
-                        Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
-                        if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")) }
-                        Spacer()
-                        if snap.active.count < SphereStore.maxActive {
-                            Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
-                        } else {
-                            Menu {
-                                ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
-                            } label: { Text("换上") }
-                            .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
-                        }
-                    }
-                    .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(Space.s1) }
-                }
-            case .completed:
-                ForEach(snap.completed) { c in
-                    row {
-                        Text(Fmt.md(c.completedAt)).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
-                        Text(c.name).foregroundStyle(Theme.dim).lineLimit(1)
-                        Spacer()
-                        Button("重新打开") { model.reopenSphere(c.id) }.buttonStyle(MiniButton(color: Theme.faint))
-                    }
-                }
-                if snap.completedCount > snap.completed.count {
-                    row { Text("只列最近 \(snap.completed.count) 条").font(Theme.font(.caption)).foregroundStyle(Theme.faint) }
-                }
-            case .inbox:
-                ForEach(snap.inbox) { e in
-                    row {
-                        if let l = IntentText.label(e.intents) { Text(l).font(Theme.font(.caption)).foregroundStyle(IntentText.color(e.intents)).fixedSize() }
-                        Text(e.title).foregroundStyle(Theme.dim).lineLimit(1).help(e.text ?? e.title)
-                        Spacer()
-                        if !snap.active.isEmpty {
-                            Menu {
-                                ForEach(snap.active) { a in Button(a.name) { model.fileEntry(e.id, to: a.id) } }
-                            } label: { Text("归到…") }
-                            .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
-                        }
-                        Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
-                    }
-                }
-            case .reminders:
-                ForEach(snap.upcoming) { r in
-                    row {
-                        Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
-                            .foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4")).fixedSize()
-                        Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
-                        Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
-                        Spacer()
-                        Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
-                    }
-                }
-            case .none:
-                EmptyView()
-            }
         }
         .font(Theme.font(.body)).foregroundStyle(Theme.faint)
         .onChange(of: count(open)) { _, n in if n == 0 { open = .none } }
+    }
+
+    static let rowH: CGFloat = 24
+    /// Rows the open list shows (its natural height in rows).
+    private var listRows: Int {
+        switch open {
+        case .shelved: snap.shelved.count
+        case .completed: snap.completed.count + (snap.completedCount > snap.completed.count ? 1 : 0)
+        case .inbox: isToday ? snap.inbox.count : 0
+        case .reminders: isToday ? snap.upcoming.count : 0
+        case .none: 0
+        }
+    }
+
+    @ViewBuilder private var list: some View {
+        switch open {
+        case .shelved:
+            ForEach(snap.shelved) { s in
+                row {
+                    Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
+                    if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")) }
+                    Spacer()
+                    if snap.active.count < SphereStore.maxActive {
+                        Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
+                    } else {
+                        Menu {
+                            ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
+                        } label: { Text("换上") }
+                        .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
+                    }
+                }
+                .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(Space.s1) }
+            }
+        case .completed:
+            ForEach(snap.completed) { c in
+                row {
+                    Text(Fmt.md(c.completedAt)).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
+                    Text(c.name).foregroundStyle(Theme.dim).lineLimit(1)
+                    Spacer()
+                    Button("重新打开") { model.reopenSphere(c.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
+            if snap.completedCount > snap.completed.count {
+                row { Text("只列最近 \(snap.completed.count) 条").font(Theme.font(.caption)).foregroundStyle(Theme.faint) }
+            }
+        case .inbox:
+            ForEach(snap.inbox) { e in
+                row {
+                    if let l = IntentText.label(e.intents) { Text(l).font(Theme.font(.caption)).foregroundStyle(IntentText.color(e.intents)).fixedSize() }
+                    Text(e.title).foregroundStyle(Theme.dim).lineLimit(1).help(e.text ?? e.title)
+                    Spacer()
+                    if !snap.active.isEmpty {
+                        Menu {
+                            ForEach(snap.active) { a in Button(a.name) { model.fileEntry(e.id, to: a.id) } }
+                        } label: { Text("归到…") }
+                        .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
+                    }
+                    Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
+        case .reminders:
+            ForEach(snap.upcoming) { r in
+                row {
+                    Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
+                        .foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4")).fixedSize()
+                    Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
+                    Spacer()
+                    Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
+        case .none:
+            EmptyView()
+        }
     }
 
     private func count(_ o: Open) -> Int {
@@ -752,7 +808,7 @@ struct ShelfBar: View {
 
     /// List rows: text at the 220 line, controls flush with 516.
     private func row<C: View>(@ViewBuilder _ c: () -> C) -> some View {
-        HStack(spacing: Space.s2) { c() }.frame(height: 24).padding(.leading, WidgetGrid.textX)
+        HStack(spacing: Space.s2) { c() }.frame(height: Self.rowH).padding(.leading, WidgetGrid.textX)
     }
 }
 

@@ -12,6 +12,9 @@ struct MyDailyAttentionApp: App {
 ///   --demo                in-memory DB seeded with a synthetic, fragmented day (no codex calls)
 ///   --demo-design         … with the tidy example day from design/merged.html instead
 ///   --demo-now HH:mm      shift the clock to this Beijing time (demo only)
+///   --demo-lines N        archive the active lines past the first N (demo only)
+///   --demo-archive-undo   archive the second card and keep its undo on offer (demo only)
+///   --demo-step-undo      tick the first card's next step and keep its undo on offer (demo only)
 ///   --expanded            don't collapse during a focus block
 ///   --open-menu           open the menu bar popover after launch
 ///   --selftest-m2         ⌘V via the panel handler + sphere confirm/rename/reject/swap (real DB in MDA_SUPPORT_DIR!)
@@ -369,31 +372,44 @@ final class AppModel {
     func markShelvedSeen() { sphereOp { try $0.markShelvedSeen() } }
     func completeStep(_ id: String, text: String) {
         sphereOp { try $0.completeNextStep(id, now: now()) }
-        offerUndo("已完成「\(text)」") { [weak self] in self?.reopenStep(id) }
+        offerUndo("已完成「\(text)」", at: .step(id)) { [weak self] in self?.reopenStep(id) }
     }
     func reopenStep(_ id: String) { sphereOp { try $0.reopenNextStep(id) } }
     func completeSphere(_ id: String, name: String) {
+        let slot = archiveSlot(id)
         sphereOp { try $0.complete(id, now: now()) }
-        offerUndo("「\(name)」已完成并归档") { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
+        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
     }
     func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) } }
     func answerCheck(_ check: SphereCheck, _ a: SphereStore.CheckAnswer) {
+        let slot = archiveSlot(check.sphereId)
         sphereOp { try $0.answerCheck(check.id, a, now: now()) }
         if a == .completed {
-            offerUndo("「\(check.sphereName)」已完成并归档") { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
+            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
         }
     }
+    /// Where an archived line's card was: the undo takes its place in the list (after the cards if it had none).
+    private func archiveSlot(_ id: String) -> UndoOffer.Place {
+        let active = snapshot?.active ?? []
+        let i = active.firstIndex { $0.id == id }
+        return .card(index: i ?? active.count, color: i.map { active[$0].colorToken } ?? "s3")
+    }
 
-    // MARK: Undo bar (5 s)
+    // MARK: Undo, shown in place (6 s)
 
-    struct UndoOffer: Identifiable { let id = UUID(); let text: String; let action: () -> Void }
+    struct UndoOffer: Identifiable {
+        /// card: the archived line's slot in the card list. step: the step's own row on its card.
+        enum Place: Equatable { case card(index: Int, color: String), step(String) }
+        let id = UUID(); let text: String; let place: Place; let action: () -> Void
+    }
     var undo: UndoOffer?
-    func offerUndo(_ text: String, _ action: @escaping () -> Void) {
-        let o = UndoOffer(text: text, action: action)
+    private var undoSeconds: Double = 6
+    func offerUndo(_ text: String, at place: UndoOffer.Place, _ action: @escaping () -> Void) {
+        let o = UndoOffer(text: text, place: place, action: action)
         undo = o
         SelfTest.log("undo offer: \(text)")
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(self?.undoSeconds ?? 6))
             if self?.undo?.id == o.id { self?.undo = nil }
         }
     }
@@ -404,7 +420,7 @@ final class AppModel {
         guard let old, old.day == new.day else { return }
         let before = Set(old.active.flatMap(\.doneSteps).map(\.id))
         for d in new.active.flatMap(\.doneSteps) where d.saidEntryID != nil && !before.contains(d.id) {
-            offerUndo("你说做完了：已勾掉「\(d.text)」") { [weak self] in self?.reopenStep(d.id) }
+            offerUndo("你说做完了：已勾掉「\(d.text)」", at: .step(d.id)) { [weak self] in self?.reopenStep(d.id) }
         }
     }
 
@@ -437,6 +453,24 @@ final class AppModel {
         }
     }
 
+    /// Demo only, for screenshots: --demo-lines N archives the active lines past the first N;
+    /// --demo-archive-undo archives the second card and keeps its undo on offer.
+    private func applyDemoStage() async {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--demo-lines"), i + 1 < args.count, let n = Int(args[i + 1]), let core {
+            for c in (snapshot?.active ?? []).dropFirst(n) { try? core.spheres.complete(c.id, now: now()) }
+            await refresh()
+        }
+        if args.contains("--demo-archive-undo"), let active = snapshot?.active, active.count > 1 {
+            undoSeconds = 600
+            completeSphere(active[1].id, name: active[1].name)
+        }
+        if args.contains("--demo-step-undo"), let c = snapshot?.active.first, let sid = c.nextStepID, let text = c.nextStep {
+            undoSeconds = 600
+            completeStep(sid, text: text)
+        }
+    }
+
     func boot() async {
         do {
             let backend = CodexCLIBackend()
@@ -463,6 +497,7 @@ final class AppModel {
             codexOK = h.ok
             codexStatus = h.message
             await refresh()
+            if isDemo { await applyDemoStage() }
             await refreshCounts()
             startRefreshLoop()
             refreshPermissions()
