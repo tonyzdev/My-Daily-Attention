@@ -29,7 +29,7 @@ struct DayTimeline: View {
                         onPull: { p in if p != pull { pull = p } },
                         onSwitch: { d in Task { await model.shiftDay(d) } }) {
                 TimelineCanvas(snap: snap, showBand: model.showBand && isToday, showWhiteLine: model.showWhiteLine, isToday: isToday)
-                    .background(WindowDragArea())
+                    .background(WindowDragArea()).movesWindow()
                     .modifier(SlideIn(from: model.lastShift))
                     .id(model.viewOffset)
             }
