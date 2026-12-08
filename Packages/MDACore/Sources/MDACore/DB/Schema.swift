@@ -381,6 +381,26 @@ public enum Schema {
             // Earlier pastes were all filed to a line already: start with an empty inbox.
             try db.execute(sql: "INSERT INTO entry_filings (entry_id, filed_at) SELECT id, created_at FROM entries")
         }
+        m.registerMigration("v9_line_claims") { db in
+            // "Earlier time may belong to this new line": one check per line activation. Status changes as the
+            // user answers; the claim itself is an attribution derivation (note "claim:<sphere>") that only counts
+            // while its row says claimed. `items` lists every stretch that was checked, so none is asked twice.
+            try db.execute(sql: """
+                CREATE TABLE line_claims (
+                    id TEXT PRIMARY KEY,
+                    sphere_id TEXT NOT NULL REFERENCES spheres(id),
+                    created_at REAL NOT NULL,
+                    llm_call_id TEXT REFERENCES llm_calls(id),
+                    window_start REAL NOT NULL,
+                    window_end REAL NOT NULL,
+                    items TEXT NOT NULL,              -- JSON [ClaimItem]
+                    status TEXT NOT NULL CHECK (status IN ('suggested','claimed','dismissed','empty')),
+                    resolved_at REAL,
+                    derivation_id TEXT REFERENCES derivations(id)
+                );
+                CREATE INDEX line_claims_sphere ON line_claims(sphere_id, created_at);
+                """)
+        }
         return m
     }
 }

@@ -12,6 +12,7 @@ struct MyDailyAttentionApp: App {
 ///   --demo                in-memory DB seeded with a synthetic, fragmented day (no codex calls)
 ///   --demo-design         … with the tidy example day from design/merged.html instead
 ///   --demo-now HH:mm      shift the clock to this Beijing time (demo only)
+///   --demo-claim          … plus a new line with a "this earlier time may be yours" suggestion (--demo-claimed: already claimed)
 ///   --expanded            don't collapse during a focus block
 ///   --open-menu           open the menu bar popover after launch
 ///   --selftest-m2         ⌘V via the panel handler + sphere confirm/rename/reject/swap (real DB in MDA_SUPPORT_DIR!)
@@ -362,9 +363,9 @@ final class AppModel {
         do { try body(core.spheres); inboxError = nil } catch { inboxError = "操作失败：\(error)" }
         Task { await refresh() }
     }
-    func confirmSphere(_ id: String, name: String?) { sphereOp { _ = try $0.confirm(id, name: name, now: now()) } }
+    func confirmSphere(_ id: String, name: String?) { sphereOp { _ = try $0.confirm(id, name: name, now: now()) }; checkClaims(id) }
     func rejectSphere(_ id: String) { sphereOp { try $0.reject(id, now: now()) } }
-    func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) } }
+    func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) }; checkClaims(id) }
     func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
     func markShelvedSeen() { sphereOp { try $0.markShelvedSeen() } }
     func completeStep(_ id: String, text: String) {
@@ -376,7 +377,38 @@ final class AppModel {
         sphereOp { try $0.complete(id, now: now()) }
         offerUndo("「\(name)」已完成并归档") { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
     }
-    func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) } }
+    func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) }; checkClaims(id) }
+
+    // MARK: Claiming earlier time
+
+    /// A line just became active: look for earlier time today that may be its (a suggestion, never moved silently).
+    private func checkClaims(_ id: String) {
+        guard let core, !isDemo else { return }
+        Task { do { try await core.checkClaims(for: id) } catch { SelfTest.log("claim check enqueue error \(error)") } }
+    }
+    func claim(_ s: ClaimSuggestion, lineName: String) {
+        guard let core else { return }
+        do {
+            let secs = try LineClaims.claim(core.db, s.id, now: now())
+            SelfTest.log("claimed \(Int(secs))s for \(s.sphereId)")
+            offerUndo("「\(lineName)」认领了之前的 \(Fmt.minutes(secs))") { [weak self] in self?.undoClaim(s.id) }
+        } catch { inboxError = "认领失败：\(error)" }
+        Task { await refresh() }
+    }
+    func dismissClaim(_ s: ClaimSuggestion) {
+        guard let core else { return }
+        do { try LineClaims.dismiss(core.db, s.id, now: now()) } catch { inboxError = "操作失败：\(error)" }
+        Task { await refresh() }
+    }
+    private func undoClaim(_ claimID: String) {
+        guard let core else { return }
+        do { try LineClaims.undo(core.db, claimID, now: now()) } catch { inboxError = "撤销失败：\(error)" }
+        Task { await refresh() }
+    }
+    func undoClaim(sphereID: String, name: String) {
+        guard let core, let id = try? core.db.writer.read({ try LineClaims.activeClaim($0, sphereID: sphereID) }) else { return }
+        undoClaim(id)
+    }
     func answerCheck(_ check: SphereCheck, _ a: SphereStore.CheckAnswer) {
         sphereOp { try $0.answerCheck(check.id, a, now: now()) }
         if a == .completed {
@@ -444,6 +476,10 @@ final class AppModel {
                 let db = try AppDatabase.inMemory()
                 if CommandLine.arguments.contains("--demo-design") { try DemoSeed.seed(db, now: now()) }
                 else { try DemoFragmentedDay.seed(db, now: now()) }
+                let args = CommandLine.arguments
+                if args.contains("--demo-claim") || args.contains("--demo-claimed") {
+                    try DemoClaim.seed(db, now: now(), claim: args.contains("--demo-claimed"))
+                }
                 core = await AppCore(db: db, backend: backend, archiveRoot: nil)  // queue not started: no codex calls
             } else {
                 let core = await AppCore(db: try AppDatabase.onDisk(), backend: backend)

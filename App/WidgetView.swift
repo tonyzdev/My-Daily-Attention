@@ -137,7 +137,16 @@ struct RightColumn: View {
                 VStack(alignment: .leading, spacing: 10) {
                     // One scale for every card: the day's largest actual or plan.
                     let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
-                    ForEach(cards) { SphereCardView(model: model, card: $0, isToday: off == 0, scale: scale) }
+                    ForEach(cards) { c in
+                        VStack(alignment: .leading, spacing: 4) {
+                            SphereCardView(model: model, card: c, isToday: off == 0, scale: scale)
+                            // Earlier time of today that may be this line's (suggested, never moved without 认领).
+                            if off == 0, let sug = snap.claims.first(where: { $0.sphereId == c.id }) {
+                                ClaimRow(model: model, suggestion: sug, lineName: c.name, color: Theme.sphere(c.colorToken))
+                                    .transition(.opacity)
+                            }
+                        }
+                    }
                     if !untouched.isEmpty {
                         Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
                             .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
@@ -336,6 +345,11 @@ struct SphereCardView: View {
             HStack(spacing: 6) {
                 Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 if current { Text("● 现在").font(Theme.font(.caption)).foregroundStyle(Theme.now) }
+                if card.claimedSeconds >= 60 {
+                    Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+                        .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Color.white.opacity(0.07)))
+                        .help("其中 \(Fmt.minutes(card.claimedSeconds)) 是确认这条线后，从今天早些时候认领来的（右键可撤销）")
+                }
                 if card.status != "active" {
                     Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
@@ -381,12 +395,67 @@ struct SphereCardView: View {
                 Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
             }
             if card.status == "active" { Button("搁置这条线") { model.shelveSphere(card.id) } }
+            if isToday, card.claimedSeconds > 0 { Button("撤销追溯的 \(Fmt.minutes(card.claimedSeconds))") { model.undoClaim(sphereID: card.id, name: card.name) } }
         }
         // Drop a shelved line here: it comes in, this one goes to the shelf.
         .dropDestination(for: String.self) { ids, _ in
             guard isToday, let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
             model.activateSphere(id, replacing: card.id); return true
         } isTargeted: { dropTarget = isToday && $0 }
+    }
+}
+
+/// "之前 10:20–11:05 在飞书「增长组」，可能属于这条线（共 42m）· 认领 / 不要". Expands to the individual stretches.
+struct ClaimRow: View {
+    let model: AppModel
+    let suggestion: ClaimSuggestion
+    let lineName: String
+    let color: Color
+    @State private var open = CommandLine.arguments.contains("--demo-claim-open")   // demo screenshots only
+    var body: some View {
+        let places = Set(suggestion.items.map(\.place)).count
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("之前 \(Fmt.hm(suggestion.start))–\(Fmt.hm(suggestion.end)) 在\(suggestion.mainPlace)\(places > 1 ? " 等 \(places) 处" : "")")
+                                .lineLimit(1)
+                            (Text("可能属于这条线 · 共 ") + Text(Fmt.minutes(suggestion.totalSeconds)).foregroundStyle(Theme.ink)
+                             + Text(" · \(suggestion.items.count) 段"))
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(open ? "收起" : "展开看每一段")
+                Spacer(minLength: 2)
+                Button("不要") { model.dismissClaim(suggestion) }.buttonStyle(MiniButton(color: Theme.faint))
+                Button("认领") { model.claim(suggestion, lineName: lineName) }.buttonStyle(MiniButton(color: Theme.ink))
+            }
+            if open {
+                ForEach(suggestion.items, id: \.start) { it in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
+                            .font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                        Text(it.place).foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+                        Text(it.reason).foregroundStyle(Theme.faint).lineLimit(1).help("现记在 \(it.currentlyIn)")
+                        Spacer(minLength: 2)
+                        // Where it sits now, when the stretches don't all sit in the same place.
+                        if Set(suggestion.items.map(\.currentlyIn)).count > 1 {
+                            Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint).lineLimit(1).fixedSize()
+                        }
+                    }
+                    .padding(.leading, 12)
+                }
+            }
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6).fill(color.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
     }
 }
 
