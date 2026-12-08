@@ -100,6 +100,13 @@ enum Fmt {
     static let bj = TimeZone(identifier: "Asia/Shanghai")!
     static func hm(_ d: Date) -> String { format(d, "HH:mm") }
     static func dateBar(_ d: Date) -> String { format(d, "MM/dd EEE") }
+    /// "15:00" today, "明天 15:00", otherwise "12/09 15:00".
+    static func when(_ d: Date, now: Date) -> String {
+        let day = format(d, "yyyy-MM-dd")
+        if day == format(now, "yyyy-MM-dd") { return hm(d) }
+        if day == format(now.addingTimeInterval(86_400), "yyyy-MM-dd") { return "明天 " + hm(d) }
+        return format(d, "MM/dd HH:mm")
+    }
     private static func format(_ d: Date, _ f: String) -> String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "zh_CN"); df.timeZone = bj; df.dateFormat = f

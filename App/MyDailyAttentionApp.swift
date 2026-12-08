@@ -115,6 +115,7 @@ final class AppModel {
     private var refreshTask: Task<Void, Never>?
 
     var snapshot: TodaySnapshot?
+    private let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
     var codexOK = true
     var counts: [String: Int] = [:]
@@ -344,6 +345,18 @@ final class AppModel {
         await refresh()
     }
 
+    /// File an inbox paste to a line (nil = just clear it from the inbox).
+    func fileEntry(_ id: String, to sphere: String?) {
+        guard let core else { return }
+        do { try InboxStore(core.db).file(id, to: sphere, now: now()) } catch { lastError = "\(error)" }
+        Task { await refresh() }
+    }
+    func cancelReminder(_ id: String) {
+        guard let core else { return }
+        do { try InboxStore(core.db).cancelReminder(id, now: now()) } catch { lastError = "\(error)" }
+        Task { await refresh() }
+    }
+
     private func sphereOp(_ body: (SphereStore) throws -> Void) {
         guard let core else { return }
         do { try body(core.spheres); inboxError = nil } catch { inboxError = "操作失败：\(error)" }
@@ -444,6 +457,7 @@ final class AppModel {
                 fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
                 deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
             }
+            if !isDemo { await notifier.requestAuthorization() }
             let h = await backend.health()
             codexOK = h.ok
             codexStatus = h.message
@@ -483,6 +497,7 @@ final class AppModel {
             earliestDayStart = (first ?? nil).map { TodayReader.dayStart(for: Date(timeIntervalSince1970: $0)) } ?? TodayReader.dayStart(for: t)
             if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
         }
+        if !isDemo { await notifier.sync(InboxStore(core.db), now: t) }
         await refreshDaydream()
     }
 

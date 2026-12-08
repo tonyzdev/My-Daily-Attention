@@ -66,8 +66,11 @@ public struct EntryTidy: Codable, Sendable, FetchableRecord, PersistableRecord {
     public var summary: String?
     public var nextStep: String?
     public var tags: String?
+    /// JSON array of QuickTidy.Intent raw values; nil for tidies made before v8.
+    public var intents: String? = nil
+    public var answer: String? = nil
     enum CodingKeys: String, CodingKey {
-        case id, title, summary, tags
+        case id, title, summary, tags, intents, answer
         case derivationId = "derivation_id", entryId = "entry_id", sphereId = "sphere_id"
         case proposedSphereName = "proposed_sphere_name", materialType = "material_type", nextStep = "next_step"
     }
