@@ -354,6 +354,33 @@ public enum Schema {
                 ALTER TABLE screenshots ADD COLUMN window_title TEXT;
                 """)
         }
+        m.registerMigration("v8_intents") { db in
+            // A paste is tagged with what it is for (todo / remind / note / question …), not just a line.
+            // Pastes with no clear line wait in the inbox until filed (entry_filings; entries stay append-only).
+            try db.execute(sql: """
+                ALTER TABLE entry_tidies ADD COLUMN intents TEXT;     -- JSON array
+                ALTER TABLE entry_tidies ADD COLUMN answer TEXT;      -- reply to a question
+                CREATE TABLE entry_filings (
+                    entry_id TEXT PRIMARY KEY REFERENCES entries(id),
+                    filed_at REAL NOT NULL
+                );
+                CREATE TABLE reminders (
+                    id TEXT PRIMARY KEY,
+                    entry_id TEXT REFERENCES entries(id),
+                    kind TEXT NOT NULL CHECK (kind IN ('remind','deadline')),
+                    text TEXT NOT NULL,
+                    due_at REAL NOT NULL,          -- remind: when to notify; deadline: when it is due
+                    sphere_id TEXT,
+                    created_at REAL NOT NULL,
+                    notified_at REAL,
+                    cancelled_at REAL
+                );
+                CREATE UNIQUE INDEX reminders_entry_kind ON reminders(entry_id, kind);
+                CREATE INDEX reminders_due ON reminders(due_at);
+                """)
+            // Earlier pastes were all filed to a line already: start with an empty inbox.
+            try db.execute(sql: "INSERT INTO entry_filings (entry_id, filed_at) SELECT id, created_at FROM entries")
+        }
         return m
     }
 }

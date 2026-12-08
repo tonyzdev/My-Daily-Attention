@@ -82,6 +82,30 @@ public struct TidiedItem: Sendable, Equatable, Identifiable {
     public var contentRead: Bool
     /// Steps this entry ticked off ("贡献数据邮件已回复" → 回复 contribution data).
     public var completed: [DoneStep] = []
+    /// QuickTidy.Intent raw values (empty for tidies made before intents existed).
+    public var intents: [String] = []
+    public var answer: String? = nil
+    public var remindAt: Date? = nil
+    public var dueAt: Date? = nil
+    /// Waiting in the inbox (no line, not filed yet).
+    public var inInbox: Bool = false
+}
+
+/// A paste waiting in the inbox: it has no clear line; the user files it to one or clears it.
+public struct InboxRow: Sendable, Equatable, Identifiable {
+    public var id: String          // entry id
+    public var at: Date
+    public var title: String
+    public var intents: [String]
+    public var text: String?
+}
+
+/// A reminder or deadline that hasn't passed / been cancelled.
+public struct ReminderItem: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var kind: String        // remind / deadline
+    public var text: String
+    public var due: Date
 }
 
 public struct ShelvedSphere: Sendable, Equatable, Identifiable {
@@ -150,6 +174,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     /// Open "is this line over?" checks (current state, not per day).
     public var checks: [SphereCheck] = []
     public var completedCount: Int = 0
+    public var inbox: [InboxRow] = []
+    public var upcoming: [ReminderItem] = []
 }
 
 public enum TodayReader {
@@ -405,21 +431,44 @@ public enum TodayReader {
 
         // Latest tidy per entry (a later derivation supersedes an earlier one for the same entry).
         let latestTidy = """
-            SELECT t.*, e.created_at AS e_at, (e.url IS NOT NULL OR e.image_path IS NOT NULL) AS has_content, d.created_at AS d_at FROM entry_tidies t
-            JOIN entries e ON e.id = t.entry_id JOIN derivations d ON d.id = t.derivation_id
+            SELECT t.*, e.created_at AS e_at, f.filed_at, e.text AS e_text, e.url AS e_url, (e.url IS NOT NULL OR e.image_path IS NOT NULL) AS has_content, d.created_at AS d_at FROM entry_tidies t
+            JOIN entries e ON e.id = t.entry_id JOIN derivations d ON d.id = t.derivation_id LEFT JOIN entry_filings f ON f.entry_id = e.id
             WHERE d.created_at = (SELECT max(d2.created_at) FROM entry_tidies t2 JOIN derivations d2 ON d2.id = t2.derivation_id
                                   WHERE t2.entry_id = t.entry_id)
             """
         let byID = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0) })
+        var remindersByEntry: [String: [String: Date]] = [:]
+        for r in try Row.fetchAll(db, sql: """
+            SELECT r.entry_id, r.kind, r.due_at FROM reminders r JOIN entries e ON e.id = r.entry_id
+            WHERE r.cancelled_at IS NULL AND e.created_at >= ? AND e.created_at < ?
+            """, arguments: [d0.unix, d1.unix]) {
+            remindersByEntry[r["entry_id"], default: [:]][r["kind"]] = Date(timeIntervalSince1970: r["due_at"])
+        }
         // This day's pasted material only (browsing another day shows that day's).
         let recent = try Row.fetchAll(db, sql: latestTidy + " AND e.created_at >= ? AND e.created_at < ? ORDER BY e.created_at DESC LIMIT 3",
                                       arguments: [d0.unix, d1.unix]).map { r -> TidiedItem in
             let sid: String? = r["sphere_id"]
             let tags = (try? JSON.decode([String].self, r["tags"] as String? ?? "[]")) ?? []
-            return TidiedItem(id: r["entry_id"], at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
+            let eid: String = r["entry_id"]
+            return TidiedItem(id: eid, at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
                               materialType: r["material_type"] ?? "other", sphereName: sid.flatMap { byID[$0]?.name },
                               sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"),
-                              completed: doneByEntry[r["entry_id"] as String] ?? [])
+                              completed: doneByEntry[eid] ?? [],
+                              intents: (try? JSON.decode([String].self, r["intents"] as String? ?? "[]")) ?? [],
+                              answer: r["answer"],
+                              remindAt: remindersByEntry[eid]?["remind"], dueAt: remindersByEntry[eid]?["deadline"],
+                              inInbox: (r["filed_at"] as Double?) == nil)
+        }
+        let inbox = try Row.fetchAll(db, sql: latestTidy + " AND f.filed_at IS NULL ORDER BY e.created_at DESC LIMIT 50").map { r in
+            InboxRow(id: r["entry_id"], at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
+                     intents: (try? JSON.decode([String].self, r["intents"] as String? ?? "[]")) ?? [], text: (r["e_text"] as String?) ?? (r["e_url"] as String?))
+        }
+        // Reminders not yet notified, deadlines from yesterday on (an overdue one stays visible for a day).
+        let upcoming = try Row.fetchAll(db, sql: """
+            SELECT id, kind, text, due_at FROM reminders WHERE cancelled_at IS NULL
+              AND ((kind = 'remind' AND notified_at IS NULL) OR (kind = 'deadline' AND due_at >= ?)) ORDER BY due_at LIMIT 20
+            """, arguments: [nowU - 86_400]).map {
+            ReminderItem(id: $0["id"], kind: $0["kind"], text: $0["text"], due: Date(timeIntervalSince1970: $0["due_at"]))
         }
         var evidence: [String: [String]] = [:]
         for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {
@@ -447,6 +496,8 @@ public enum TodayReader {
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: focus, band: nil)
         snap.perSphere = perSphere
+        snap.inbox = inbox
+        snap.upcoming = upcoming
         snap.runs = effective
         snap.dayLines = dayLines
         snap.checks = checks
