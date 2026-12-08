@@ -256,7 +256,7 @@ struct RightColumn: View {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: Space.s3) {
                         ForEach(snap.checks) { CheckRow(model: model, check: $0) }
-                        ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
+                        if !snap.proposed.isEmpty { ProposalPager(model: model, proposals: snap.proposed) }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -369,10 +369,29 @@ struct CheckRow: View {
     }
 }
 
+/// AI proposals one at a time, "1/4" with ‹ › to page; after 确认 / 不要 the next one slides in.
+struct ProposalPager: View {
+    let model: AppModel
+    let proposals: [ProposedSphere]
+    @State private var index = 0
+    var body: some View {
+        let i = min(index, proposals.count - 1)
+        ProposalRow(model: model, proposal: proposals[i], position: i + 1, total: proposals.count) { step in
+            index = (i + step + proposals.count) % proposals.count
+        }
+        .id(proposals[i].id)   // a fresh row (and rename state) per proposal
+        .transition(.opacity)
+        .animation(.easeOut(duration: 0.15), value: proposals[i].id)
+    }
+}
+
 /// AI-proposed line: exists only after the user confirms (optionally renamed).
 struct ProposalRow: View {
     let model: AppModel
     let proposal: ProposedSphere
+    var position = 1
+    var total = 1
+    var onStep: (Int) -> Void = { _ in }
     @State private var name = ""
     @State private var editing = false
     var body: some View {
@@ -388,6 +407,11 @@ struct ProposalRow: View {
                 }
                 Text("AI 提议的新线").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")).fixedSize()
                 Spacer(minLength: 0)
+                if total > 1 {
+                    Button { onStep(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(MiniButton(color: Theme.dim))
+                    Text("\(position)/\(total)").font(Theme.font(.caption)).monospacedDigit().foregroundStyle(Theme.dim).fixedSize()
+                    Button { onStep(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(MiniButton(color: Theme.dim))
+                }
             }
             VStack(alignment: .leading, spacing: Space.s1) {
                 if !proposal.evidence.isEmpty {
