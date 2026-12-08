@@ -47,14 +47,14 @@ struct ReportView: View {
         if let stored = model.report {
             let r = stored.report
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: Space.s6) {
                     header(r)
                     if !r.mismatch.isEmpty || !r.patterns.isEmpty { findings(r) }
                     Block("按工作线对账", note: "记录值") { LineTable(rows: r.rows) }
                     if !r.adjustments.isEmpty || !r.plan.isEmpty { tomorrow(r) }
                     if !r.suggestions.isEmpty {
                         Block("建议") {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: Space.s2) {
                                 ForEach(Array(r.suggestions.enumerated()), id: \.offset) { _, s in
                                     Bullet(icon: "lightbulb", color: Theme.sphere("s4"), text: s)
                                 }
@@ -63,7 +63,7 @@ struct ReportView: View {
                     }
                     if let checks = r.lineChecks, !checks.isEmpty {
                         Block("工作线状态", note: "在小组件里回答；不回答就什么都不变") {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: Space.s2) {
                                 ForEach(Array(checks.enumerated()), id: \.offset) { _, c in
                                     Bullet(icon: "questionmark.circle", color: Theme.sphere("s3"), text: c)
                                 }
@@ -73,7 +73,7 @@ struct ReportView: View {
                     if let q = r.question { question(q, stored.answers) }
                     trace(r)
                 }
-                .padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 24)
+                .padding(.horizontal, Space.s6).padding(.top, Space.s4).padding(.bottom, Space.s6)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -87,58 +87,60 @@ struct ReportView: View {
     // MARK: Sections
 
     private func header(_ r: MorningReport) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Space.s4) {
+            VStack(alignment: .leading, spacing: Space.s1) {
                 Text("\(Self.md(r.day)) 复盘").font(Theme.font(.display, .bold)).foregroundStyle(Theme.ink)
                 Text("生成于 \(Fmt.hm(Date(timeIntervalSince1970: r.generatedAt))) · 用时 \(Int(r.wallSeconds) / 60) 分 \(Int(r.wallSeconds) % 60) 秒 · \(r.trigger == "auto" ? "自动" : "手动")")
                     .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
             }
-            HStack(spacing: 8) {
-                StatTile(value: Fmt.hours(Double(r.atComputerMin) * 60), label: "在电脑前")
-                StatTile(value: "\(r.longestMin)m", label: "最长连续段")
-                StatTile(value: "\(r.switches)", label: "工作线切换")
-                if r.unattributedMin > 0 { StatTile(value: "\(r.unattributedMin)m", label: "未归属") }
+            // Same tiles as the widget: 104 wide (the widget's (328 − 2 × 8) / 3), 8 apart, radius 8.
+            HStack(spacing: Space.s2) {
+                StatTile(value: Fmt.hours(Double(r.atComputerMin) * 60), label: "在电脑前").frame(width: StatTile.width)
+                StatTile(value: "\(r.longestMin)m", label: "最长连续段").frame(width: StatTile.width)
+                StatTile(value: "\(r.switches)", label: "工作线切换").frame(width: StatTile.width)
+                if r.unattributedMin > 0 { StatTile(value: "\(r.unattributedMin)m", label: "未归属").frame(width: StatTile.width) }
             }
         }
     }
 
     private func findings(_ r: MorningReport) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Space.s3) {
             if !r.mismatch.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: Space.s2) {
                     Text("错位").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.now)
                     Text(r.mismatch).font(Theme.font(.title, .medium)).foregroundStyle(Theme.ink)
-                        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.now.opacity(0.08)))
-                .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: 10, bottomLeadingRadius: 10).fill(Theme.now).frame(width: 3) }
+                .padding(.leading, Space.s4).padding([.vertical, .trailing], Space.s3).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.now.opacity(0.08))
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.now).frame(width: 4) }
+                .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
             }
             ForEach(Array(r.patterns.enumerated()), id: \.offset) { _, p in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack(spacing: Space.s2) {
                         Text("模式").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.sphere("s1"))
                         Tag(text: "第 \(p.occurrences) 次出现")
                     }
                     Text(p.statement).font(Theme.font(.body)).foregroundStyle(Theme.ink)
-                        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.04)))
+                .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
             }
         }
     }
 
     private func tomorrow(_ r: MorningReport) -> some View {
         Block("\(Self.md(r.tomorrow)) 的计划", note: "已写进时间轴；你改过的块不会被覆盖") {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Space.s3) {
                 if !r.plan.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(Array(r.plan.enumerated()), id: \.offset) { i, b in
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                                 Text("\(b.start)–\(b.end)").font(Theme.num(.body)).foregroundStyle(Theme.dim).frame(width: 92, alignment: .leading)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    HStack(spacing: Space.s2) {
                                         Text(b.sphere).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink)
                                         if b.is_focus { Tag(text: "专注", color: Theme.sphere("s1")) }
                                     }
@@ -146,14 +148,14 @@ struct ReportView: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 12).padding(.vertical, 9)
-                            if i < r.plan.count - 1 { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 12) }
+                            .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
+                            if i < r.plan.count - 1 { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, Space.s3) }
                         }
                     }
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.04)))
+                    .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
                 }
                 if !r.adjustments.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         Text("为什么这样排").font(Theme.font(.caption, .medium)).foregroundStyle(Theme.faint)
                         ForEach(Array(r.adjustments.enumerated()), id: \.offset) { _, a in
                             Bullet(icon: "arrow.turn.down.right", color: Theme.faint, text: a)
@@ -166,32 +168,33 @@ struct ReportView: View {
 
     private func question(_ q: String, _ answers: [String]) -> some View {
         Block("一个问题") {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Space.s3) {
                 Text(q).font(Theme.font(.title, .medium)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 ForEach(answers, id: \.self) { a in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                         Image(systemName: "checkmark.bubble").foregroundStyle(Theme.sphere("s3"))
                         Text(a).foregroundStyle(Theme.dim)
                     }.font(Theme.font(.body))
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s2) {
                     TextField(answers.isEmpty ? "回答（可选，下次日梦会读）" : "补充回答", text: $answer)
                         .textFieldStyle(.plain).font(Theme.font(.body))
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.2)))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
+                        .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
+                        // Inset 12 inside a radius-8 card would go below zero: the field keeps the minimum 4.
+                        .background(RoundedRectangle(cornerRadius: Space.bar, style: .continuous).fill(Color.black.opacity(0.2)))
+                        .overlay(RoundedRectangle(cornerRadius: Space.bar, style: .continuous).strokeBorder(Theme.line))
                     Button("提交") { model.answerQuestion(q, answer); answer = "" }
                         .disabled(answer.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.04)))
+            .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
         }
     }
 
     private func trace(_ r: MorningReport) -> some View {
         DisclosureGroup(isExpanded: $showTrace) {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: Space.s1) {
                 ForEach(Array(r.trace.enumerated()), id: \.offset) { _, t in
                     Text(t).font(Theme.font(.caption)).foregroundStyle(Theme.dim).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -203,7 +206,7 @@ struct ReportView: View {
                 if let dir = r.archiveDir {
                     Button("打开调用存档（输入、提示词、输出）") { NSWorkspace.shared.open(URL(fileURLWithPath: dir)) }.font(Theme.font(.caption))
                 }
-            }.padding(.top, 6)
+            }.padding(.top, Space.s2)
         } label: {
             Text("决策过程").font(Theme.font(.caption, .medium)).foregroundStyle(Theme.faint)
         }
@@ -219,8 +222,8 @@ struct ReportView: View {
         @ViewBuilder let content: C
         init(_ title: String, note: String? = nil, @ViewBuilder content: () -> C) { self.title = title; self.note = note; self.content = content() }
         var body: some View {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                     Text(title).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink)
                     if let note { Text(note).font(Theme.font(.caption)).foregroundStyle(Theme.faint) }
                 }
@@ -234,7 +237,7 @@ struct ReportView: View {
         var color: Color = Theme.dim
         var body: some View {
             Text(text).font(Theme.font(.caption)).foregroundStyle(color)
-                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .padding(.horizontal, Space.s2).frame(height: 16)
                 .background(Capsule().fill(color.opacity(0.14)))
         }
     }
@@ -242,9 +245,9 @@ struct ReportView: View {
     struct Bullet: View {
         let icon: String, color: Color, text: String
         var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon).font(Theme.font(.caption)).foregroundStyle(color).frame(width: 14)
-                Text(text).font(Theme.font(.body)).foregroundStyle(Theme.ink).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                Image(systemName: icon).font(Theme.font(.caption)).foregroundStyle(color).frame(width: 16)
+                Text(text).font(Theme.font(.body)).foregroundStyle(Theme.ink).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -255,7 +258,7 @@ struct ReportView: View {
         var body: some View {
             let maxMin = Double(max(rows.map { max($0.actual_min, $0.planned_min) }.max() ?? 1, 1))
             let anyPlan = rows.contains { $0.planned_min > 0 }
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 0) {
+            Grid(alignment: .leading, horizontalSpacing: Space.s4, verticalSpacing: 0) {
                 GridRow {
                     Text("工作线")
                     Text("")
@@ -264,11 +267,11 @@ struct ReportView: View {
                     Text("最长").gridColumnAlignment(.trailing)
                     Text("切走").gridColumnAlignment(.trailing)
                 }
-                .font(Theme.font(.caption)).foregroundStyle(Theme.faint).padding(.bottom, 6)
+                .font(Theme.font(.caption)).foregroundStyle(Theme.faint).padding(.bottom, Space.s2)
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     Rectangle().fill(Theme.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
                     GridRow {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Space.s2) {
                             Text(row.name).foregroundStyle(row.status == "leisure" ? Theme.dim : Theme.ink).lineLimit(1)
                             if let t = Self.tag(row.status) { Tag(text: t) }
                         }
@@ -279,7 +282,7 @@ struct ReportView: View {
                         Text(row.longest_min > 0 ? "\(row.longest_min)m" : "—").foregroundStyle(Theme.dim)
                         Text(row.switch_aways > 0 ? "\(row.switch_aways)" : "—").foregroundStyle(Theme.dim)
                     }
-                    .font(Theme.num(.body)).padding(.vertical, 7)
+                    .font(Theme.num(.body)).padding(.vertical, Space.s2)
                 }
             }
         }
@@ -295,12 +298,12 @@ struct ReportView: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.06))
-                    Capsule().fill(Theme.sphere("s1").opacity(0.75)).frame(width: max(actual > 0 ? 3 : 0, g.size.width * actual))
+                    Capsule().fill(Theme.sphere("s1").opacity(0.75)).frame(width: max(actual > 0 ? 4 : 0, g.size.width * actual))
                     if let planned, planned > 0 {
                         Rectangle().fill(Theme.ink.opacity(0.7)).frame(width: 1.5, height: 9).offset(x: min(g.size.width - 1.5, g.size.width * planned))
                     }
                 }
-                .frame(height: 5).frame(maxHeight: .infinity)
+                .frame(height: 4).frame(maxHeight: .infinity)
             }
             .frame(height: 12)
         }
