@@ -356,7 +356,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v2"
+    public static let promptVersion = "daydream_plan.v3"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
@@ -371,6 +371,8 @@ public struct DaydreamPlan: LLMTask {
         public var patterns: [String]
         public var facts: [String]
         public var fixedBlocks: [String]
+        /// Deadlines and reminders from pastes ("MM-dd HH:mm 截止：…"). Optional so v2 inputs still decode.
+        public var deadlines: [String]? = nil
         /// Self-check problems of the previous attempt (empty on v1).
         public var problems: [String]
         public var previousAttempt: [Block]?
@@ -428,6 +430,8 @@ public struct DaydreamPlan: LLMTask {
         \(input.facts.isEmpty ? "（暂无）" : input.facts.map { "- \($0)" }.joined(separator: "\n"))
         已固定的块（用户自己排的，不要动）：
         \(input.fixedBlocks.isEmpty ? "（无）" : input.fixedBlocks.joined(separator: "\n"))
+        用户记下的截止和提醒（有截止的事要倒排：截止前留够时间做完，临近的优先排；提醒的时刻不要排专注块）：
+        \((input.deadlines ?? []).isEmpty ? "（无）" : (input.deadlines ?? []).joined(separator: "\n"))
         """
     }
 }
@@ -939,7 +943,7 @@ public struct DaydreamStepJob: JobHandler {
         let rev = try await stepOutput(ReviewStepOutput.self, run: run, step: DaydreamStep.review.rawValue)
         let t0 = run.d0 + 86_400
         let tomorrow = DayKey.string(for: Date(timeIntervalSince1970: t0 + 3600))
-        let (spheres, facts, fixed) = try await db.writer.read { db in
+        let (spheres, facts, fixed, deadlines) = try await db.writer.read { db in
             var open: [String: [DaydreamPlan.StepRef]] = [:]
             for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
                 open[r["sphere_id"], default: []].append(.init(id: r["id"], text: r["text"]))
@@ -955,7 +959,17 @@ public struct DaydreamStepJob: JobHandler {
                 fixed = try Row.fetchAll(db, sql: "SELECT start_at, end_at, title FROM plan_blocks WHERE derivation_id = ? AND day = ?", arguments: [did, tomorrow])
                     .map { ($0["start_at"], $0["end_at"], $0["title"] ?? "") }
             }
-            return (spheres, facts, fixed)
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "MM-dd HH:mm"
+            let names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
+            let deadlines = try Row.fetchAll(db, sql: """
+                SELECT kind, text, due_at, sphere_id FROM reminders WHERE cancelled_at IS NULL AND due_at >= ? AND due_at < ?
+                  AND (kind = 'deadline' OR notified_at IS NULL) ORDER BY due_at LIMIT 30
+                """, arguments: [t0, t0 + 14 * 86_400]).map { r -> String in
+                let line = (r["sphere_id"] as String?).flatMap { names[$0] }.map { "（线：\($0)）" } ?? ""
+                return "\(f.string(from: Date(timeIntervalSince1970: r["due_at"]))) \((r["kind"] as String) == "deadline" ? "截止" : "提醒")：\(r["text"] as String)\(line)"
+            }
+            return (spheres, facts, fixed, deadlines)
         }
         guard !spheres.isEmpty else {
             let o = PlanStepOutput(skipped: "没有活跃工作线", versions: 0, problems: [], output: nil, final: [], trace: "明日计划：没有活跃工作线，跳过")
@@ -967,7 +981,7 @@ public struct DaydreamStepJob: JobHandler {
         var input = DaydreamPlan.Input(
             today: run.day, tomorrow: tomorrow, spheres: spheres, reconciliation: recon.rows, hourly: recon.hourly,
             notes: rev.review.notes_for_planner, patterns: rev.review.patterns.map(\.statement), facts: facts,
-            fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, problems: [], previousAttempt: nil)
+            fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil)
         var calls: [String] = [], problemsLog: [[String]] = []
         var result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
         calls.append(result.callID)
