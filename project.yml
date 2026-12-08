@@ -39,3 +39,4 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MDA_BUNDLE_ID)
         PRODUCT_NAME: MyDailyAttention
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
