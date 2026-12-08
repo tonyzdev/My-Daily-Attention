@@ -115,6 +115,13 @@ public actor JobQueue {
             try await db.writer.write { db in
                 try db.execute(sql: "UPDATE jobs SET status = 'queued', attempts = attempts - 1, started_at = NULL WHERE id = ?", arguments: [job.id])
             }
+        } catch LLMError.waiting(let backend, let until) {
+            // Its backend is out of quota: not a failure either. It sleeps until the reset (or `resumeWaiting`).
+            try await db.writer.write { db in
+                try db.execute(sql: """
+                    UPDATE jobs SET status = 'queued', attempts = attempts - 1, started_at = NULL, not_before = ?, error = ? WHERE id = ?
+                    """, arguments: [until.unix, Self.waitingMark(backend), job.id])
+            }
         } catch {
             let attempts = job.attempts + 1
             let maxAttempts = try await db.writer.read { db in
@@ -131,6 +138,21 @@ public actor JobQueue {
             }
         }
         return job
+    }
+
+    static func waitingMark(_ backend: String) -> String { "waiting: \(backend)" }
+
+    /// The backend is back (its reset time came, or a probe succeeded): jobs waiting for it run now.
+    @discardableResult
+    public func resumeWaiting(_ backend: String) async throws -> Int {
+        let now = clock().unix
+        let n = try await db.writer.write { db -> Int in
+            try db.execute(sql: "UPDATE jobs SET not_before = ?, error = NULL WHERE status = 'queued' AND error = ?",
+                           arguments: [now, Self.waitingMark(backend)])
+            return db.changesCount
+        }
+        kicked = true
+        return n
     }
 
     private func finish(_ job: Job, status: String, error: String?, result: String?) async throws {

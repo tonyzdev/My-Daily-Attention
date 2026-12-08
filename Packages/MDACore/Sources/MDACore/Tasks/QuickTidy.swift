@@ -16,6 +16,15 @@ public struct QuickTidy: LLMTask {
         public var url: String?
         /// 1-based position among the attached images, nil when the entry has no image.
         public var imageIndex: Int?
+        /// Text-only backend: what the Mac read itself in place of the image / page, and how
+        /// ("ocr" = Vision OCR of the screenshot, "page_text" = page fetched here, "url_only" = couldn't fetch).
+        /// Stored in llm_calls.input_json, so a call's input says it wasn't the original.
+        public var localText: String? = nil
+        public var source: String? = nil
+        public init(entryId: String, kind: String, text: String?, url: String?, imageIndex: Int?, localText: String? = nil, source: String? = nil) {
+            self.entryId = entryId; self.kind = kind; self.text = text; self.url = url; self.imageIndex = imageIndex
+            self.localText = localText; self.source = source
+        }
     }
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
     /// An open next step the user wrote earlier (so "做完了 X" can tick it off).
@@ -41,6 +50,8 @@ public struct QuickTidy: LLMTask {
         public var imagePaths: [String]
         /// Recorded hours per line for recent days, so "这周 Kaggle 花了多少时间" can be answered.
         public var recentTime: [String] = []
+        /// Text-only backend: no images attached, no web reading; items carry `localText` instead.
+        public var localInputs: Bool? = nil
     }
     public struct OutItem: Codable, Sendable {
         public var entry_id: String
@@ -122,8 +133,7 @@ public struct QuickTidy: LLMTask {
            proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的线时才提议，否则 null。杂务/邮件归到杂务类的线。
            用户说"我要做 X""开始搞 X""接下来做 X"这类话、X 是一件要持续一段时间的事、又没有合适的已有线时，提议新线，名字用 X 的简短说法（不超过 12 字）。
            一次性的小事（"我要回个邮件""我要订机票"）不提议新线。
-        3. material_type 只是标签（arXiv 等论文链接用 paper）。链接请用网页搜索/打开读取内容后再判断；图片按 imageIndex 对应附带的第几张图，请看图。
-           content_read：真的读到了链接内容或看到了图才填 true；读不到时如实填 false，并只根据已有信息整理，不要编造内容。
+        3. material_type 只是标签（arXiv 等论文链接用 paper）。\(input.localInputs == true ? Self.localNote : Self.mediaNote)
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。
         5. next_step：intents 含 todo 时，写这件要做的事（用用户的原话，简短）；其余情况为 null。不要替用户编下一步。
         6. remind_at / remind_text：用户要求提醒、或说了"X 点要做 Y"时，填提醒时间（按"现在"推算相对时间，如"明天下午"取 15:00、"晚上"取 20:00）和一句提醒语。
@@ -152,9 +162,20 @@ public struct QuickTidy: LLMTask {
         """
     }
 
+    static let mediaNote = """
+        链接请用网页搜索/打开读取内容后再判断；图片按 imageIndex 对应附带的第几张图，请看图。
+           content_read：真的读到了链接内容或看到了图才填 true；读不到时如实填 false，并只根据已有信息整理，不要编造内容。
+        """
+    static let localNote = """
+        这次没有附图，你也不能上网。条目里的 localText 是本机替你读出的内容：
+           source=ocr 表示这是一张截图，localText 是本机 OCR 识别出的文字（可能有错字、顺序乱）；
+           source=page_text 表示 localText 是本机抓取的网页标题和正文节选；source=url_only 表示网页抓不到，只有网址。
+           content_read：有 localText（ocr 或 page_text）就填 true；url_only 填 false，并只根据网址和已有信息整理，不要编造内容。
+        """
+
     /// Already downscaled upload copies, in imageIndex order.
     public func images(for input: Input) -> [URL] { input.imagePaths.map(URL.init(fileURLWithPath:)) }
-    public func needsWebSearch(for input: Input) -> Bool { input.items.contains { $0.url != nil } }
+    public func needsWebSearch(for input: Input) -> Bool { input.localInputs != true && input.items.contains { $0.url != nil } }
 }
 
 /// Job handler: tidies every entry that has no tidy yet, in one call (debounced batch).
@@ -162,11 +183,14 @@ public struct QuickTidyJob: JobHandler {
     public static let kind = "quick_tidy"
     let db: AppDatabase
     let runner: LLMRunner
+    let pageText: LocalText.Fetch
 
-    public init(db: AppDatabase, runner: LLMRunner) { self.db = db; self.runner = runner }
+    public init(db: AppDatabase, runner: LLMRunner, pageText: @escaping LocalText.Fetch = { await LocalText.page($0) }) {
+        self.db = db; self.runner = runner; self.pageText = pageText
+    }
 
     public func handle(_ job: Job) async throws -> String? {
-        let (entries, spheres, facts, steps, recent) = try await db.writer.read { db in
+        let (pending, spheres, facts, steps, recent) = try await db.writer.read { db in
             let entries = try Entry.fetchAll(db, sql: """
                 SELECT * FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies) ORDER BY created_at LIMIT 20
                 """)
@@ -178,11 +202,26 @@ public struct QuickTidyJob: JobHandler {
                 """).map { QuickTidy.StepRef(id: $0["id"], sphere_id: $0["sphere_id"], text: $0["text"]) }
             return (entries, spheres, facts, steps, try Self.recentTime(db, now: Date(), spheres: spheres))
         }
-        guard !entries.isEmpty else { return "nothing to tidy" }
+        guard !pending.isEmpty else { return "nothing to tidy" }
+        let entries = pending
+        let textOnly = runner.textOnly
+        // Text-only backend (DeepSeek): images → local OCR, links → page fetched here (title + text). Nothing is uploaded.
+        var local: [String: (String?, String)] = [:]
+        if textOnly {
+            for e in entries {
+                if let p = e.imagePath {
+                    local[e.id] = (LocalText.ocr(URL(fileURLWithPath: p)).map { "【截图，本机 OCR 识别的文字】\n" + $0 } ?? "【截图，OCR 没识别出文字】", "ocr")
+                } else if let u = e.url.flatMap(URL.init(string:)) {
+                    if let pg = await pageText(u) {
+                        local[e.id] = ([pg.title.map { "标题：\($0)" }, pg.text.isEmpty ? nil : "正文节选：\n\(pg.text)"].compactMap { $0 }.joined(separator: "\n"), "page_text")
+                    } else { local[e.id] = (nil, "url_only") }
+                }
+            }
+        }
         // Upload copies: long edge ≤ 1280 px, JPEG, next to the original (original never leaves the Mac).
         var uploads: [String] = []
         var index: [String: Int] = [:]
-        for e in entries {
+        for e in entries where !textOnly {
             guard let p = e.imagePath else { continue }
             let src = URL(fileURLWithPath: p)
             let dst = src.deletingLastPathComponent().appendingPathComponent("upload", isDirectory: true)
@@ -193,12 +232,14 @@ public struct QuickTidyJob: JobHandler {
         }
         let input = QuickTidy.Input(
             now: BeijingTime.iso(Date()),
-            items: entries.map { .init(entryId: $0.id, kind: $0.kind.rawValue, text: $0.text, url: $0.url, imageIndex: index[$0.id]) },
+            items: entries.map { .init(entryId: $0.id, kind: $0.kind.rawValue, text: $0.text, url: $0.url, imageIndex: index[$0.id],
+                                       localText: local[$0.id]?.0, source: local[$0.id]?.1) },
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
             openSteps: steps,
             profile: facts,
             imagePaths: uploads,
-            recentTime: recent)
+            recentTime: recent,
+            localInputs: textOnly ? true : nil)
         let result = try await runner.run(QuickTidy(), input, jobID: job.id)
         try await QuickTidyJob.apply(result.output, callID: result.callID, entries: entries, spheres: spheres, db: db)
         return "tidied \(result.output.items.count) via \(result.callID)"

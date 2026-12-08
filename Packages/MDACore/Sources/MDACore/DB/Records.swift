@@ -149,4 +149,9 @@ public enum SettingKey {
     public static let fastEffort = "llm.fast.effort"
     public static let deepModel = "llm.deep.model"
     public static let deepEffort = "llm.deep.effort"
+    /// The one AI backend for every task: "codex" | "deepseek" (default codex). Nothing goes to the other one.
+    public static let backend = "llm.backend"
+    /// DeepSeek's model per tier (fast: thinking off, deep: thinking on).
+    public static let deepseekFastModel = "llm.deepseek.fast.model"
+    public static let deepseekDeepModel = "llm.deepseek.deep.model"
 }

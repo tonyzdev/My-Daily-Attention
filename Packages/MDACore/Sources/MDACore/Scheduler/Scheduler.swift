@@ -139,4 +139,6 @@ public enum TriggerID {
     public static let subtitleBatch = "subtitle_batch"
     public static let daydream = "daydream"
     public static let screenshotCleanup = "screenshot_cleanup"
+    public static let llmResume = "llm_resume"
+    public static let daydreamBackfill = "daydream_backfill"
 }
