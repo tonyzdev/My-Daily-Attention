@@ -14,6 +14,8 @@ final class SubtitleController {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 720),
                             styleMask: [.titled, .closable, .resizable, .miniaturizable, .utilityWindow], backing: .buffered, defer: false)
             p.title = "字幕"
+            p.appearance = NSAppearance(named: .darkAqua)
+            p.backgroundColor = NSColor(Theme.glass)
             p.isFloatingPanel = true
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
@@ -48,29 +50,31 @@ struct SubtitleView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: Space.s2) {
                 Button { dayOffset -= 1 } label: { Image(systemName: "chevron.left") }
-                Text(Fmt.dateBar(dayStart) + (dayOffset == 0 ? "（今天）" : "")).font(Theme.num(.title)).frame(minWidth: 130)
+                Text(Fmt.dateBar(dayStart) + (dayOffset == 0 ? "（今天）" : "")).font(Theme.num(.body, .semibold)).frame(minWidth: 128)
                 Button { dayOffset += 1 } label: { Image(systemName: "chevron.right") }.disabled(dayOffset >= 0)
-                TextField("搜索 App、标题、工作线", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
-                Toggle("隐藏离开", isOn: $hideAway).toggleStyle(.checkbox)
+                TextField("搜索 App、标题、工作线", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220).font(Theme.font(.body))
+                Toggle("隐藏离开", isOn: $hideAway).toggleStyle(.checkbox).font(Theme.font(.body))
                 Spacer()
-                Text("\(shown.count) 行").font(.caption).foregroundStyle(.secondary)
+                Text("\(shown.count) 行").font(Theme.num(.caption)).foregroundStyle(.secondary)
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.disabled(loading)
             }
-            .padding(10)
+            .padding(.horizontal, Space.s3).frame(height: 40)
             Divider()
             if rows.isEmpty {
                 Text(loading ? "读取中…" : "这一天没有记录").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     List(shown) { r in
-                        HStack(alignment: .top, spacing: 8) {
+                        // Four columns: time range 88 · duration 48 · 4pt colour bar · text.
+                        HStack(alignment: .top, spacing: Space.s2) {
                             Text("\(Fmt.hm(r.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(.secondary)
-                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(.tertiary).frame(width: 46, alignment: .trailing)
+                                .frame(width: Self.timeW, alignment: .leading)
+                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(.tertiary).frame(width: Self.durW, alignment: .trailing)
                             RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : Theme.sphere(r.colorToken)).frame(width: 4)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(r.text).font(Theme.font(.title)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text(r.text).font(Theme.font(.body)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
                                 if let n = r.sphereName {
                                     Text(n + (r.source == "rule_live" ? "（粗略，待 AI 归线）" : r.source == "daydream" ? "（日梦）" : ""))
                                         .font(Theme.font(.caption)).foregroundStyle(Theme.sphere(r.colorToken))
@@ -79,16 +83,21 @@ struct SubtitleView: View {
                                 }
                             }
                         }
+                        .padding(.vertical, Space.s1)
+                        .listRowBackground(Color.clear)
                         .id(r.id)
                     }
+                    .scrollContentBackground(.hidden)
                     .onAppear { scrollToEnd(proxy) }
                     .onChange(of: rows) { scrollToEnd(proxy) }
                 }
             }
             Text("字幕由窗口片段和截图 OCR 生成，和 AI 归线时看到的一样；进行中的一段每分钟写入一次。")
-                .font(Theme.font(.caption)).foregroundStyle(.tertiary).padding(6)
+                .font(Theme.font(.caption)).foregroundStyle(.tertiary).padding(Space.s2)
         }
         .frame(minWidth: 560, minHeight: 360)
+        .background(Theme.glass)
+        .environment(\.colorScheme, .dark)
         .task(id: dayOffset) { await load() }
     }
 
@@ -106,5 +115,6 @@ struct SubtitleView: View {
         SelfTest.log("subtitle_window loaded day=\(DayKey.string(for: d0)) rows=\(rows.count)")
     }
 
+    static let timeW: CGFloat = 88, durW: CGFloat = 48
     static func dur(_ s: Double) -> String { s >= 3600 ? String(format: "%dh%02dm", Int(s) / 3600, Int(s) % 3600 / 60) : "\(Int(s) / 60)m\(Int(s) % 60)s" }
 }

@@ -92,6 +92,12 @@ public final class AppCore: Sendable {
 
     /// A line just became active (confirmed, brought back, reopened): look for earlier time of today that may be its.
     public func checkClaims(for sphereID: String) async throws {
+        // One check per line at a time: a queued one absorbs this (dedupe); a running one has already read the
+        // stretches, so a second check now would only ask about the same ones again (a second LLM call).
+        let key = "\(LineClaimJob.kind):\(sphereID)"
+        if try await db.writer.read({ try Bool.fetchOne($0, sql: "SELECT EXISTS(SELECT 1 FROM jobs WHERE dedupe_key = ? AND status = 'running')", arguments: [key]) }) == true {
+            return
+        }
         try await queue.enqueue(kind: LineClaimJob.kind, priority: .paste, payload: try JSON.string(LineClaimJob.Payload(sphereID: sphereID)),
                                 dedupeKey: "\(LineClaimJob.kind):\(sphereID)")
     }

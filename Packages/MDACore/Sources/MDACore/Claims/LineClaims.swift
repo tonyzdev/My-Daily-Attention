@@ -21,7 +21,8 @@ public enum LineClaims {
         "(\(alias).note IS NULL OR \(alias).note NOT LIKE '\(notePrefix)%' OR \(alias).id IN (SELECT derivation_id FROM line_claims WHERE status = 'claimed' AND derivation_id IS NOT NULL))"
     }
 
-    /// Lines whose time is fair game besides 未归线: chores / messages.
+    /// Lines whose time is fair game besides 未归线: chores / messages. By name on purpose: lines have no kind
+    /// field, and the attribution prompts route chat / mail / admin to "杂务"-named lines the same way.
     static func isChores(_ name: String) -> Bool {
         ["杂务", "消息", "邮件", "杂事"].contains { name.contains($0) }
     }
@@ -162,12 +163,15 @@ public enum LineClaims {
     public static func suggestions(_ db: Database, dayStart: Date, activeIDs: Set<String>) throws -> [ClaimSuggestion] {
         try Row.fetchAll(db, sql: """
             SELECT id, sphere_id, items FROM line_claims WHERE status = 'suggested' AND created_at >= ? ORDER BY created_at
-            """, arguments: [dayStart.unix]).compactMap { r in
+            """, arguments: [dayStart.unix]).compactMap { r -> ClaimSuggestion? in
             let sid: String = r["sphere_id"]
             guard activeIDs.contains(sid) else { return nil }
             let items = ((try? JSON.decode([ClaimItem].self, r["items"] as String)) ?? []).filter(\.belongs)
             guard !items.isEmpty else { return nil }
-            return ClaimSuggestion(id: r["id"], sphereId: sid, items: items)
+            // 「共 Xm」 = what 认领 would claim now, not the items' spans.
+            let total = try claimable(db, sphereID: sid, items: items).reduce(0) { $0 + $1.1 - $1.0 }
+            guard total >= minLine else { return nil }
+            return ClaimSuggestion(id: r["id"], sphereId: sid, items: items, totalSeconds: total)
         }
     }
 
@@ -185,19 +189,7 @@ public enum LineClaims {
             let sid: String = row["sphere_id"]
             let items = ((try? JSON.decode([ClaimItem].self, row["items"] as String)) ?? []).filter(\.belongs).sorted { $0.start < $1.start }
             guard let lo = items.first?.start, let hi = items.map(\.end).max() else { throw Failure.notOpen }
-            let chores = Set(try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE id != ? AND status != 'archived'", arguments: [sid])
-                .filter { isChores($0.name) }.map(\.id))
-            let ok = try eligible(db, sphereID: sid, from: lo, to: hi, chores: chores).map(\.0)
-            // Pieces = claimed items ∩ eligible stretches, merged across tiny gaps.
-            var pieces: [(Double, Double, String)] = []
-            for it in items {
-                for r in ok where r.end > it.start && r.start < it.end {
-                    let a = max(r.start, it.start), b = min(r.end, it.end)
-                    guard b - a >= 1 else { continue }
-                    if let last = pieces.last, a - last.1 < 5, last.2 == it.place { pieces[pieces.count - 1].1 = max(last.1, b) }
-                    else { pieces.append((a, b, it.place)) }
-                }
-            }
+            let pieces = try claimable(db, sphereID: sid, items: items)
             let total = pieces.reduce(0) { $0 + $1.1 - $1.0 }
             let d = Derivation(kind: "attribution", producer: .aiQuick, promptVersion: LineClaim.promptVersion,
                                llmCallId: row["llm_call_id"], scopeStart: lo, scopeEnd: hi, note: notePrefix + sid)
@@ -211,7 +203,7 @@ public enum LineClaims {
                     INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids)
                     VALUES (?,?,?,?,?,?,?,?)
                     """, arguments: [IDs.new(), d.id, a, b, sid, isSwitch, "追溯：" + place,
-                                     try JSON.string(try String.fetchAll(db, sql: "SELECT id FROM activity_segments WHERE start_at < ? AND end_at > ?", arguments: [b, a]))])
+                                     try JSON.string(try String.fetchAll(db, sql: "SELECT id FROM activity_segments WHERE MIN(end_at, ?) - MAX(start_at, ?) >= 1", arguments: [b, a]))])
             }
             try db.execute(sql: "UPDATE line_claims SET status = 'claimed', resolved_at = ?, derivation_id = ? WHERE id = ?",
                            arguments: [now.unix, d.id, id])
@@ -219,6 +211,28 @@ public enum LineClaims {
                            arguments: [IDs.new(), sid, now.unix, try JSON.string(["claim_id": id, "derivation_id": d.id, "seconds": "\(Int(total))"])])
             return total
         }
+    }
+
+    /// What 认领 would take now: the suggested items ∩ stretches still eligible (not another real line, not the
+    /// user's, not away), merged across tiny gaps. A subtitle line can span time that sits on another line in
+    /// between, and attribution may have moved since the check; both are left out.
+    static func claimable(_ db: Database, sphereID sid: String, items: [ClaimItem]) throws -> [(Double, Double, String)] {
+        let items = items.filter(\.belongs).sorted { $0.start < $1.start }
+        guard let lo = items.first?.start, let hi = items.map(\.end).max() else { return [] }
+        let chores = Set(try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE id != ? AND status != 'archived'", arguments: [sid])
+            .filter { isChores($0.name) }.map(\.id))
+        let ok = try eligible(db, sphereID: sid, from: lo, to: hi, chores: chores).map(\.0)
+        var pieces: [(Double, Double, String)] = []
+        for it in items {
+            for r in ok where r.end > it.start && r.start < it.end {
+                let a = max(r.start, it.start), b = min(r.end, it.end)
+                guard b - a >= 1 else { continue }
+                if let last = pieces.last, a - last.1 < 5, last.2 == it.place { pieces[pieces.count - 1].1 = max(last.1, b) }
+                else if let last = pieces.last, a < last.1 { pieces[pieces.count - 1].1 = max(last.1, b) }   // overlapping items
+                else { pieces.append((a, b, it.place)) }
+            }
+        }
+        return pieces
     }
 
     /// 不要: the suggestion goes away; its stretches are never suggested to this line again.
@@ -238,9 +252,9 @@ public enum LineClaims {
         }
     }
 
-    /// The most recent claim of a line that is in effect (for "撤销追溯").
-    public static func activeClaim(_ db: Database, sphereID: String) throws -> String? {
-        try String.fetchOne(db, sql: "SELECT id FROM line_claims WHERE sphere_id = ? AND status = 'claimed' ORDER BY resolved_at DESC LIMIT 1",
+    /// Every claim of a line that is in effect (for "撤销追溯", which undoes them all: the card shows their sum).
+    public static func activeClaims(_ db: Database, sphereID: String) throws -> [String] {
+        try String.fetchAll(db, sql: "SELECT id FROM line_claims WHERE sphere_id = ? AND status = 'claimed' ORDER BY resolved_at DESC",
                             arguments: [sphereID])
     }
 }
@@ -262,7 +276,12 @@ public struct ClaimSuggestion: Sendable, Equatable, Identifiable {
     public var id: String
     public var sphereId: String
     public var items: [ClaimItem]
-    public var totalSeconds: Double { items.reduce(0) { $0 + $1.seconds } }
+    /// Seconds 认领 would claim now (see `LineClaims.claimable`).
+    public var totalSeconds: Double
+    public init(id: String, sphereId: String, items: [ClaimItem], totalSeconds: Double? = nil) {
+        self.id = id; self.sphereId = sphereId; self.items = items
+        self.totalSeconds = totalSeconds ?? items.reduce(0) { $0 + $1.seconds }
+    }
     public var start: Date { Date(timeIntervalSince1970: items.map(\.start).min() ?? 0) }
     public var end: Date { Date(timeIntervalSince1970: items.map(\.end).max() ?? 0) }
     /// The place with the most time.

@@ -2,6 +2,21 @@ import AppKit
 import SwiftUI
 
 /// Tokens from design/merged.html; every one can be overridden by the user (外观与颜色 window).
+/// Grid: 4pt base unit (spacing only 4/8/12/16/24; 1–2 only for strokes), concentric corners
+/// (inner radius = outer radius − inset). See design/grid-review.
+enum Space {
+    static let s1: CGFloat = 4, s2: CGFloat = 8, s3: CGFloat = 12, s4: CGFloat = 16, s6: CGFloat = 24
+    /// Widget window corner; everything touching the window edge sits `margin` in, so its radius is window − margin.
+    static let window: CGFloat = 20
+    static let margin: CGFloat = 12
+    /// Cards, tiles, fields, elements at the window edge (= window − margin).
+    static let card: CGFloat = 8
+    /// Colour bars / progress bars.
+    static let bar: CGFloat = 4
+    /// Inner radius for a shape inset `by` inside an outer one of radius `outer`.
+    static func inner(_ outer: CGFloat, inset by: CGFloat) -> CGFloat { max(0, outer - by) }
+}
+
 enum Theme {
     static var ink: Color { ThemeStore.shared.color("ink") }
     static var dim: Color { ThemeStore.shared.color("dim") }
@@ -16,12 +31,13 @@ enum Theme {
         return ThemeStore.shared.color(token)
     }
 
-    /// The whole type scale: four sizes. Weight carries emphasis, not extra sizes.
+    /// The whole type scale: three sizes. Hierarchy comes from weight and colour, not extra sizes.
     enum Size: CGFloat {
-        case caption = 10.5   // meta lines, chips, ticks, labels
-        case body = 11.5      // steps, list rows, inputs
-        case title = 13       // line names, report text
-        case display = 18     // stat numbers, report heading
+        case caption = 11     // captions, meta lines, chips, ticks
+        case body = 13        // body text, steps, list rows, inputs, line names
+        case display = 20     // stat numbers, titles
+        /// Line names / headings: body size; use a heavier weight for emphasis.
+        static let title = Size.body
     }
     static func font(_ size: Size, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size.rawValue, weight: weight)

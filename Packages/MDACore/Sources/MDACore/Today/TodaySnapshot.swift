@@ -229,6 +229,9 @@ public enum TodayReader {
     public static func precedence(_ producer: String) -> Int {
         switch producer { case "user": 3; case "daydream": 2; case "ai_quick": 1; default: 0 }
     }
+    /// A line claim the user confirmed (认领) ranks above every other ai_quick pass, however much newer (a later
+    /// keyframe or subtitle batch can't take the time back), and below daydream and user edits.
+    static func rank(_ d: DerivRow) -> Double { Double(precedence(d.producer)) + (d.coversRunsOnly && d.producer == "ai_quick" ? 0.5 : 0) }
 
     public struct RunRow: Sendable, Equatable, Codable {
         public var id: String
@@ -259,7 +262,7 @@ public enum TodayReader {
     /// Effective attribution: higher-precedence (then newer) derivations own their scope; older ones
     /// only fill what is not yet covered. Nothing is deleted — superseded rows just aren't shown.
     public static func resolveRuns(_ derivs: [DerivRow], _ runs: [RunRow]) -> [(RunRow, String)] {
-        let ordered = derivs.sorted { (precedence($0.producer), $0.createdAt) > (precedence($1.producer), $1.createdAt) }
+        let ordered = derivs.sorted { (rank($0), $0.createdAt) > (rank($1), $1.createdAt) }
         let byDeriv = Dictionary(grouping: runs, by: \.derivationId)
         var covered: [Interval] = []
         var out: [(RunRow, String)] = []

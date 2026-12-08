@@ -204,6 +204,132 @@ func claimEcho(_ r: LLMRequest) throws -> String {
         #expect(snap.active.first { $0.id == s.line }!.actualSeconds == 0)
     }
 
+    /// One more stretch on `sphere` (nil = 未归线) by `producer`, with a screenshot at its end.
+    static func addStretch(_ db: AppDatabase, _ a: Double, _ b: Double, sphere: String?, text: String?, producer: Derivation.Producer = .aiQuick,
+                           note: String? = nil) throws {
+        try db.writer.write { db in
+            let seg = SegmentDraft(start: Date(timeIntervalSince1970: a), end: Date(timeIntervalSince1970: b), bundleID: ClaimFixture.lark, appName: "飞书",
+                                   windowTitle: "会话：增长组", url: nil, tabTitle: nil, event: "app_switch", idleSeconds: nil, extra: [:])
+            try seg.insert(db)
+            if let text {
+                try db.execute(sql: "INSERT INTO screenshots (id, captured_at, path, ocr_text, app_bundle_id, app_name, window_title) VALUES (?,?,?,?,?,?,?)",
+                               arguments: [IDs.new(), b - 1, nil, "【正文】\n" + text, ClaimFixture.lark, "飞书", "会话：增长组"])
+            }
+            let d = Derivation(kind: "attribution", producer: producer, promptVersion: "t", scopeStart: a, scopeEnd: b, note: note); try d.insert(db)
+            try db.execute(sql: "INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids) VALUES (?,?,?,?,?,0,'飞书',?)",
+                           arguments: [IDs.new(), d.id, a, b, sphere, try JSON.string([seg.id])])
+        }
+    }
+    static func lineSeconds(_ db: AppDatabase, _ id: String, _ now: Date) async throws -> Double {
+        try await db.writer.read { try TodayReader.snapshot($0, now: now) }.active.first { $0.id == id }!.actualSeconds
+    }
+
+    /// A claim holds when a later quick pass (a 20-minute subtitle batch, a keyframe description) re-files the
+    /// same time: the user confirmed it. Only daydream and user edits override it (`userEditsAndDaydreamWin`).
+    @Test func claimSurvivesLaterQuickPasses() async throws {
+        let db = try AppDatabase.inMemory()
+        let s = try ClaimFixture.seed(db)
+        try SphereStore(db).confirm(s.line, now: s.now)
+        @Sendable func t(_ h: Double) -> Double { s.d0.unix + h * 3600 }
+        let runner = LLMRunner(db: db, backend: FakeBackend(claimEcho), archiveRoot: nil)
+        try await LineClaimJob.check(db: db, runner: runner, sphereID: s.line, now: s.now)
+        let sug = try #require(try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }.claims.first)
+        let got = try LineClaims.claim(db, sug.id, now: s.now)
+        // A batch arriving after the claim files 10:00–10:20 back to 杂务; a keyframe pass does the same for 10:50–11:05.
+        try await db.writer.write { db in
+            for (a, b, note) in [(t(10.0), t(10.33), nil as String?), (t(10.83), t(11.08), "keyframe:x")] {
+                let d = Derivation(kind: "attribution", producer: .aiQuick, promptVersion: "t", scopeStart: a, scopeEnd: b, note: note); try d.insert(db)
+                try db.execute(sql: "INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids) VALUES (?,?,?,?,?,0,'批',?)",
+                               arguments: [IDs.new(), d.id, a, b, s.chores, "[]"])
+            }
+        }
+        #expect(abs(try await Self.lineSeconds(db, s.line, s.now) - got) < 1)
+        // Claimed runs only list segments that really overlap them (not the neighbours that just touch).
+        let bad = try await db.writer.read { db in
+            try Int.fetchOne(db, sql: """
+                SELECT count(*) FROM attributed_runs r JOIN line_claims c ON c.derivation_id = r.derivation_id, json_each(r.segment_ids) j
+                JOIN activity_segments g ON g.id = j.value WHERE MIN(g.end_at, r.end_at) - MAX(g.start_at, r.start_at) < 1
+                """)
+        }
+        #expect(bad == 0)
+    }
+
+    /// Two claims on one line, then 撤销追溯 on the card: both go.
+    @Test func undoOnCardUndoesEveryClaim() async throws {
+        let db = try AppDatabase.inMemory()
+        let s = try ClaimFixture.seed(db)
+        try SphereStore(db).confirm(s.line, now: s.now)
+        @Sendable func t(_ h: Double) -> Double { s.d0.unix + h * 3600 }
+        let runner = LLMRunner(db: db, backend: FakeBackend(claimEcho), archiveRoot: nil)
+        try await LineClaimJob.check(db: db, runner: runner, sphereID: s.line, now: s.now)
+        let first = try #require(try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }.claims.first)
+        let a = try LineClaims.claim(db, first.id, now: s.now)
+        // Twenty more minutes in the group chat, then the line is checked again.
+        try Self.addStretch(db, t(14.0), t(14.33), sphere: s.chores, text: "李想：投放复盘的结论段改好了")
+        let later = Date(timeIntervalSince1970: t(14.34))
+        try await LineClaimJob.check(db: db, runner: runner, sphereID: s.line, now: later)
+        let second = try #require(try await db.writer.read { try TodayReader.snapshot($0, now: later) }.claims.first)
+        #expect(second.id != first.id)
+        let b = try LineClaims.claim(db, second.id, now: later)
+        let card = try await db.writer.read { try TodayReader.snapshot($0, now: later) }.active.first { $0.id == s.line }!
+        #expect(abs(card.claimedSeconds - (a + b)) < 1)
+        let ids = try await db.writer.read { try LineClaims.activeClaims($0, sphereID: s.line) }
+        #expect(Set(ids) == [first.id, second.id])
+        for id in ids { try LineClaims.undo(db, id, now: later) }
+        #expect(try await Self.lineSeconds(db, s.line, later) == 0)
+    }
+
+    /// 「共 Xm」 is what 认领 would take now: time that moved to another line since the check isn't counted.
+    @Test func suggestionTotalMatchesWhatClaimTakes() async throws {
+        let db = try AppDatabase.inMemory()
+        let s = try ClaimFixture.seed(db)
+        try SphereStore(db).confirm(s.line, now: s.now)
+        @Sendable func t(_ h: Double) -> Double { s.d0.unix + h * 3600 }
+        let runner = LLMRunner(db: db, backend: FakeBackend(claimEcho), archiveRoot: nil)
+        try await LineClaimJob.check(db: db, runner: runner, sphereID: s.line, now: s.now)
+        let before = try #require(try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }.claims.first).totalSeconds
+        // Daydream re-files 10:00–10:24 to Kaggle after the check.
+        try await db.writer.write { db in
+            let d = Derivation(kind: "attribution", producer: .daydream, promptVersion: "t", scopeStart: t(10), scopeEnd: t(10.40)); try d.insert(db)
+            try db.execute(sql: "INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids) VALUES (?,?,?,?,?,0,'日梦','[]')",
+                           arguments: [IDs.new(), d.id, t(10), t(10.40), s.kaggle])
+        }
+        let sug = try #require(try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }.claims.first)
+        #expect(abs(sug.totalSeconds - (before - 0.40 * 3600)) < 2)
+        #expect(abs(try LineClaims.claim(db, sug.id, now: s.now) - sug.totalSeconds) < 1)
+    }
+
+    /// Just after Beijing midnight the lookback stops at the day's start: yesterday evening isn't today's to claim.
+    @Test func lookbackStopsAtBeijingMidnight() async throws {
+        let db = try AppDatabase.inMemory()
+        let s = try ClaimFixture.seed(db)
+        try SphereStore(db).confirm(s.line, now: s.now)
+        let midnight = s.d0.unix + 86_400
+        try Self.addStretch(db, midnight - 600, midnight + 480, sphere: nil, text: "王磊：投放复盘明早再看")
+        let now = Date(timeIntervalSince1970: midnight + 600)
+        #expect(TodayReader.dayStart(for: now).unix == midnight)
+        let c = try #require(try await db.writer.read { try LineClaims.candidates($0, sphereID: s.line, now: now) })
+        #expect(c.from == midnight)
+        #expect(!c.items.isEmpty && c.items.allSatisfy { $0.line.start >= midnight })
+    }
+
+    /// Toggling a line while its check runs doesn't start a second check (or a second model call).
+    @Test func noSecondCheckWhileOneRuns() async throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("mda-claim-\(UUID())")
+        setenv("MDA_SUPPORT_DIR", support.path, 1)
+        defer { unsetenv("MDA_SUPPORT_DIR"); try? FileManager.default.removeItem(at: support) }
+        let db = try AppDatabase.inMemory()
+        let core = await AppCore(db: db, backend: FakeBackend(claimEcho), archiveRoot: nil)
+        try await core.checkClaims(for: "L")
+        try await core.checkClaims(for: "L")   // queued: absorbed
+        try await db.writer.write { try $0.execute(sql: "UPDATE jobs SET status = 'running'") }
+        try await core.checkClaims(for: "L")   // running: skipped
+        #expect(try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM jobs WHERE kind = ?", arguments: [LineClaimJob.kind]) } == 1)
+        try await db.writer.write { try $0.execute(sql: "UPDATE jobs SET status = 'done'") }
+        try await core.checkClaims(for: "L")   // finished: a new check is fine
+        #expect(try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM jobs WHERE kind = ?", arguments: [LineClaimJob.kind]) } == 2)
+    }
+
     // MARK: Live (MDA_LIVE=1 swift test --filter ClaimTests)
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MDA_LIVE"] == "1"), arguments: ["easy", "hard", "hard"])
