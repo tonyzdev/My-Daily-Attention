@@ -43,7 +43,7 @@ struct WidgetView: View {
             }
         }
         // Press and drag anywhere that isn't a control to move the widget (buttons, fields, cards' menus keep working).
-        .background(WindowDragArea())
+        .background(WindowDragArea()).movesWindow()
         .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 14, height: 14) }
         .onDrop(of: PasteReader.dropTypes, isTargeted: nil) { providers in
             PasteReader.items(from: providers) { items in Task { await model.ingest(items, source: "drop") } }
@@ -89,7 +89,7 @@ struct TopBar: View {
         }
         .font(Theme.font(.body)).foregroundStyle(Theme.dim)
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(WindowDragArea())
+        .background(WindowDragArea()).movesWindow()
     }
 }
 
@@ -144,7 +144,7 @@ struct RightColumn: View {
                     }
                 }
                 .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
-                .background(WindowDragArea())   // inside the scroll view, the outer drag area can't be reached
+                .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
             }
             .scrollIndicators(.automatic)
             .frame(maxHeight: cards.count > 3 ? .infinity : nil)
@@ -617,7 +617,7 @@ struct CaptureArea: View {
                 if let a = r.answer {
                     // A question gets its answer right under it.
                     Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 40)
+                        .fixedSize(horizontal: false, vertical: true).padding(.leading, 40)
                 }
             }
             if snap.untidied > 0 {
@@ -668,7 +668,7 @@ struct MiniView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(WindowDragArea())
+        .background(WindowDragArea()).movesWindow()
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onExpand() }
         .help("双击展开")
@@ -700,6 +700,34 @@ struct GlassBackground: NSViewRepresentable {
     func updateNSView(_ box: NSView, context: Context) {
         box.subviews.first?.isHidden = !blur
         box.subviews.last?.layer?.backgroundColor = tint.withAlphaComponent(opacity).cgColor
+    }
+}
+
+extension View {
+    /// Press and drag on anything that isn't a control (text, numbers, tiles, cards, the timeline) moves the
+    /// window. Controls inside (buttons, menus, fields, draggable rows) keep their own gestures: a child's
+    /// gesture wins over this one. WindowDragArea behind still covers the empty gaps.
+    func movesWindow() -> some View {
+        modifier(MovesWindow())
+    }
+}
+
+/// Moves the window by the pointer's travel in screen coordinates (WindowDragGesture doesn't move this
+/// borderless non-activating panel).
+struct MovesWindow: ViewModifier {
+    @State private var start: (window: NSWindow, origin: NSPoint, mouse: NSPoint)?
+    func body(content: Content) -> some View {
+        content.contentShape(Rectangle()).gesture(
+            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                .onChanged { _ in
+                    let m = NSEvent.mouseLocation
+                    if start == nil, let w = NSApp.currentEvent?.window ?? NSApp.windows.first(where: { $0 is WidgetPanel }) {
+                        start = (w, w.frame.origin, m)
+                    }
+                    guard let s = start else { return }
+                    s.window.setFrameOrigin(NSPoint(x: s.origin.x + m.x - s.mouse.x, y: s.origin.y + m.y - s.mouse.y))
+                }
+                .onEnded { _ in start = nil })
     }
 }
 
