@@ -230,6 +230,28 @@ import Testing
         #expect(s.plan.count == 2)
     }
 
+    /// While the period goes on, its plan stops at the expected sleep (not 36 h out): tomorrow's plan isn't today's,
+    /// and the axis isn't stretched by it.
+    @Test func openPeriodPlanStopsAtTheExpectedSleep() throws {
+        let db = try AppDatabase.inMemory()
+        for d in ["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"] { try present(db, "\(d) 08:00", "\(d) 23:59") }
+        try present(db, "2026-12-09 08:00", "2026-12-09 10:00")
+        try db.writer.write { db in
+            let d = Derivation(kind: "plan", producer: .daydream, scopeStart: bj("2026-12-09 08:00").unix, scopeEnd: bj("2026-12-10 23:59").unix)
+            try d.insert(db)
+            for (a, b) in [("2026-12-09 22:00", "2026-12-09 23:00"), ("2026-12-10 10:00", "2026-12-10 11:00")] {
+                try db.execute(sql: "INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, source, title) VALUES (?,?,'x',?,?,'daydream','x')",
+                               arguments: [IDs.new(), d.id, bj(a).unix, bj(b).unix])
+            }
+        }
+        let s = try db.writer.read { try TodayReader.snapshot($0, now: bj("2026-12-09 10:00")) }
+        #expect(s.plan.map { hm($0.start) } == ["12-09 22:00"])
+        // Up past the expected sleep: read to now.
+        try present(db, "2026-12-09 10:00", "2026-12-10 10:30")
+        let late = try db.writer.read { try TodayReader.snapshot($0, now: bj("2026-12-10 10:30"), period: try TodayReader.period($0, for: bj("2026-12-09 09:00"), now: bj("2026-12-10 10:30"))) }
+        #expect(late.plan.count == 2)
+    }
+
     @Test func recomputeIsAppendOnlyBackedUpAndIdempotent() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-recompute-\(UUID())")
         defer { try? FileManager.default.removeItem(at: dir) }

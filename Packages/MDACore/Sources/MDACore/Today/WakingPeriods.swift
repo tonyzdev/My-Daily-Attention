@@ -268,6 +268,28 @@ public enum WakingPeriods {
         return try period(db, for: t, now: now)
     }
 
+    /// Median awake length (wake → sleep onset) of the last 7 closed periods that started at a real wake (the first
+    /// period starts at the first record, and fallback cuts aren't sleeps); nil without any.
+    public static func medianAwake(_ periods: [DayPeriod]) -> Double? {
+        let closed = periods.dropFirst().filter { $0.end != nil && $0.sleepStart != nil && !$0.fallback && !$0.isCalendar }.suffix(7)
+        let xs = closed.map { $0.sleepStart!.unix - $0.start.unix }.sorted()
+        guard !xs.isEmpty else { return nil }
+        return xs.count % 2 == 1 ? xs[xs.count / 2] : (xs[xs.count / 2 - 1] + xs[xs.count / 2]) / 2
+    }
+
+    /// Where an open period's plan is read up to: the sleep onset once known, else the expected sleep (median awake
+    /// length), else 24 h after the wake — but never before `now`. Reading to `upper` (36 h) would pull the next
+    /// period's plan into this one.
+    public static func planEnd(_ db: Database, _ p: DayPeriod, now: Date) throws -> Date {
+        if let e = p.end { return e }
+        let expected: Date
+        if let s = p.sleepStart { expected = s }
+        else if p.isCalendar { expected = p.upper }
+        else if let a = medianAwake(try all(db, now: max(now.unix, try horizon(db) ?? 0))) { expected = p.start.addingTimeInterval(a) }
+        else { expected = p.start.addingTimeInterval(24 * 3600) }
+        return min(p.upper, max(now, expected))
+    }
+
     /// `offset` periods from the one holding `now` (negative = earlier). +1 is the next period, estimated: it starts at
     /// the current period's end, or 24 h after its start while that end isn't known yet.
     public static func period(_ db: Database, offset: Int, from now: Date) throws -> DayPeriod? {

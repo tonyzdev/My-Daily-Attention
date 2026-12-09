@@ -107,5 +107,9 @@ import Testing
         #expect(!Daydream.shouldShow(createdAt: wrote, shownAt: nil, period: night, reportDay: "2026-12-08", now: bj("2026-12-09 01:00")))
         #expect(Daydream.shouldShow(createdAt: wrote, shownAt: nil, period: morning, reportDay: "2026-12-08", now: bj("2026-12-09 10:05")))
         #expect(!Daydream.shouldShow(createdAt: wrote, shownAt: Date(), period: morning, reportDay: "2026-12-08", now: bj("2026-12-09 10:05")))
+        // Written after waking (catch-up of the night before): shown too.
+        #expect(Daydream.shouldShow(createdAt: bj("2026-12-09 10:25"), shownAt: nil, period: morning, reportDay: "2026-12-08", now: bj("2026-12-09 10:30")))
+        // A mid-way review of the period still going on: not yet.
+        #expect(!Daydream.shouldShow(createdAt: bj("2026-12-09 10:25"), shownAt: nil, period: morning, reportDay: "2026-12-09", now: bj("2026-12-09 10:30")))
     }
 }

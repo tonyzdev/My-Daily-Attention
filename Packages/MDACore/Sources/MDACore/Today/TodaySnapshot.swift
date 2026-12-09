@@ -476,7 +476,9 @@ public enum TodayReader {
                                  stepDone: (r["step_done_at"] as Double?) != nil,
                                  suggested: (r["suggested"] as Int? ?? 0) != 0, reason: r["reason"], nextStepID: r["next_step_id"])
         }
-        let plan = try planRows(db, from: d0.unix, to: d1.unix).map(block)
+        // An open period's plan stops at its (expected) sleep: the next period's plan isn't today's.
+        let planTo = try WakingPeriods.planEnd(db, p, now: now)
+        let plan = try planRows(db, from: d0.unix, to: planTo.unix).map(block)
 
         // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
         let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix))

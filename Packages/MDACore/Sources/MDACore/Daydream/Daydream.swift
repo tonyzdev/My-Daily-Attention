@@ -256,10 +256,12 @@ public enum Daydream {
                             answers: try String.fetchAll(db, sql: "SELECT answer FROM daydream_answers WHERE report_id = ? ORDER BY created_at", arguments: [id]))
     }
 
-    /// Auto-show rule (waking mode): unseen, and the user has woken since it was written.
+    /// Auto-show rule (waking mode): unseen, and the user is up in a later period than the one it reviewed — woken
+    /// since it was written, or it was written after waking (a catch-up or late run). A mid-way review of the
+    /// period still going on waits.
     public static func shouldShow(createdAt: Date, shownAt: Date?, period: DayPeriod, reportDay: String, now: Date) -> Bool {
         if period.isCalendar { return shouldShow(reportDay: reportDay, shownAt: shownAt, now: now) }
-        return shownAt == nil && period.start > createdAt
+        return shownAt == nil && (period.start > createdAt || reportDay < period.day)
     }
 
     /// Auto-show rule (calendar mode): an unseen report about an earlier day, once it is morning.
