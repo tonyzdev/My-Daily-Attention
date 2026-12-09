@@ -241,9 +241,9 @@ struct RightColumn: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
-                // Natural height up to three and a half cards; in a short window it gives way last (scrolls).
-                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight),
-                       maxHeight: min(cardsH, rows > WidgetGrid.cardsShown ? Self.peekHeight : .infinity))
+                // Natural height, growing into all the free space above the bottom group; scrolls only when the
+                // window can't fit every card. In a short window it gives way last.
+                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight), maxHeight: cardsH)
             }
             .layoutPriority(3)   // on the stack the column sees: cards give way last
             if off == 0, snap.active.isEmpty {
@@ -273,9 +273,6 @@ struct RightColumn: View {
         .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    /// Three cards and half of the fourth.
-    static let peekHeight = CGFloat(WidgetGrid.cardsShown) * (WidgetGrid.cardHeight + WidgetGrid.cardGap) + WidgetGrid.cardHeight / 2
 
     /// Today: the active lines. Another day: every line that had plan, activity or a ticked step that day
     /// (incl. since-shelved or completed ones), most time first; planned-but-untouched lines stay (that's the mismatch).
