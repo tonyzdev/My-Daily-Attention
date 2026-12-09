@@ -299,6 +299,10 @@ final class AppModel {
     var minSleepMinutes = 180 {
         didSet { if oldValue != minSleepMinutes { try? core?.settings.set(DayKeys.minSleepMinutes, minSleepMinutes); Task { await refresh() } } }
     }
+    /// 睡醒后提醒: minutes at the computer after waking before it goes out (15–60).
+    var afterWakeMinutes = ReminderPolicy.defaultAfterWakeMin {
+        didSet { if oldValue != afterWakeMinutes { try? core?.settings.set(ReminderKeys.afterWakeMinutes, afterWakeMinutes); Task { await refresh() } } }
+    }
     /// A day = a waking period, or the calendar day (rollback).
     var dayBoundary = DayBoundaryMode.waking {
         didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); Task { await refresh() } } }
@@ -645,6 +649,8 @@ final class AppModel {
                 let d = DaydreamSettings.load(st)
                 ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes; ddSleepAwayMinutes = d.sleepAwayMinutes
                 minSleepMinutes = st.get(DayKeys.minSleepMinutes, default: 180)
+                afterWakeMinutes = min(max(st.get(ReminderKeys.afterWakeMinutes, default: ReminderPolicy.defaultAfterWakeMin),
+                                           ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound)
                 dayBoundary = st.get(DayKeys.boundary, default: DayBoundaryMode.waking)
                 fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
                 deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)

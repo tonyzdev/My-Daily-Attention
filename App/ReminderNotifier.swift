@@ -12,6 +12,9 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     override init() {
         super.init()
         center.delegate = self
+        // Earlier builds scheduled reminders ahead by clock time; those would fire regardless of the user's state.
+        // This build only sends what ReminderPolicy lets out now, so anything still pending is a leftover.
+        center.removeAllPendingNotificationRequests()
     }
 
     func requestAuthorization() async {

@@ -401,17 +401,20 @@ public struct QuickTidyJob: JobHandler {
                         VALUES (?, ?, 'remind', ?, ?, ?, ?, 'at', NULL)
                         """, arguments: [IDs.new(), item.entry_id, remindText, at.unix, sphereID, now.unix])
                 } else if trigger != .at {
-                    // after_block: the block running now, else the next one. No block at all: it goes out after the delay.
+                    // after_block: the block running now, else the next one. No block at all: it waits for one (ReminderPolicy).
                     // A remind_at given with a condition is a "not before".
-                    var blockID: String? = nil
+                    // after_block keeps the block's end as its clock fallback (the plan may be replaced later).
+                    var blockID: String? = nil, due = now
                     if trigger == .afterBlock {
                         let plan = try TodayReader.snapshot(db, now: now).plan
-                        blockID = (plan.first { $0.start <= now && now < $0.end } ?? plan.first { $0.start > now })?.id
+                        if let b = plan.first(where: { $0.start <= now && now < $0.end }) ?? plan.first(where: { $0.start > now }) {
+                            blockID = b.id; due = b.end
+                        }
                     }
                     try db.execute(sql: """
                         INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at, trigger, delay_min, not_before, block_id)
                         VALUES (?, ?, 'remind', ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, arguments: [IDs.new(), item.entry_id, remindText, now.unix, sphereID, now.unix, trigger.rawValue, delay,
+                        """, arguments: [IDs.new(), item.entry_id, remindText, due.unix, sphereID, now.unix, trigger.rawValue, delay,
                                          parseTime(item.remind_at).map(\.unix), blockID])
                 }
                 if intents.contains(.deadline), let due = parseTime(item.due_at) {

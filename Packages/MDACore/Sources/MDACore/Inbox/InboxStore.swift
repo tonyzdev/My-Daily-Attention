@@ -63,9 +63,8 @@ public struct InboxStore: Sendable {
 
     public struct Due: Sendable, Equatable { public var id: String; public var text: String; public var missed: Bool }
 
-    /// Reminders that should reach the user now (ReminderPolicy). Records why the others are held, and drops the
-    /// ones too old to matter (marked notified without showing). Nothing is marked sent here: the caller does that
-    /// once the user has seen it.
+    /// Reminders that should reach the user now (ReminderPolicy). Records why the others are held; none is dropped
+    /// for being old. Nothing is marked sent here: the caller does that once the user has seen it.
     public func dueReminders(now: Date) throws -> [Due] {
         try db.writer.write { db in
             var out: [Due] = []
@@ -75,9 +74,6 @@ public struct InboxStore: Sendable {
                 case .wait: break
                 case .hold(let why): held = why
                 case .fire(let missed): out.append(Due(id: r.id, text: r.text, missed: missed))
-                case .expire:
-                    try db.execute(sql: "UPDATE reminders SET notified_at = ?, held_reason = 'expired' WHERE id = ?", arguments: [now.unix, r.id])
-                    continue
                 }
                 try db.execute(sql: "UPDATE reminders SET held_reason = ? WHERE id = ? AND held_reason IS NOT ?", arguments: [held, r.id, held])
             }

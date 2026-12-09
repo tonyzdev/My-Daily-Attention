@@ -30,7 +30,8 @@ public enum ReminderKeys {
 
 /// When a reminder may actually reach the user. Its condition must be met; then it is held while the user is in a
 /// focus block they agreed to (until the block ends) or not at the computer (asleep/away: it goes out on return,
-/// marked as missed). A reminder whose moment passed more than a day ago is dropped silently.
+/// marked as missed). Nothing is dropped silently: a held reminder waits however long the user is away, and one that
+/// went out stays until the user has seen it (notification sent, or 知道了 on the widget's due row).
 public enum ReminderPolicy {
     public struct Reminder: Sendable, Equatable {
         public var id: String
@@ -56,8 +57,6 @@ public enum ReminderPolicy {
         case hold(String)
         /// Send it. `missed`: later than its moment (held, or the app wasn't running).
         case fire(missed: Bool)
-        /// Too old to be useful: mark it done without showing.
-        case expire
     }
 
     /// What the policy needs to know about now (from SecretaryState and the snapshot).
@@ -72,13 +71,15 @@ public enum ReminderPolicy {
         public var focusEnd: Date?
         /// End of known plan blocks by id.
         public var blockEnds: [String: Date]
+        /// Plan blocks in effect around now (start, end), for an after_block reminder made without a block.
+        public var blocks: [(start: Date, end: Date)] = []
         public var afterWakeMin: Int
         /// Absence this long is sleep (day.min_sleep_minutes).
         public var minSleep: TimeInterval = 3 * 3600
     }
 
     public static let defaultAfterWakeMin = 25
-    public static let expireAfter: TimeInterval = 24 * 3600
+    public static let afterWakeRange = 15...60
     static let missedAfter: TimeInterval = 120
 
     /// When the condition was met, or nil if it hasn't been.
@@ -109,8 +110,16 @@ public enum ReminderPolicy {
                 acc += b - s
             }
         case .afterBlock:
-            // An unknown block (replaced plan): fall back to its clock time.
-            m = (r.blockID.flatMap { c.blockEnds[$0] } ?? r.due).addingTimeInterval(delay)
+            // Its block's end. A block no longer in the plan (replaced): the end recorded when it was made. Made with
+            // no block at all: the block under way or next after it was made, once there is one; until then it waits
+            // (never "right away").
+            if let id = r.blockID, let e = c.blockEnds[id] {
+                m = e.addingTimeInterval(delay)
+            } else if r.blockID != nil, r.due > r.createdAt {
+                m = r.due.addingTimeInterval(delay)
+            } else if let b = c.blocks.filter({ $0.end > r.createdAt }).min(by: { $0.start < $1.start }) {
+                m = b.end.addingTimeInterval(delay)
+            }
         }
         guard var t = m else { return nil }
         if let nb = r.notBefore, nb > t { t = nb }
@@ -119,7 +128,6 @@ public enum ReminderPolicy {
 
     public static func decide(_ r: Reminder, _ c: Context) -> Decision {
         guard let m = moment(r, c), m <= c.now else { return .wait }
-        if c.now.timeIntervalSince(m) > expireAfter { return .expire }
         switch c.presence {
         case .asleep: return .hold("asleep")
         case .away: return .hold("away")
@@ -136,12 +144,15 @@ public enum ReminderPolicy {
         let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
         // Blocks from the last two days: an after_block reminder can outlive its period.
         let ends = try Row.fetchAll(db, sql: "SELECT id, end_at FROM plan_blocks WHERE end_at >= ?", arguments: [n - 48 * 3600])
+        let blocks = try TodayReader.planRows(db, from: n - 48 * 3600, to: n + 48 * 3600)
+            .map { (start: Date(timeIntervalSince1970: $0["start_at"]), end: Date(timeIntervalSince1970: $0["end_at"])) }
         let m = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [ReminderKeys.afterWakeMinutes])
             .flatMap { try? JSON.decode(Int.self, $0) } ?? defaultAfterWakeMin
         return Context(now: now, presence: state.presence, present: present, periodStart: state.period.start,
                        focusEnd: snap.focus?.end,
                        blockEnds: Dictionary(ends.map { ($0["id"] as String, Date(timeIntervalSince1970: $0["end_at"])) }, uniquingKeysWith: { a, _ in a }),
-                       afterWakeMin: min(max(m, 15), 60), minSleep: try WakingPeriods.config(db).minSleep)
+                       blocks: blocks,
+                       afterWakeMin: min(max(m, afterWakeRange.lowerBound), afterWakeRange.upperBound), minSleep: try WakingPeriods.config(db).minSleep)
     }
 
     /// Reminders not yet sent or cancelled.

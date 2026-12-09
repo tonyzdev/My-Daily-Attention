@@ -79,14 +79,36 @@ import Testing
         d = try decisions(db, "2026-12-09 11:31")
         #expect(d["at"] == .fire(missed: true))
         #expect(d["ret"] == .fire(missed: false))
-        // The store records why it was held and drops ones a day stale.
+        // The store records why it was held, and keeps it however long the user is away (nothing dropped silently).
         let store = InboxStore(db)
         #expect(try store.dueReminders(now: bj("2026-12-09 10:40")).isEmpty)
         let held = try db.writer.read { try String.fetchOne($0, sql: "SELECT held_reason FROM reminders WHERE id = 'at'") }
         #expect(held == "away")
-        #expect(try store.dueReminders(now: bj("2026-12-11 11:31")).isEmpty)   // > 24 h late: expired
+        #expect(try store.dueReminders(now: bj("2026-12-11 11:31")).isEmpty)   // two days away: still held
         let left = try db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM reminders WHERE notified_at IS NULL") }
-        #expect(left == 0)
+        #expect(left == 2)
+        // Back after two days: it goes out (missed), and stays due until it is marked seen.
+        try present(db, "2026-12-11 12:00", "2026-12-11 12:05")
+        #expect(try store.dueReminders(now: bj("2026-12-11 12:04")).map(\.id).contains("at"))
+        #expect(try store.dueReminders(now: bj("2026-12-11 12:05")).first { $0.id == "at" }?.missed == true)
+    }
+
+    /// "这段做完提醒我" with no plan at all: it waits for a block instead of going out right away.
+    @Test func afterBlockWithoutAPlanWaits() throws {
+        let db = try AppDatabase.inMemory()
+        try present(db, "2026-12-09 09:00", "2026-12-09 11:00")
+        try remind(db, id: "blk", trigger: .afterBlock, due: "2026-12-09 09:10", created: "2026-12-09 09:10")
+        #expect(try decisions(db, "2026-12-09 09:11")["blk"] == .wait)
+        #expect(try decisions(db, "2026-12-09 10:30")["blk"] == .wait)
+        // A block appears (re-plan): it goes out when that block ends.
+        try db.writer.write { db in
+            let d = Derivation(kind: "plan", producer: .user, scopeStart: bj("2026-12-09 10:00").unix, scopeEnd: bj("2026-12-09 10:45").unix)
+            try d.insert(db)
+            try db.execute(sql: "INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, source, title, is_focus) VALUES ('b2',?,?,?,?,'user','写',0)",
+                           arguments: [d.id, "2026-12-09", bj("2026-12-09 10:00").unix, bj("2026-12-09 10:45").unix])
+        }
+        #expect(try decisions(db, "2026-12-09 10:40")["blk"] == .wait)
+        #expect(try decisions(db, "2026-12-09 10:46")["blk"] == .fire(missed: false))
     }
 
     /// Rows from before v13 are clock reminders and behave as before.

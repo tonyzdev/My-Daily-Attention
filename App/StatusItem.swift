@@ -253,6 +253,9 @@ struct StatusMenu: View {
         Row("离开多久算睡觉", help: "离开电脑这么久就当作睡了，用来切分一天") {
             Stepper("\(Fmt.hours(Double(model.minSleepMinutes) * 60))", value: $model.minSleepMinutes, in: 60...360, step: 30).monospacedDigit()
         }
+        Row("睡醒后提醒", help: "「睡醒后提醒我…」在醒来、回到电脑前这么久之后才提醒（刚醒时不打扰）") {
+            Stepper("在电脑前 \(model.afterWakeMinutes) 分钟后", value: $model.afterWakeMinutes, in: ReminderPolicy.afterWakeRange, step: 5).monospacedDigit()
+        }
         if model.dayBoundary == .waking {
             Row("入睡后复盘", help: "醒着 6 小时以上、离开这么久就开始日梦复盘") {
                 Stepper("离开 \(model.ddSleepAwayMinutes) 分钟", value: $model.ddSleepAwayMinutes, in: 30...240, step: 15).monospacedDigit()
