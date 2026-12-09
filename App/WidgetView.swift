@@ -250,13 +250,14 @@ struct RightColumn: View {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
-            // Checks and proposals: natural height while there's room; in a short window they scroll (after the log
+            Spacer(minLength: 0)   // the only blank area in the column
+            // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
             // has given up rows) so the paste box is never cut.
             if !snap.checks.isEmpty || !snap.proposed.isEmpty {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: Space.s3) {
                         ForEach(snap.checks) { CheckRow(model: model, check: $0) }
-                        ForEach(snap.proposed) { ProposalRow(model: model, proposal: $0) }
+                        if !snap.proposed.isEmpty { ProposalPager(model: model, proposals: snap.proposed) }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -264,7 +265,6 @@ struct RightColumn: View {
                 .frame(minHeight: min(checksH, 48), maxHeight: checksH)
                 .layoutPriority(2)
             }
-            Spacer(minLength: 0)   // the only blank area in the column
             ShelfBar(model: model, snap: snap, isToday: off == 0)
                 .layoutPriority(1)   // an open list takes the gap; past that it scrolls (≥ 2 rows) before the log shrinks
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
@@ -369,10 +369,29 @@ struct CheckRow: View {
     }
 }
 
+/// AI proposals one at a time, "1/4" with ‹ › to page; after 确认 / 不要 the next one slides in.
+struct ProposalPager: View {
+    let model: AppModel
+    let proposals: [ProposedSphere]
+    @State private var index = 0
+    var body: some View {
+        let i = min(index, proposals.count - 1)
+        ProposalRow(model: model, proposal: proposals[i], position: i + 1, total: proposals.count) { step in
+            index = (i + step + proposals.count) % proposals.count
+        }
+        .id(proposals[i].id)   // a fresh row (and rename state) per proposal
+        .transition(.opacity)
+        .animation(.easeOut(duration: 0.15), value: proposals[i].id)
+    }
+}
+
 /// AI-proposed line: exists only after the user confirms (optionally renamed).
 struct ProposalRow: View {
     let model: AppModel
     let proposal: ProposedSphere
+    var position = 1
+    var total = 1
+    var onStep: (Int) -> Void = { _ in }
     @State private var name = ""
     @State private var editing = false
     var body: some View {
@@ -388,6 +407,11 @@ struct ProposalRow: View {
                 }
                 Text("AI 提议的新线").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")).fixedSize()
                 Spacer(minLength: 0)
+                if total > 1 {
+                    Button { onStep(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(MiniButton(color: Theme.dim))
+                    Text("\(position)/\(total)").font(Theme.font(.caption)).monospacedDigit().foregroundStyle(Theme.dim).fixedSize()
+                    Button { onStep(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(MiniButton(color: Theme.dim))
+                }
             }
             VStack(alignment: .leading, spacing: Space.s1) {
                 if !proposal.evidence.isEmpty {
