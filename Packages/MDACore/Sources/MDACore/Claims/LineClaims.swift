@@ -74,7 +74,7 @@ public enum LineClaims {
     public static func candidates(_ db: Database, sphereID: String, now: Date) throws -> Candidates? {
         guard let sphere = try Sphere.fetchOne(db, key: sphereID), sphere.status == .active else { return nil }
         let to = now.unix
-        let from = max(TodayReader.dayStart(for: now).unix, to - lookback)
+        let from = max(try TodayReader.period(db, for: now).start.unix, to - lookback)
         let others = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE id != ?", arguments: [sphereID])
         let chores = Set(others.filter { $0.status != .archived && isChores($0.name) }.map(\.id))
         var names = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0.name) })

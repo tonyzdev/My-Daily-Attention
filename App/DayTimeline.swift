@@ -14,7 +14,7 @@ struct DayTimeline: View {
     var body: some View {
         let snap = model.timelineSnapshot(today: today)
         let isToday = model.viewOffset == 0
-        let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(today.dayStart) / 3600)
+        let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(TimelineCanvas.origin(today)) / 3600)
         VStack(spacing: 0) {
             // The lane names live in the widget's shared header band (HeaderBand), so both columns' first rows align.
             DayScroller(contentHeight: TimelineCanvas.height, scroll: model.timelineScroll, nowY: nowY,

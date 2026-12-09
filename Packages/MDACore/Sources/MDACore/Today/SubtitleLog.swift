@@ -16,11 +16,15 @@ public struct SubtitleLogRow: Sendable, Equatable, Identifiable {
 
 public enum SubtitleLog {
     public static func day(_ db: Database, dayStart: Date, now: Date) throws -> [SubtitleLogRow] {
-        let d0 = dayStart.unix, d1 = d0 + 86_400
+        try day(db, period: try TodayReader.period(db, for: dayStart, now: now), now: now)
+    }
+
+    public static func day(_ db: Database, period: DayPeriod, now: Date) throws -> [SubtitleLogRow] {
+        let d0 = period.start.unix, d1 = period.upper.unix
         let to = min(d1, now.unix)
         guard to > d0 else { return [] }
         let lines = try Daydream.dayLines(db, from: d0, to: to)
-        let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: to - 1))
+        let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: to - 1), period: period)
         var names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
         names[Leisure.id] = Leisure.name
         return lines.map { l in

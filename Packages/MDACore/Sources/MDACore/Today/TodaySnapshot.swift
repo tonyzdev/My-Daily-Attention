@@ -198,10 +198,86 @@ public enum TodayReader {
     /// A real work line (not away, not unattributed, not 休息/娱乐).
     public static func isWork(_ sid: String?) -> Bool { sid != nil && sid != Leisure.id }
 
+    /// Beijing midnight. Only for calendar-day things (the calendar rollback, labels); "the day" is `period(_:for:)`.
     public static func dayStart(for now: Date) -> Date {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = DayKey.timeZone
         return cal.startOfDay(for: now)
+    }
+
+    /// The day holding `t`: a waking period, or the calendar day when `day.boundary = calendar`.
+    public static func period(_ db: Database, for t: Date, now: Date? = nil) throws -> DayPeriod {
+        try WakingPeriods.period(db, for: t, now: now)
+    }
+
+    // MARK: Plan resolution (pure)
+
+    public struct PlanDeriv: Sendable, Equatable {
+        public var id: String; public var producer: String; public var createdAt: Double
+        public var scopeStart: Double; public var scopeEnd: Double
+        public init(id: String, producer: String, createdAt: Double, scopeStart: Double, scopeEnd: Double) {
+            self.id = id; self.producer = producer; self.createdAt = createdAt; self.scopeStart = scopeStart; self.scopeEnd = scopeEnd
+        }
+    }
+    public struct PlanRow: Sendable, Equatable {
+        public var id: String; public var derivationId: String; public var start: Double; public var end: Double
+        public init(id: String, derivationId: String, start: Double, end: Double) {
+            self.id = id; self.derivationId = derivationId; self.start = start; self.end = end
+        }
+    }
+
+    /// Effective plan by time span. The user's blocks always stand, and an AI block overlapping one of them is
+    /// dropped. AI plans then go newest first, each owning its scope: a re-plan scoped `[now, end)` replaces only the
+    /// rest of the period, so the past plan stays as it was planned ("计划 vs 实际" keeps its meaning); an older block
+    /// running across the new scope's start keeps its part before it.
+    public static func resolvePlan(_ derivs: [PlanDeriv], _ blocks: [PlanRow]) -> [PlanRow] {
+        let byDeriv = Dictionary(grouping: blocks, by: \.derivationId)
+        let users = derivs.filter { $0.producer == "user" }
+        // Newer user edits win among themselves.
+        var out: [PlanRow] = []
+        var userCovered: [Interval] = []
+        for d in users.sorted(by: { $0.createdAt > $1.createdAt }) {
+            for b in (byDeriv[d.id] ?? []) where !userCovered.contains(where: { $0.start < b.end && b.start < $0.end }) { out.append(b) }
+            userCovered += (byDeriv[d.id] ?? []).map { Interval($0.start, $0.end) }
+        }
+        var covered: [Interval] = []
+        for d in derivs.filter({ $0.producer != "user" }).sorted(by: { $0.createdAt > $1.createdAt }) {
+            for b in (byDeriv[d.id] ?? []).sorted(by: { $0.start < $1.start })
+            where !userCovered.contains(where: { $0.start < b.end && b.start < $0.end }) {
+                for piece in subtract(Interval(b.start, b.end), covered) where piece.end - piece.start >= 60 {
+                    var c = b; c.start = piece.start; c.end = piece.end; out.append(c)
+                }
+            }
+            covered.append(Interval(d.scopeStart, d.scopeEnd))
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    /// Plan blocks in effect over [from, to), with their stored columns (start/end clipped).
+    public static func planRows(_ db: Database, from: Double, to: Double) throws -> [Row] {
+        let derivs = try Row.fetchAll(db, sql: """
+            SELECT d.id, d.producer, d.created_at, COALESCE(d.scope_start, min(p.start_at)) AS s, COALESCE(d.scope_end, max(p.end_at)) AS e
+            FROM derivations d JOIN plan_blocks p ON p.derivation_id = d.id
+            WHERE d.kind = 'plan' GROUP BY d.id HAVING s < ? AND e > ?
+            """, arguments: [to, from]).map {
+                PlanDeriv(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"], scopeStart: $0["s"], scopeEnd: $0["e"])
+            }
+        guard !derivs.isEmpty else { return [] }
+        let marks = databaseQuestionMarks(count: derivs.count)
+        // Every block of every plan touching the range: a newer plan's scope decides what older blocks keep.
+        let all = try Row.fetchAll(db, sql: """
+            SELECT p.*, s.done_at AS step_done_at FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
+            WHERE p.derivation_id IN (\(marks))
+            """, arguments: StatementArguments(derivs.map(\.id)))
+        let byID = Dictionary(all.map { ($0["id"] as String, $0) }, uniquingKeysWith: { a, _ in a })
+        let resolved = resolvePlan(derivs, all.map { PlanRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"]) })
+        return resolved.compactMap { r -> Row? in
+            let s = max(r.start, from), e = min(r.end, to)
+            guard e - s >= 60, let src = byID[r.id] else { return nil }
+            var dict = Dictionary(uniqueKeysWithValues: src.columnNames.map { ($0, src[$0] as DatabaseValue) })
+            dict["start_at"] = s.databaseValue; dict["end_at"] = e.databaseValue
+            return Row(dict)
+        }
     }
 
     // MARK: Derivation resolution (pure)
@@ -332,10 +408,12 @@ public enum TodayReader {
 
     // MARK: Snapshot
 
-    public static func snapshot(_ db: Database, now: Date) throws -> TodaySnapshot {
-        let d0 = dayStart(for: now)
-        let d1 = d0.addingTimeInterval(86_400)
-        let day = DayKey.string(for: now)
+    /// The day holding `now` (or `period`, for a day not yet started), as of `now`.
+    public static func snapshot(_ db: Database, now: Date, period given: DayPeriod? = nil) throws -> TodaySnapshot {
+        let p = try given ?? period(db, for: now)
+        let d0 = p.start
+        let d1 = p.upper
+        let day = p.day
         let nowU = now.unix
 
         let allSpheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres ORDER BY slot, created_at")
@@ -349,21 +427,7 @@ public enum TodayReader {
         }
         color[Leisure.id] = Leisure.colorToken
 
-        // Plan: latest AI plan derivation for the day; user-edited blocks override overlapping AI blocks.
-        func planRows(producerSQL: String) throws -> [Row] {
-            guard let did = try String.fetchOne(db, sql: """
-                SELECT d.id FROM derivations d WHERE d.kind = 'plan' AND \(producerSQL)
-                  AND EXISTS (SELECT 1 FROM plan_blocks p WHERE p.derivation_id = d.id AND p.day = ?)
-                ORDER BY d.created_at DESC LIMIT 1
-                """, arguments: [day]) else { return [] }
-            return try Row.fetchAll(db, sql: """
-                SELECT p.*, s.done_at AS step_done_at FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
-                WHERE p.derivation_id = ? AND p.day = ? ORDER BY p.start_at
-                """, arguments: [did, day])
-        }
-        let userRows = try planRows(producerSQL: "d.producer = 'user'")
-        let aiRows = try planRows(producerSQL: "d.producer IN ('ai_quick','daydream')")
-        let userIv = userRows.map { Interval($0["start_at"], $0["end_at"]) }
+        // Plan: resolved by time span over the period (user > newest AI; a re-plan replaces only what it covers).
         func block(_ r: Row) -> TimelineBlock {
             let sid: String? = r["sphere_id"]
             return TimelineBlock(id: r["id"], lane: .plan, start: Date(timeIntervalSince1970: r["start_at"]),
@@ -372,18 +436,15 @@ public enum TodayReader {
                                  source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
                                  doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false)
         }
-        let plan = (userRows.map(block) + aiRows.filter { r in
-            let iv = Interval(r["start_at"], r["end_at"])
-            return !userIv.contains { $0.start < iv.end && iv.start < $0.end }
-        }.map(block)).sorted { $0.start < $1.start }
+        let plan = try planRows(db, from: d0.unix, to: d1.unix).map(block)
 
         // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
-        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: nowU)
+        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix))
         var resolved = storedRuns
         // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
         let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
-        if tailFrom < nowU {
-            resolved += try RuleAttribution.runs(db, from: tailFrom, to: nowU).map { ($0, "rule_live") }
+        if tailFrom < min(nowU, d1.unix) {
+            resolved += try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix)).map { ($0, "rule_live") }
         }
         let effective = resolved.map(\.0)
         let actual = resolved.map { r, p in

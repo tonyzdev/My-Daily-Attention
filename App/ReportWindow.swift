@@ -89,7 +89,7 @@ struct ReportView: View {
     private func header(_ r: MorningReport) -> some View {
         VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("\(Self.md(r.day)) 复盘").font(Theme.font(.display, .bold)).foregroundStyle(Theme.ink)
+                Text("\(Self.md(r.day)) 复盘" + (r.isCalendarDay ? "（按日历日）" : "")).font(Theme.font(.display, .bold)).foregroundStyle(Theme.ink)
                 Text("生成于 \(Fmt.hm(Date(timeIntervalSince1970: r.generatedAt))) · 用时 \(Int(r.wallSeconds) / 60) 分 \(Int(r.wallSeconds) % 60) 秒 · \(r.trigger == "auto" ? "自动" : "手动")")
                     .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
             }

@@ -25,6 +25,8 @@ struct MyDailyAttentionApp: App {
 ///   --smoke-quicktidy     M0 smoke: one QuickTidy through the real queue, then exit
 ///   --daydream-now        start a manual daydream right after launch (same as the menu button)
 ///   --open-report         open the latest morning report after launch
+///   --recompute-days      headless: append daily_stats.v2 per waking period after a VACUUM INTO backup, then exit
+///                         (--dry-run: print old calendar-day vs waking-period totals, write nothing)
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var widget: WidgetController!
@@ -42,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
+        if args.contains("--recompute-days") { RecomputeCLI.run(args) }
         let model = AppModel.shared
         model.configure(args: args)
         widget = WidgetController(model: model)
@@ -232,8 +235,15 @@ final class AppModel {
     /// Direction of the last switch (-1 came from the top, +1 from the bottom) for the slide-in.
     private(set) var lastShift = 0
 
-    var viewedDayStart: Date { TodayReader.dayStart(for: now()).addingTimeInterval(Double(viewOffset) * 86_400) }
-    var canGoPrevDay: Bool { earliestDayStart.map { viewedDayStart > $0 } ?? false }
+    /// Noon of the viewed day's label (a day is a waking period; its label is the wake's date). For date captions.
+    var viewedDayStart: Date {
+        let s = viewOffset == 0 ? snapshot : viewSnapshot
+        return s.flatMap { WakingPeriods.noon(of: $0.day) } ?? now()
+    }
+    var canGoPrevDay: Bool {
+        guard let first = earliestDayStart, let s = viewOffset == 0 ? snapshot : viewSnapshot else { return false }
+        return s.dayStart > first
+    }
     var canGoNextDay: Bool { viewOffset < 1 }
     func timelineSnapshot(today: TodaySnapshot) -> TodaySnapshot { viewOffset == 0 ? today : (viewSnapshot ?? today) }
 
@@ -258,10 +268,13 @@ final class AppModel {
 
     private func loadDay(_ off: Int) async -> TodaySnapshot? {
         guard let core else { return nil }
-        let d0 = TodayReader.dayStart(for: now()).addingTimeInterval(Double(off) * 86_400)
-        // Past day: as of its last second. Future day: its first second (plan only, no actual yet).
-        let t = off < 0 ? d0.addingTimeInterval(86_399) : d0.addingTimeInterval(1)
-        return try? await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
+        let n = now()
+        // Past day: as of its end. Future day: its first second (plan only, no actual yet).
+        return try? await core.db.writer.read { db -> TodaySnapshot? in
+            guard let p = try WakingPeriods.period(db, offset: off, from: n) else { return nil }
+            let t = off < 0 ? min(p.upper, n).addingTimeInterval(-1) : p.start.addingTimeInterval(1)
+            return try TodayReader.snapshot(db, now: t, period: p)
+        }
     }
 
     // MARK: M5 daydream
@@ -639,8 +652,10 @@ final class AppModel {
             lastError = "\(error)"
         }
         if earliestDayStart == nil || viewOffset != 0 {
-            let first = try? await core.db.writer.read { try Double.fetchOne($0, sql: "SELECT min(start_at) FROM activity_segments") }
-            earliestDayStart = (first ?? nil).map { TodayReader.dayStart(for: Date(timeIntervalSince1970: $0)) } ?? TodayReader.dayStart(for: t)
+            earliestDayStart = try? await core.db.writer.read { db -> Date in
+                guard let first = try Double.fetchOne(db, sql: "SELECT min(start_at) FROM activity_segments") else { return try TodayReader.period(db, for: t).start }
+                return try TodayReader.period(db, for: Date(timeIntervalSince1970: first)).start
+            }
             if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
         }
         if !isDemo { await notifier.sync(InboxStore(core.db), now: t) }
@@ -649,8 +664,9 @@ final class AppModel {
 
     func refreshCounts() async {
         guard let core else { return }
-        let d0 = TodayReader.dayStart(for: now()).timeIntervalSince1970
+        let t = now()
         counts = (try? await core.db.writer.read { db in
+            let d0 = try TodayReader.period(db, for: t).start.timeIntervalSince1970
             var c: [String: Int] = [:]
             c["llm_calls_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
             c["llm_codex_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ? AND backend = 'codex-cli'", arguments: [d0]) ?? 0

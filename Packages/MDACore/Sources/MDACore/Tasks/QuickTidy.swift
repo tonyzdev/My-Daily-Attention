@@ -271,20 +271,25 @@ public struct QuickTidyJob: JobHandler {
         }.prefix(15).reversed().map { $0 }
     }
 
-    /// "2026-12-07 周一：ARC 论文复现 1.7h · 杂务 1.6h …" for today and the 6 days before (recorded values).
+    /// "2026-12-07 周一：线A 1.7h · 线B 1.6h …" for today and the 6 days before (recorded values). A day is a waking period.
     static func recentTime(_ db: Database, now: Date, spheres: [Sphere]) throws -> [String] {
         let names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
-        let d0 = TodayReader.dayStart(for: now)
         let wd = ["日", "一", "二", "三", "四", "五", "六"]
         var cal = Calendar(identifier: .gregorian); cal.timeZone = DayKey.timeZone
-        return try (0..<7).compactMap { k -> String? in
-            let start = d0.addingTimeInterval(Double(-k) * 86_400)
-            let snap = try TodayReader.snapshot(db, now: k == 0 ? now : start.addingTimeInterval(86_399))
+        var periods = [try TodayReader.period(db, for: now, now: now)]
+        while periods.count < 7 {
+            let t = periods.last!.start.addingTimeInterval(-1)
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM activity_segments WHERE start_at <= ?)", arguments: [t.unix]) == true else { break }
+            periods.append(try TodayReader.period(db, for: t, now: now))
+        }
+        return try periods.enumerated().compactMap { k, p -> String? in
+            let start = p.start
+            let snap = try TodayReader.snapshot(db, now: k == 0 ? now : min(p.upper, now).addingTimeInterval(-1), period: p)
             let parts = snap.perSphere.filter { $0.value.actualSeconds >= 60 }.sorted { $0.value.actualSeconds > $1.value.actualSeconds }
                 .map { "\(names[$0.key] ?? ($0.key == Leisure.id ? "休息/娱乐" : "?")) \(String(format: "%.1f", $0.value.actualSeconds / 3600))h" }
             guard !parts.isEmpty || snap.stats.atComputerSeconds > 0 else { return nil }
             let at = String(format: "%.1f", snap.stats.atComputerSeconds / 3600)
-            return "\(snap.day) 周\(wd[cal.component(.weekday, from: start.addingTimeInterval(3600)) - 1])\(k == 0 ? "（今天，到现在）" : "")：在电脑前 \(at)h；" + parts.joined(separator: " · ")
+            return "\(snap.day) 周\(wd[cal.component(.weekday, from: WakingPeriods.noon(of: p.day) ?? start) - 1])\(k == 0 ? "（今天，到现在）" : "")：在电脑前 \(at)h；" + parts.joined(separator: " · ")
         }
     }
 

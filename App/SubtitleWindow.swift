@@ -40,7 +40,9 @@ struct SubtitleView: View {
     @State private var hideAway = false
     @State private var loading = false
 
-    var dayStart: Date { TodayReader.dayStart(for: model.now()).addingTimeInterval(Double(dayOffset) * 86_400) }
+    @State private var period: DayPeriod?
+    /// Noon of the shown day's label (the wake's date), for the caption.
+    var dayStart: Date { period.flatMap { WakingPeriods.noon(of: $0.day) } ?? model.now() }
     var shown: [SubtitleLogRow] {
         rows.filter { r in
             (!hideAway || !r.isAway) &&
@@ -109,10 +111,14 @@ struct SubtitleView: View {
     func load() async {
         guard let core = model.core else { return }
         loading = true
-        let d0 = dayStart, now = model.now()
-        rows = (try? await core.db.writer.read { try SubtitleLog.day($0, dayStart: d0, now: now) }) ?? []
+        let off = dayOffset, now = model.now()
+        let loaded = try? await core.db.writer.read { db -> (DayPeriod, [SubtitleLogRow])? in
+            guard let p = try WakingPeriods.period(db, offset: off, from: now) else { return nil }
+            return (p, try SubtitleLog.day(db, period: p, now: now))
+        }
+        if let (p, r) = loaded ?? nil { period = p; rows = r } else { rows = [] }
         loading = false
-        SelfTest.log("subtitle_window loaded day=\(DayKey.string(for: d0)) rows=\(rows.count)")
+        SelfTest.log("subtitle_window loaded day=\(period?.day ?? "-") rows=\(rows.count)")
     }
 
     static let timeW: CGFloat = 88, durW: CGFloat = 48

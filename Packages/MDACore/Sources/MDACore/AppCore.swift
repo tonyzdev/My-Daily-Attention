@@ -37,6 +37,10 @@ public final class AppCore: Sendable {
         await scheduler.register(.init(id: TriggerID.subtitleBatch, rule: .interval(every: Self.subtitleEvery)) { now in
             try await AppCore.cutSubtitleBatch(db: db, queue: queue, until: now)
         })
+        // Waking periods: freeze boundaries whose next period has run 12 h (the open tail is computed on read).
+        await scheduler.register(.init(id: TriggerID.wakingPeriods, rule: .interval(every: 300)) { now in
+            try await db.writer.write { _ = try WakingPeriods.refresh($0, now: now) }
+        })
         await scheduler.register(.init(id: TriggerID.screenshotCleanup, rule: .interval(every: 3600)) { _ in
             try await queue.enqueue(kind: ScreenshotCleanupJob.kind, priority: .maintenance, dedupeKey: ScreenshotCleanupJob.kind, needsLLM: false)
         })
@@ -50,8 +54,8 @@ public final class AppCore: Sendable {
             return (try? await db.writer.read { try Daydream.shouldFire($0, now: now, settings: s) }) != nil
         })) { now in
             let s = DaydreamSettings.load(settings)
-            guard let day = try await db.writer.read({ try Daydream.shouldFire($0, now: now, settings: s) }) else { return }
-            try await Daydream.start(db: db, queue: queue, dayStart: day, trigger: "auto", now: now)
+            guard let p = try await db.writer.read({ try Daydream.shouldFirePeriod($0, now: now, settings: s) }) else { return }
+            try await Daydream.start(db: db, queue: queue, period: p, trigger: "auto", now: now)
         })
         // Quota pause over (its reset time came): wake waiting jobs, queue what never got done.
         let runner = self.runner
@@ -101,7 +105,8 @@ public final class AppCore: Sendable {
     /// "立即日梦" (also `--daydream-now`).
     @discardableResult
     public func daydreamNow(now: Date = Date()) async throws -> String {
-        try await Daydream.start(db: db, queue: queue, dayStart: Daydream.manualDayStart(now: now), trigger: "manual", now: now)
+        let p = try await db.writer.read { try Daydream.manualPeriod($0, now: now) }
+        return try await Daydream.start(db: db, queue: queue, period: p, trigger: "manual", now: now)
     }
 
     public func start() async throws {

@@ -19,8 +19,10 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
 }
 
 @Suite struct DaydreamTriggerTests {
-    @Test func whenToFire() throws {
+    /// Same expectations under both day boundaries (calendar = the rollback; waking = the period holding the night).
+    @Test(arguments: [DayBoundaryMode.calendar, .waking]) func whenToFire(_ mode: DayBoundaryMode) throws {
         let db = try AppDatabase.inMemory()
+        try SettingsStore(db).set(DayKeys.boundary, mode)
         let s = DaydreamSettings()
         func fire(_ now: String, _ st: DaydreamSettings = DaydreamSettings()) throws -> String? {
             try db.writer.read { try Daydream.shouldFire($0, now: bj(now), settings: st) }.map { DayKey.string(for: $0) }

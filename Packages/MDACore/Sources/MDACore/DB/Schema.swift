@@ -401,6 +401,26 @@ public enum Schema {
                 CREATE INDEX line_claims_sphere ON line_claims(sphere_id, created_at);
                 """)
         }
+        m.registerMigration("v10_waking_periods") { db in
+            // "A day" = a waking period (wake → next wake). Only frozen periods are stored (the open tail is computed
+            // live from activity_segments); each freeze is one 'waking_periods' derivation (producer rule).
+            try db.execute(sql: """
+                CREATE TABLE waking_periods (
+                    id TEXT PRIMARY KEY,
+                    derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                    day TEXT NOT NULL,                -- label yyyy-MM-dd
+                    start_at REAL NOT NULL,           -- wake
+                    end_at REAL NOT NULL,             -- next wake
+                    sleep_start REAL NOT NULL,        -- when the closing sleep began
+                    fallback INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX waking_periods_start ON waking_periods(start_at);
+                CREATE TRIGGER waking_periods_no_update BEFORE UPDATE ON waking_periods
+                BEGIN SELECT RAISE(ABORT, 'append-only table: waking_periods'); END;
+                CREATE TRIGGER waking_periods_no_delete BEFORE DELETE ON waking_periods
+                BEGIN SELECT RAISE(ABORT, 'append-only table: waking_periods'); END;
+                """)
+        }
         return m
     }
 }
