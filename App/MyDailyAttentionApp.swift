@@ -132,6 +132,8 @@ final class AppModel {
     var counts: [String: Int] = [:]
     var lastError: String?
     var recording = false
+    /// Something is being dragged over the widget (the paste box shows where it lands).
+    var dropTargeted = false
     private var recorder: ActivityRecorder?
     /// User switch "暂停记录" (persisted).
     var recordingPaused = ud.object(forKey: "record.paused") as? Bool ?? false {

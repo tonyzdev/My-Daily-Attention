@@ -68,7 +68,7 @@ struct WidgetView: View {
         // Press and drag anywhere that isn't a control to move the widget (buttons, fields, cards' menus keep working).
         .background(WindowDragArea()).movesWindow()
         .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 16, height: 16) }
-        .onDrop(of: PasteReader.dropTypes, isTargeted: nil) { providers in
+        .onDrop(of: PasteReader.dropTypes, isTargeted: Binding(get: { model.dropTargeted }, set: { model.dropTargeted = $0 })) { providers in
             PasteReader.items(from: providers) { items in Task { await model.ingest(items, source: "drop") } }
             return true
         }
@@ -1030,6 +1030,8 @@ struct CaptureArea: View {
     @State private var pulse = false
     @State private var draft = ""
     @State private var logH: CGFloat = 0
+    @FocusState private var boxFocused: Bool
+    @State private var boxHover = false
     static let timeW: CGFloat = WidgetGrid.textX - Space.s1
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
@@ -1093,12 +1095,33 @@ struct CaptureArea: View {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in logH = h }
             .frame(maxHeight: logH)
             if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.now).lineLimit(2) }
-            TextField(isToday ? "粘贴想法、链接、图片，或写「…做完了」 ⌘V" : "粘贴到今天…  ⌘V", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(1...4)
-                .font(Theme.font(.body)).foregroundStyle(Theme.ink)
-                .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
-                .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.black.opacity(0.2)))
-                .overlay(RoundedRectangle(cornerRadius: Space.card, style: .continuous).strokeBorder(Theme.line))
+            // A soft block with no border: a touch lighter when focused, a grip and ↵ appear; a drag tints it.
+            let dropping = model.dropTargeted
+            let active = boxFocused || !draft.isEmpty
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                Text("⋮⋮").font(Theme.font(.caption)).tracking(-2).foregroundStyle(Theme.faint)
+                    .opacity(active && !dropping ? 1 : 0)
+                ZStack(alignment: .topLeading) {
+                    if dropping {
+                        Text("松开以收下").font(Theme.font(.body)).foregroundStyle(Theme.ink)
+                    }
+                    TextField(isToday ? "开始输入，或粘贴…" : "粘贴到今天…", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain).lineLimit(1...4)
+                        .font(Theme.font(.body)).foregroundStyle(Theme.ink)
+                        .focused($boxFocused)
+                        .opacity(dropping ? 0 : 1)
+                }
+                Text("↵").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+                    .opacity(!draft.isEmpty && !dropping ? 1 : 0)
+            }
+                .padding(.leading, Space.s1).padding(.trailing, Space.s3).padding(.vertical, Space.s2 + 1)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(dropping ? Theme.sphere("s1").opacity(0.14) : Color.white.opacity(active ? 0.07 : boxHover ? 0.055 : 0.04)))
+                .contentShape(Rectangle())
+                .onTapGesture { boxFocused = true }
+                .onHover { boxHover = $0 }
+                .animation(.easeOut(duration: 0.15), value: active)
+                .animation(.easeOut(duration: 0.15), value: dropping)
                 .padding(.top, Space.s1)
                 .onSubmit {
                     let t = draft; draft = ""
