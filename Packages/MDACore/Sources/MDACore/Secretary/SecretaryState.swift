@@ -41,6 +41,10 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         /// Why the record contradicts it; nil = it stands.
         public var conflict: String?
         public var fulfilled: Bool
+        /// A newer statement of the same kind replaced it, or its expiry passed: shown with its time, not acted on.
+        public var stale: Bool = false
+        /// What the record shows from when it was said until now ("01:40 起在电脑前；00:47–01:40 离开").
+        public var since: String? = nil
     }
     public struct Span: Codable, Sendable, Equatable { public var start: Date; public var end: Date }
 
@@ -69,9 +73,9 @@ public struct SecretaryState: Codable, Sendable, Equatable {
     /// Longest focus block that fits this user (P5 fills it).
     public var focusBaselineMin: Int?
 
-    public var conflicts: [String] { said.compactMap(\.conflict) }
-    /// What the user said that still stands (not contradicted, not over).
-    public var standing: [StatedStatus] { said.filter { $0.conflict == nil && !$0.fulfilled }.map(\.status) }
+    public var conflicts: [String] { said.filter { !$0.stale }.compactMap(\.conflict) }
+    /// What the user said that still stands (not contradicted, not over, not replaced or expired).
+    public var standing: [StatedStatus] { said.filter { $0.conflict == nil && !$0.fulfilled && !$0.stale }.map(\.status) }
 
     // MARK: Rules
 
@@ -131,6 +135,27 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         }
     }
 
+    /// The record from `t` to `now` in a few words: absences of at least `minAbsence`, then where the user is now.
+    static func recordSince(_ t: Double, presence: [(Double, Double)], now: Double, minAbsence: TimeInterval = 15 * 60) -> String {
+        let gaps = WakingPeriods.gaps(presence.filter { $0.1 > t }.map { (max($0.0, t), $0.1) }, now: now)
+            .filter { $0.length >= minAbsence && $0.start >= t }
+        let hm = { (x: Double) in BeijingTime.hm(Date(timeIntervalSince1970: x)) }
+        var parts = gaps.suffix(3).map { g in g.open ? "\(hm(g.start)) 起离开" : "\(hm(g.start))–\(hm(g.end)) 离开" }
+        let here = presence.last.map { $0.1 >= now - presentWithin } ?? false
+        if here {
+            let back = gaps.last.map { $0.end } ?? t
+            parts.append(back > t ? "\(hm(back)) 起在电脑前" : "之后一直在电脑前")
+        } else if gaps.last?.open != true {
+            parts.append("现在不在电脑前")
+        }
+        return parts.joined(separator: "；")
+    }
+
+    static func ago(_ secs: Double) -> String {
+        let m = Int(secs / 60)
+        return m < 60 ? "\(m) 分钟前" : String(format: "%.1f 小时前", secs / 3600)
+    }
+
     static func median(_ xs: [Double]) -> Double? {
         guard !xs.isEmpty else { return nil }
         let s = xs.sorted()
@@ -154,32 +179,35 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         var presence: Presence = atComputer ? .atComputer : .away
         var since: Date? = atComputer ? nil : lastEnd.map(Date.init(timeIntervalSince1970:))
 
-        // What the user said (last 24 h, not expired), judged against the record.
+        // What the user said in this waking period (and the last 24 h), judged against the record. Every statement is
+        // kept with its time; one replaced by a newer one of its kind, or past its expiry, is marked stale.
         // Per entry only the row of its newest tidy (a re-tidy restates or drops the status).
         let statuses = try Row.fetchAll(db, sql: """
-            SELECT s.* FROM stated_status s WHERE s.said_at <= ? AND s.said_at >= ? AND s.expires_at > ?
+            SELECT s.* FROM stated_status s WHERE s.said_at <= ? AND s.said_at >= ?
               AND (s.entry_id IS NULL OR s.derivation_id IS NULL OR s.derivation_id = (
                    SELECT d.id FROM entry_tidies t JOIN derivations d ON d.id = t.derivation_id WHERE t.entry_id = s.entry_id
                    ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1))
             ORDER BY s.said_at
-            """, arguments: [n, n - 24 * 3600, n]).map { r in
+            """, arguments: [n, max(n - 24 * 3600, period.start.unix - 3600)]).map { r in
             StatedStatus(id: r["id"], entryId: r["entry_id"], kind: StatedStatus.Kind(rawValue: r["kind"]) ?? .other, text: r["text"],
                          sphereId: r["sphere_id"], saidAt: Date(timeIntervalSince1970: r["said_at"]),
                          until: (r["until_at"] as Double?).map(Date.init(timeIntervalSince1970:)), expiresAt: Date(timeIntervalSince1970: r["expires_at"]))
         }
-        // A newer statement of the same kind replaces an older one.
-        var latest: [StatedStatus.Kind: StatedStatus] = [:]
-        for s in statuses { latest[s.kind] = s }
-        let said = latest.values.sorted { $0.saidAt < $1.saidAt }.map { s -> Said in
+        // A newer statement of the same kind replaces an older one (for acting on it; both are shown).
+        var latest: [StatedStatus.Kind: String] = [:]
+        for s in statuses { latest[s.kind] = s.id }
+        let said = statuses.map { s -> Said in
             let j = judge(s, presence: pres, runs: snap.runs, names: names, now: n)
-            return Said(status: s, conflict: j.conflict, fulfilled: j.fulfilled)
+            return Said(status: s, conflict: j.conflict, fulfilled: j.fulfilled,
+                        stale: latest[s.kind] != s.id || s.expiresAt.unix <= n,
+                        since: recordSince(s.saidAt.unix, presence: pres, now: n))
         }
 
         // Asleep: the detector says so, or they said so (uncontradicted) and have been away a while.
         if period.sleepStart != nil, period.end == nil, !atComputer {
             presence = .asleep; since = period.sleepStart
         } else if !atComputer, let s = since, n - s.unix >= longAbsence,
-                  said.contains(where: { $0.status.kind == .sleep && $0.conflict == nil && !$0.fulfilled }) {
+                  said.contains(where: { $0.status.kind == .sleep && $0.conflict == nil && !$0.fulfilled && !$0.stale }) {
             presence = .asleep
         }
 
@@ -283,9 +311,12 @@ public struct SecretaryState: Codable, Sendable, Equatable {
                    + (basis > 0 ? "（近 \(basis) 天的中位数）" : "（作息记录还不够，无法预计）"))
         if let l = lastLongAbsence { out.append("- 最近一次长时间离开：\(hm(l.start))–\(hm(l.end))") }
         if let c = currentLine { out.append("- 正在做：\(c)（连续 \(currentStreakMin) 分钟）") }
-        for s in said {
-            let tail = s.conflict.map { "——与记录冲突：\($0)，不采用" } ?? (s.fulfilled ? "（已过去）" : "")
-            out.append("- 用户自述 \(hm(s.status.saidAt))：「\(s.status.text)」" + (s.status.until.map { "（说到 \(hm($0))）" } ?? "") + tail)
+        if !said.isEmpty { out.append("- 用户这一天说过的状态（按时间；说的时刻、距现在多久、之后的活动记录）：") }
+        for s in said.suffix(8) {
+            let tail = s.conflict.map { "——与记录冲突：\($0)，不采用" } ?? (s.stale ? "（已被更新的说法取代或已过时）" : s.fulfilled ? "（已过去）" : "")
+            out.append("  - \(hm(s.status.saidAt))（\(Self.ago(now.timeIntervalSince(s.status.saidAt)))）：「\(s.status.text)」"
+                       + (s.status.until.map { "（说到 \(hm($0))）" } ?? "")
+                       + (s.since.map { $0.isEmpty ? "" : "；之后：\($0)" } ?? "") + tail)
         }
         if detail == .full {
             if let b = currentBlock { out.append("- 当前计划块：\(blockLine(b))") }

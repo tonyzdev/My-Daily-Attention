@@ -25,6 +25,9 @@ public struct SegmentRow: Sendable, Equatable, FetchableRecord, Decodable {
 
 /// Turns raw segments into "subtitle" text: one line per stretch (time range, app, title / URL, later OCR).
 public enum SubtitleBatcher {
+    /// An all-absence stretch waits at most this long for activity before it is cut on its own.
+    static let maxAwayWait: TimeInterval = 60 * 60
+
     public struct Line: Sendable, Equatable, Codable {
         public var i: Int
         public var start: Double
@@ -157,6 +160,9 @@ public enum SubtitleBatcher {
             FROM activity_segments WHERE start_at >= ? AND end_at <= ? ORDER BY start_at
             """, arguments: [from, until.unix])
         guard !segs.isEmpty else { return nil }
+        // Nothing but absence (idle / locked) and not long: wait, the next cut takes it along (no model call for
+        // an empty stretch). A long absence is still cut so the record moves on.
+        if segs.allSatisfy(\.isAway), until.unix - segs[0].start_at < maxAwayWait { return nil }
         let rangeEnd = segs.map(\.end_at).max()!
         let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at < ? ORDER BY s.captured_at",
                                          arguments: [segs[0].start_at, rangeEnd])
