@@ -254,6 +254,10 @@ import Testing
         #expect(r.totalPeriodMin == r.totalCalendarMin)
         #expect(r.totalPeriodMin == 14 * 60 + 13 * 60 + 60)
         #expect(r.periods[0].calendarDays == ["2026-12-07", "2026-12-08"])
+        // Only the part of each calendar day inside the period: 12-07 14:00–24:00 (10 h), 12-08 00:00–04:00 (4 h).
+        #expect(r.periods[0].overlaps.map { "\($0.day) \(BeijingTime.hm($0.from))-\(BeijingTime.hm($0.to)) \($0.atComputerMin)" }
+                == ["2026-12-07 14:00-00:00 600", "2026-12-08 00:00-04:00 240"])
+        #expect(DayRecompute.render(r).contains("12-08 00:00–04:00 4.0h"))
         #expect(r.toWrite == 1)   // only the 12-07 period is frozen by 12-09 13:00 (12-08's next period has run 1 h)
         #expect(DayRecompute.render(r).contains("| 2026-12-07 |"))
 
@@ -270,8 +274,30 @@ import Testing
         // Again: nothing new (a backup that already exists refuses, so use a new name).
         let b = try DayRecompute.apply(db, now: now, backup: dir.appendingPathComponent("backup2.sqlite"))
         #expect(b.written == 0 && b.frozen == 0)
-        // No backup possible → nothing written.
+        // No backup possible → nothing written (by 12-10 13:00 the 12-08 period could be frozen and get stats).
+        let beforeFail = try counts()
         #expect(throws: (any Error).self) { try DayRecompute.apply(db, now: bj("2026-12-10 13:00"), backup: dir.appendingPathComponent("backup.sqlite")) }
+        #expect(try counts() == beforeFail)
+
+    }
+}
+
+/// The review's history reads only the stats of the active "day" kind (a 12-07 calendar day ≠ the 12-07 waking period).
+@Suite struct DaydreamHistoryTests {
+    @Test func historyFollowsTheDayKind() throws {
+        let db = try AppDatabase.inMemory()
+        try db.writer.write { db in
+            for (ver, v) in [("daily_stats.v1", 36000.0), (DayRecompute.statsVersion, 50400.0)] {
+                let d = Derivation(kind: "daily_stats", producer: .daydream, promptVersion: ver); try d.insert(db)
+                try db.execute(sql: "INSERT INTO daily_stats (id, derivation_id, day, sphere_id, metric, value) VALUES (?, ?, '2026-12-07', NULL, 'at_computer_seconds', ?)",
+                               arguments: [IDs.new(), d.id, v])
+            }
+        }
+        let waking = try db.writer.read { try DaydreamStepJob.history($0, before: "2026-12-09", waking: true, names: [:]) }
+        #expect(waking == ["2026-12-07：在电脑前 840m；"])
+        let cal = try db.writer.read { try DaydreamStepJob.history($0, before: "2026-12-09", waking: false, names: [:]) }
+        #expect(cal == ["2026-12-07：在电脑前 600m；"])
+        #expect(DaydreamStepJob.statsVersion(waking: true) == DayRecompute.statsVersion)
     }
 }
 

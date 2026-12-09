@@ -977,9 +977,10 @@ public struct DaydreamStepJob: JobHandler {
                 gaps: gaps, hourly: hourlyLines, streaks: streaks, timeline: Array(timeline.prefix(200)),
                 segments: segCount, shots_total: shots?["n"] ?? 0, shots_kept: shots?["k"] ?? 0)
 
-            // Recorded values → daily_stats (derived layer, producer daydream).
-            let d = Derivation(kind: "daily_stats", producer: .daydream, promptVersion: "daily_stats.v1", scopeStart: d0, scopeEnd: d1,
-                               note: "daydream:\(run.id)")
+            // Recorded values → daily_stats (derived layer, producer daydream), labelled by what "a day" was.
+            let waking = try WakingPeriods.mode(db) == .waking && !run.period.isCalendar
+            let d = Derivation(kind: "daily_stats", producer: .daydream, promptVersion: Self.statsVersion(waking: waking),
+                               scopeStart: d0, scopeEnd: d1, note: "daydream:\(run.id)")
             try d.insert(db)
             func stat(_ sid: String?, _ metric: String, _ v: Double) throws {
                 try db.execute(sql: "INSERT INTO daily_stats (id, derivation_id, day, sphere_id, metric, value) VALUES (?,?,?,?,?,?)",
@@ -1001,6 +1002,35 @@ public struct DaydreamStepJob: JobHandler {
     // MARK: review (deep)
 
     static let maxShots = 6
+
+    /// daily_stats version for a day: waking periods (`daily_stats.v2(waking)`, as the recompute writes) or calendar days.
+    static func statsVersion(waking: Bool) -> String { waking ? DayRecompute.statsVersion : "daily_stats.v1" }
+
+    /// Earlier days' recorded values (latest stats per day, 14 days), only those of the active "day" kind: a calendar
+    /// day and a waking period with the same label are different spans and are never mixed.
+    static func history(_ db: Database, before day: String, waking: Bool, names: [String: String]) throws -> [String] {
+        let version = statsVersion(waking: waking)
+        var history: [String] = []
+        let days = try String.fetchAll(db, sql: """
+            SELECT DISTINCT s.day FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
+            WHERE s.day < ? AND d.prompt_version = ? ORDER BY s.day DESC LIMIT 14
+            """, arguments: [day, version])
+        for day in days.reversed() {
+            guard let did = try String.fetchOne(db, sql: """
+                SELECT s.derivation_id FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
+                WHERE s.day = ? AND d.prompt_version = ? ORDER BY d.created_at DESC LIMIT 1
+                """, arguments: [day, version]) else { continue }
+            var per: [String: [String: Double]] = [:]
+            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, metric, value FROM daily_stats WHERE derivation_id = ?", arguments: [did]) {
+                per[(r["sphere_id"] as String?) ?? "", default: [:]][r["metric"]] = r["value"]
+            }
+            let parts = per.filter { !$0.key.isEmpty }.sorted { ($0.value["actual_seconds"] ?? 0) > ($1.value["actual_seconds"] ?? 0) }.map { sid, m in
+                "\(names[sid] ?? "?") 计划 \(Int((m["planned_seconds"] ?? 0) / 60))m 实际 \(Int((m["actual_seconds"] ?? 0) / 60))m 最长 \(Int((m["longest_run_seconds"] ?? 0) / 60))m 切走 \(Int(m["switch_aways"] ?? 0))"
+            }
+            history.append("\(day)：在电脑前 \(Int((per[""]?["at_computer_seconds"] ?? 0) / 60))m；" + parts.joined(separator: "；"))
+        }
+        return history
+    }
 
     func review(run: Run, jobID: Int64) async throws -> (String, [String], String) {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
@@ -1041,22 +1071,7 @@ public struct DaydreamStepJob: JobHandler {
                 DaydreamReview.FactRef(id: $0["id"], statement: $0["statement"], confidence: $0["confidence"],
                                        evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count)
             }
-            // History: latest daydream daily_stats per earlier day (14 days).
-            var history: [String] = []
-            let days = try String.fetchAll(db, sql: "SELECT DISTINCT day FROM daily_stats WHERE day < ? ORDER BY day DESC LIMIT 14", arguments: [run.day])
-            for day in days.reversed() {
-                guard let did = try String.fetchOne(db, sql: """
-                    SELECT s.derivation_id FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id WHERE s.day = ? ORDER BY d.created_at DESC LIMIT 1
-                    """, arguments: [day]) else { continue }
-                var per: [String: [String: Double]] = [:]
-                for r in try Row.fetchAll(db, sql: "SELECT sphere_id, metric, value FROM daily_stats WHERE derivation_id = ?", arguments: [did]) {
-                    per[(r["sphere_id"] as String?) ?? "", default: [:]][r["metric"]] = r["value"]
-                }
-                let parts = per.filter { !$0.key.isEmpty }.sorted { ($0.value["actual_seconds"] ?? 0) > ($1.value["actual_seconds"] ?? 0) }.map { sid, m in
-                    "\(names[sid] ?? "?") 计划 \(Int((m["planned_seconds"] ?? 0) / 60))m 实际 \(Int((m["actual_seconds"] ?? 0) / 60))m 最长 \(Int((m["longest_run_seconds"] ?? 0) / 60))m 切走 \(Int(m["switch_aways"] ?? 0))"
-                }
-                history.append("\(day)：在电脑前 \(Int((per[""]?["at_computer_seconds"] ?? 0) / 60))m；" + parts.joined(separator: "；"))
-            }
+            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names)
             let answers = try Row.fetchAll(db, sql: """
                 SELECT a.question, a.answer, r.day FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id ORDER BY a.created_at DESC LIMIT 10
                 """).map { "\($0["day"] as String? ?? "")「\($0["question"] as String? ?? "")」→ \($0["answer"] as String? ?? "")" }
