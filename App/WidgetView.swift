@@ -44,6 +44,7 @@ struct WidgetRoot: View {
         .clipShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Space.window, style: .continuous).strokeBorder(Theme.line))
         .environment(\.colorScheme, .dark)
+        .scrollIndicators(.never)   // no scroll bars anywhere in the widget; trackpad / wheel still scroll
         .onChange(of: model.isCollapsed, initial: true) { _, v in onCollapseChange(v) }
     }
 }
@@ -237,13 +238,12 @@ struct RightColumn: View {
                     .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
                     .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
                 }
-                .scrollIndicators(.automatic)
-                .scrollBounceBehavior(.basedOnSize)
+                                .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
-                // Natural height up to three and a half cards; in a short window it gives way last (scrolls).
-                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight),
-                       maxHeight: min(cardsH, rows > WidgetGrid.cardsShown ? Self.peekHeight : .infinity))
+                // Natural height, growing into all the free space above the bottom group; scrolls only when the
+                // window can't fit every card. In a short window it gives way last.
+                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight), maxHeight: cardsH)
             }
             .layoutPriority(3)   // on the stack the column sees: cards give way last
             if off == 0, snap.active.isEmpty {
@@ -253,9 +253,11 @@ struct RightColumn: View {
             Spacer(minLength: 0)   // the only blank area in the column
             // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
             // has given up rows) so the paste box is never cut.
-            if !snap.checks.isEmpty || !snap.proposed.isEmpty {
+            let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && $0.due <= snap.now } : []
+            if !due.isEmpty || !snap.checks.isEmpty || !snap.proposed.isEmpty {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: Space.s3) {
+                        ForEach(due) { DueReminderRow(model: model, reminder: $0, now: snap.now) }
                         ForEach(snap.checks) { CheckRow(model: model, check: $0) }
                         if !snap.proposed.isEmpty { ProposalPager(model: model, proposals: snap.proposed) }
                     }
@@ -273,9 +275,6 @@ struct RightColumn: View {
         .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    /// Three cards and half of the fourth.
-    static let peekHeight = CGFloat(WidgetGrid.cardsShown) * (WidgetGrid.cardHeight + WidgetGrid.cardGap) + WidgetGrid.cardHeight / 2
 
     /// Today: the active lines. Another day: every line that had plan, activity or a ticked step that day
     /// (incl. since-shelved or completed ones), most time first; planned-but-untouched lines stay (that's the mismatch).
@@ -337,6 +336,35 @@ struct BarredRow<Content: View>: View {
             .background(color.opacity(0.06))
             .overlay(alignment: .leading) { Rectangle().fill(color.opacity(0.8)).frame(width: 4) }
             .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
+    }
+}
+
+/// A reminder whose time has come and that no system notification delivered (notifications off for the app):
+/// it stays here until 知道了 or 1 小时后.
+struct DueReminderRow: View {
+    let model: AppModel
+    let reminder: ReminderItem
+    let now: Date
+    var body: some View {
+        BarredRow(color: Theme.sphere("s4")) {
+            HStack(spacing: Space.s1) {
+                Text("⏰ " + reminder.text).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("该提醒了（定在 \(Fmt.when(reminder.due, now: now))）" + (model.notificationsAllowed ? "" : " · 系统通知没开，所以显示在这里"))
+                    .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
+                HStack(spacing: Space.s1) {
+                    Button("1 小时后") { model.snoozeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.dim))
+                    if !model.notificationsAllowed {
+                        Button("开启通知") { model.openNotificationSettings() }.buttonStyle(MiniButton(color: Theme.dim))
+                    }
+                    Spacer()
+                    Button("知道了") { model.acknowledgeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.sphere("s4")))
+                }
+            }
+            .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+        }
     }
 }
 
@@ -634,20 +662,26 @@ struct ClaimRow: View {
                 Button("认领") { model.claim(suggestion, lineName: lineName) }.buttonStyle(MiniButton(color: Theme.ink))
             }
             if open {
-                ForEach(suggestion.items, id: \.start) { it in
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                        Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
-                            .font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
-                        Text(it.place).foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                        Text(it.reason).foregroundStyle(Theme.faint).lineLimit(1).help("现记在 \(it.currentlyIn)")
-                        Spacer(minLength: Space.s1)
-                        // Where it sits now, when the stretches don't all sit in the same place.
-                        if Set(suggestion.items.map(\.currentlyIn)).count > 1 {
-                            Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint).lineLimit(1).fixedSize()
+                // Every stretch on one full line, in aligned columns; a row wider than the card scrolls sideways.
+                let mixed = Set(suggestion.items.map(\.currentlyIn)).count > 1
+                ScrollView(.horizontal) {
+                    Grid(alignment: .leading, horizontalSpacing: Space.s2, verticalSpacing: Space.s1) {
+                        ForEach(suggestion.items, id: \.start) { it in
+                            GridRow {
+                                Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
+                                    .font(Theme.num(.caption)).foregroundStyle(Theme.dim)
+                                Text(it.place).foregroundStyle(Theme.dim)
+                                Text(it.reason).foregroundStyle(Theme.faint).help("现记在 \(it.currentlyIn)")
+                                // Where it sits now, when the stretches don't all sit in the same place.
+                                if mixed { Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint) }
+                            }
+                            .lineLimit(1).fixedSize()
                         }
                     }
-                    .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+                    .padding(.trailing, Space.s2)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
             }
         }
         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
@@ -845,8 +879,7 @@ struct ShelfBar: View {
         VStack(alignment: .leading, spacing: Space.s1) {
             if open != .none {
                 ScrollView(.vertical) { VStack(alignment: .leading, spacing: 0) { list } }
-                    .scrollIndicators(.automatic)
-                    .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
+                                        .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
                     .transition(.opacity)
             }
             HStack(spacing: Space.s2) {

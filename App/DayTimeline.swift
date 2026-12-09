@@ -132,7 +132,7 @@ struct DayScroller<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> PullScrollView {
         let sv = PullScrollView()
         sv.drawsBackground = false
-        sv.hasVerticalScroller = true
+        sv.hasVerticalScroller = false   // scrolls without a visible bar, like the rest of the widget
         sv.scrollerStyle = .overlay
         sv.autohidesScrollers = true
         sv.verticalScrollElasticity = .allowed
