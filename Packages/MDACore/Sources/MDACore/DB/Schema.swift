@@ -421,6 +421,29 @@ public enum Schema {
                 BEGIN SELECT RAISE(ABORT, 'append-only table: waking_periods'); END;
                 """)
         }
+        m.registerMigration("v11_stated_status") { db in
+            // What the user said about their own state (a `log` paste: "要去睡了", "出门，6 点回来"). Append-only; the
+            // expiry is set on this Mac, and whether it still stands is judged against the record when read.
+            try db.execute(sql: """
+                CREATE TABLE stated_status (
+                    id TEXT PRIMARY KEY,
+                    entry_id TEXT REFERENCES entries(id),
+                    derivation_id TEXT REFERENCES derivations(id),
+                    kind TEXT NOT NULL CHECK (kind IN ('sleep','away','busy','doing','back','other')),
+                    text TEXT NOT NULL,
+                    sphere_id TEXT,
+                    said_at REAL NOT NULL,
+                    until_at REAL,
+                    expires_at REAL NOT NULL
+                );
+                CREATE INDEX stated_status_said ON stated_status(said_at);
+                CREATE UNIQUE INDEX stated_status_entry ON stated_status(entry_id);
+                CREATE TRIGGER stated_status_no_update BEFORE UPDATE ON stated_status
+                BEGIN SELECT RAISE(ABORT, 'append-only table: stated_status'); END;
+                CREATE TRIGGER stated_status_no_delete BEFORE DELETE ON stated_status
+                BEGIN SELECT RAISE(ABORT, 'append-only table: stated_status'); END;
+                """)
+        }
         return m
     }
 }

@@ -6,7 +6,7 @@ import GRDB
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v8"
+    public static let promptVersion = "subtitle_attribution.v9"
     public static let tier = LLMTier.fast
 
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
@@ -21,6 +21,8 @@ public struct SubtitleAttribution: LLMTask {
         /// Recent attributions of the same app/site, as hints ("Xcode|MyDailyAttention → MDA 桌面小组件").
         public var hints: [String]
         public var profile: [String]
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
     }
     public struct Run: Codable, Sendable {
         public var first_line: Int
@@ -86,7 +88,9 @@ public struct SubtitleAttribution: LLMTask {
         6. 依据的强弱：claude_code.workspace、lark.chat、web.host 和 window_title 能说明在做什么时，以它们为主；screen 是辅助，标题看不出在做什么时（例如标题只是 App 名，或读不到会话名的聊天 App）再用 screen.main 判断，side_panels 里的列表条目不代表用户正在做那件事。
         6b. 同一个 claude_code.workspace 的会话通常属于同一条线，即使会话标题看不出来；同一个 lark.chat 通常属于同一条线。
         7. 只依据字幕内容做客观判断，不评价用户。label 不超过 15 字。
+        8. 下面"秘书的当前认知"里用户自述正在做的事，是判断归属的有力参考；但自述和字幕不一致时，以字幕里的实际活动为准。
 
+        \(input.secretary ?? "秘书的当前认知：（无）")
         上一批结尾：\(input.previous ?? "（无）")
         已有工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
@@ -126,7 +130,8 @@ public struct SubtitleAttributionJob: JobHandler {
         let input = SubtitleAttribution.Input(
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
-            previous: previous, hints: hints, profile: facts)
+            previous: previous, hints: hints, profile: facts,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.brief) })
         let result = try await runner.run(SubtitleAttribution(), input, jobID: job.id)
         let n = try await Self.apply(result.output, callID: result.callID, batchID: batchID, lines: lines, range: range,
                                      spheres: spheres, producer: .aiQuick, promptVersion: SubtitleAttribution.promptVersion, db: db)

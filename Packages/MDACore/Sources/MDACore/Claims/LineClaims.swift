@@ -295,7 +295,7 @@ public struct ClaimSuggestion: Sendable, Equatable, Identifiable {
 /// One fast-tier call per check: every candidate stretch in one request, a belongs / doesn't verdict each.
 public struct LineClaim: LLMTask {
     public static let name = "LineClaim"
-    public static let promptVersion = "line_claim.v2"
+    public static let promptVersion = "line_claim.v3"
     public static let tier = LLMTier.fast
 
     public struct Input: Codable, Sendable {
@@ -307,6 +307,8 @@ public struct LineClaim: LLMTask {
         /// "line → where it is filed now" for every candidate.
         public var currentlyIn: [String]
         public var lineCount: Int
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
     }
     public struct Verdict: Codable, Sendable {
         public var line: Int
@@ -356,6 +358,7 @@ public struct LineClaim: LLMTask {
         4. 拿不准就 false。用户会逐段确认，宁可漏掉，不要多认。
         5. 每个 line 恰好输出一项，line 原样返回。place 不超过 14 字（App 加群名、窗口或网站），reason 不超过 20 字，只写客观依据。
 
+        \(input.secretary ?? "秘书的当前认知：（无）")
         每段现在记在哪：
         \(input.currentlyIn.joined(separator: "\n"))
 
@@ -391,7 +394,8 @@ public struct LineClaimJob: JobHandler {
         let input = LineClaim.Input(
             lineName: c.sphere.name, context: c.context, otherLines: others.filter { !LineClaims.isChores($0) },
             subtitles: SubtitleBatcher.llmJSON(c.items.map(\.line)),
-            currentlyIn: c.items.map { "\($0.line.i) → \($0.currentlyIn)" }, lineCount: c.items.count)
+            currentlyIn: c.items.map { "\($0.line.i) → \($0.currentlyIn)" }, lineCount: c.items.count,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: now).promptBlock(.brief) })
         let result = try await runner.run(LineClaim(), input, jobID: jobID)
         let verdicts = Dictionary(result.output.verdicts.map { ($0.line, $0) }, uniquingKeysWith: { a, _ in a })
         let items = c.items.map { cand -> ClaimItem in

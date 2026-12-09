@@ -34,4 +34,23 @@ enum RecomputeCLI {
             exit(1)
         }
     }
+
+    /// `--secretary-dump [--at "yyyy-MM-dd HH:mm"]`: the state block every AI step gets, read-only, then exit.
+    @MainActor static func secretaryDump(_ args: [String]) -> Never {
+        do {
+            let db = try AppDatabase.onDisk()
+            var at = Date()
+            if let i = args.firstIndex(of: "--at"), i + 1 < args.count {
+                let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "yyyy-MM-dd HH:mm"
+                guard let d = f.date(from: args[i + 1]) else { print("bad --at"); exit(2) }
+                at = d
+            }
+            let s = try db.writer.read { try SecretaryState.compute($0, now: at) }
+            print(s.summary)
+            print(s.promptBlock(.full))
+            exit(0)
+        } catch {
+            print("SECRETARY FAIL: \(error)"); exit(1)
+        }
+    }
 }

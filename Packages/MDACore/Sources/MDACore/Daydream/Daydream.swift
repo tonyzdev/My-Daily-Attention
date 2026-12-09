@@ -251,7 +251,7 @@ public struct DaydreamAttribution: LLMTask {
     public typealias Input = SubtitleAttribution.Input
     public typealias Output = SubtitleAttribution.Output
     public static let name = "DaydreamAttribution"
-    public static let promptVersion = "daydream_attribution.v2(subtitle_attribution.v8)"
+    public static let promptVersion = "daydream_attribution.v3(subtitle_attribution.v9)"
     public static let tier = LLMTier.deep
     public static let outputSchema = SubtitleAttribution.outputSchema
     public var part: Int
@@ -271,7 +271,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v3"
+    public static let promptVersion = "daydream_review.v4"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -294,6 +294,8 @@ public struct DaydreamReview: LLMTask {
         public var answers: [String]
         public var shots: [ShotRef]
         public var imagePaths: [String]
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
     }
     public struct Pattern: Codable, Sendable, Equatable { public var statement: String; public var occurrences: Int; public var evidence: [String] }
     public struct ProfileUpdate: Codable, Sendable, Equatable {
@@ -369,6 +371,7 @@ public struct DaydreamReview: LLMTask {
         对账里的「休息/娱乐」(sphere_id=leisure) 是固定类别，不是工作线：如实记录，不评价，不要建议减少它，排计划时也不为它排块。
         原则：数字只引用下面给出的记录值，不要自己编数字；不评价用户；截图里如有聊天、邮件等私人内容，只说活动类型，不转述内容、人名或数字。
 
+        \(input.secretary ?? "秘书的当前认知：（无）")
         工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
         对账与时间线（R 编号可作为证据引用）：
@@ -393,7 +396,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v4"
+    public static let promptVersion = "daydream_plan.v5"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
@@ -413,6 +416,8 @@ public struct DaydreamPlan: LLMTask {
         /// Self-check problems of the previous attempt (empty on v1).
         public var problems: [String]
         public var previousAttempt: [Block]?
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
     }
     public struct Block: Codable, Sendable, Equatable {
         public var start: String; public var end: String; public var sphere_id: String; public var title: String; public var is_focus: Bool
@@ -453,6 +458,7 @@ public struct DaydreamPlan: LLMTask {
         - adjustments：相对今天的做法，明天要做的最多 3 处调整，每条一句，具体可执行（说清哪一块、挪到什么时段或改成什么），依据来自记录。
         - rationale：2–3 句说明依据，只引用给出的记录值。
         \(input.problems.isEmpty ? "" : "\n上一版没有通过自检，问题如下，请修正后重新给出完整计划：\n" + input.problems.map { "- \($0)" }.joined(separator: "\n") + "\n上一版：\((try? JSON.string(input.previousAttempt ?? [])) ?? "[]")\n")
+        \(input.secretary ?? "秘书的当前认知：（无）")
         活跃工作线（open_steps 是还没做完的步骤）：
         \((try? JSON.string(input.spheres)) ?? "[]")
         今天（\(input.today)）的对账：
@@ -757,7 +763,8 @@ public struct DaydreamStepJob: JobHandler {
         let input = SubtitleAttribution.Input(
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
-            previous: previous, hints: hints, profile: facts)
+            previous: previous, hints: hints, profile: facts,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.brief) })
         let result = try await runner.run(DaydreamAttribution(part: p.chunk + 1, parts: parts), input, jobID: jobID)
         let n = try await SubtitleAttributionJob.apply(result.output, callID: result.callID, batchID: batchID, lines: lines,
                                                        range: (lines[0].start, lines.map(\.end).max()!), spheres: spheres,
@@ -932,7 +939,8 @@ public struct DaydreamStepJob: JobHandler {
         }
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
                                          facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs,
-                                         imagePaths: runner.textOnly ? [] : paths)   // text-only: the S refs keep their OCR
+                                         imagePaths: runner.textOnly ? [] : paths,   // text-only: the S refs keep their OCR
+                                         secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
         let result = try await runner.run(DaydreamReview(), input, jobID: jobID)
         let out = result.output
         let refs = Dictionary(uniqueKeysWithValues: recon.timeline.map { ($0.ref, $0.run_id) })
@@ -1027,7 +1035,8 @@ public struct DaydreamStepJob: JobHandler {
         var input = DaydreamPlan.Input(
             today: run.day, tomorrow: tomorrow, spheres: spheres, reconciliation: recon.rows, hourly: recon.hourly,
             notes: rev.review.notes_for_planner, patterns: rev.review.patterns.map(\.statement), facts: facts,
-            fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil)
+            fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
         var calls: [String] = [], problemsLog: [[String]] = []
         var result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
         calls.append(result.callID)

@@ -98,6 +98,10 @@ struct StatusMenu: View {
                 Button { Task { await model.refresh(); await model.refreshCounts() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).help("刷新")
             }
+            // What the secretary thinks right now (computed here from the record; no AI call).
+            if let s = model.secretarySummary {
+                Text(s).font(Theme.font(.caption)).foregroundStyle(.secondary).lineLimit(2)
+            }
             HStack(spacing: Space.s2) {
                 StatePill(on: !model.recordingPaused, onText: "记录中", offText: "记录已暂停", isOn: Binding(
                     get: { !model.recordingPaused }, set: { model.recordingPaused = !$0 }))

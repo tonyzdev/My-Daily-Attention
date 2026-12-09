@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v6"
+    public static let promptVersion = "quick_tidy.v7"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -55,6 +55,14 @@ public struct QuickTidy: LLMTask {
         public var recentSaid: [String] = []
         /// Text-only backend: no images attached, no web reading; items carry `localText` instead.
         public var localInputs: Bool? = nil
+        /// SecretaryState.promptBlock(.full): where the user is, the day, the plan, every open to-do.
+        public var secretary: String? = nil
+    }
+    /// A `log` paste about the user's own state.
+    public struct StatusOut: Codable, Sendable, Equatable {
+        public var kind: String
+        public var until: String?
+        public var text: String
     }
     public struct OutItem: Codable, Sendable {
         public var entry_id: String
@@ -79,6 +87,8 @@ public struct QuickTidy: LLMTask {
         public var due_at: String? = nil
         public var preference: String? = nil
         public var answer: String? = nil
+        // v7
+        public var status: StatusOut? = nil
     }
     public struct Output: Codable, Sendable { public var items: [OutItem] }
 
@@ -93,7 +103,7 @@ public struct QuickTidy: LLMTask {
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer"],
+            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status"],
             "properties": {
               "entry_id": {"type": "string"},
               "intents": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["done","todo","remind","deadline","note","draft","log","preference","question"]}},
@@ -102,6 +112,12 @@ public struct QuickTidy: LLMTask {
               "due_at": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，截止时间"},
               "preference": {"type": ["string","null"], "description": "写进偏好档案的一句话"},
               "answer": {"type": ["string","null"], "description": "对提问的回答"},
+              "status": {"type": ["object","null"], "additionalProperties": false, "required": ["kind","until","text"],
+                "description": "log 说的是用户自己此刻或接下来一段时间的状态时填，否则 null",
+                "properties": {
+                  "kind": {"type": "string", "enum": ["sleep","away","busy","doing","back","other"]},
+                  "until": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，用户说了何时结束或回来才填"},
+                  "text": {"type": "string", "description": "≤20 字，用户原话的简短概括"}}},
               "sphere_id": {"type": ["string","null"], "description": "id of an existing sphere, or null"},
               "proposed_sphere_name": {"type": ["string","null"], "description": "only when no existing sphere fits"},
               "material_type": {"type": "string", "enum": ["link","paper","image","idea","task","other"]},
@@ -155,8 +171,13 @@ public struct QuickTidy: LLMTask {
             只填用户明说完成的；"在做""准备做""明天做"都不算。对不上任何一条时给 []。
         13. completes_sphere_id：只有用户明确说整条工作线结束了、不再继续，才填那条线的 id，否则 null。
             只做完一个下一步不算整条线结束。
+        14. status：intents 含 log、且说的是用户自己此刻或接下来一段时间的状态时填，否则 null。
+            kind：sleep 去睡觉；away 离开电脑（出门、吃饭、休息）；back 说了何时回来；busy 在忙、不方便被打扰；doing 正在做某件事（同时填 sphere_id）；other 其他状态。
+            until：用户说了何时结束或回来才填（按"现在"推算），没说就 null，不要替用户估。
+        下面"秘书的当前认知"是本机根据活动记录算的：判断时间和状态时以它为准；用户最近说的话和它冲突时，以实际活动为准。
 
         现在（北京时间）：\(input.now)
+        \(input.secretary ?? "秘书的当前认知：（无）")
         已有工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
         未完成的下一步：
@@ -250,7 +271,8 @@ public struct QuickTidyJob: JobHandler {
             imagePaths: uploads,
             recentTime: recent,
             recentSaid: said,
-            localInputs: textOnly ? true : nil)
+            localInputs: textOnly ? true : nil,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
         let result = try await runner.run(QuickTidy(), input, jobID: job.id)
         try await QuickTidyJob.apply(result.output, callID: result.callID, entries: entries, spheres: spheres, db: db)
         return "tidied \(result.output.items.count) via \(result.callID)"
@@ -375,6 +397,17 @@ public struct QuickTidyJob: JobHandler {
                 if let lid = item.completes_sphere_id, validSphere.contains(lid),
                    spheres.first(where: { $0.id == lid }).map({ $0.status == .active || $0.status == .shelved }) == true {
                     try SphereStore.addCheck(db, sphere: lid, kind: "said_done", evidence: item.title, source: "entry:\(item.entry_id)", now: now)
+                }
+                // The user's own state ("要去睡了"): kept with an expiry set here; whether it stands is judged on read.
+                if intents.contains(.log), let st = item.status, let kind = StatedStatus.Kind(rawValue: st.kind),
+                   let entry = entries.first(where: { $0.id == item.entry_id }) {
+                    let said = Date(timeIntervalSince1970: entry.createdAt)
+                    let until = parseTime(st.until).flatMap { $0 > said ? $0 : nil }
+                    try db.execute(sql: """
+                        INSERT OR IGNORE INTO stated_status (id, entry_id, derivation_id, kind, text, sphere_id, said_at, until_at, expires_at)
+                        VALUES (?,?,?,?,?,?,?,?,?)
+                        """, arguments: [IDs.new(), item.entry_id, d.id, kind.rawValue, st.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? item.title,
+                                         sphereID, said.unix, until?.unix, StatedStatus.expiry(kind: kind, saidAt: said, until: until).unix])
                 }
                 if let step = item.next_step?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
                     try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, source_entry_id) VALUES (?, ?, ?, ?, ?)",

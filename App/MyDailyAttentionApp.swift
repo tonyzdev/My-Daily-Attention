@@ -25,6 +25,7 @@ struct MyDailyAttentionApp: App {
 ///   --smoke-quicktidy     M0 smoke: one QuickTidy through the real queue, then exit
 ///   --daydream-now        start a manual daydream right after launch (same as the menu button)
 ///   --open-report         open the latest morning report after launch
+///   --secretary-dump      headless: print the secretary state block (--at "yyyy-MM-dd HH:mm" for another moment), then exit
 ///   --recompute-days      headless: append daily_stats.v2 per waking period after a VACUUM INTO backup, then exit
 ///                         (--dry-run: print old calendar-day vs waking-period totals, write nothing)
 @MainActor
@@ -45,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
         if args.contains("--recompute-days") { RecomputeCLI.run(args) }
+        if args.contains("--secretary-dump") { RecomputeCLI.secretaryDump(args) }
         let model = AppModel.shared
         model.configure(args: args)
         widget = WidgetController(model: model)
@@ -662,9 +664,13 @@ final class AppModel {
         await refreshDaydream()
     }
 
+    /// One line from SecretaryState (menu header).
+    var secretarySummary: String?
+
     func refreshCounts() async {
         guard let core else { return }
         let t = now()
+        secretarySummary = try? await core.db.writer.read { try SecretaryState.compute($0, now: t).summary }
         counts = (try? await core.db.writer.read { db in
             let d0 = try TodayReader.period(db, for: t).start.timeIntervalSince1970
             var c: [String: Int] = [:]
