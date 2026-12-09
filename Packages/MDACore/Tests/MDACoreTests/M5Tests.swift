@@ -20,7 +20,8 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
 
 @Suite struct DaydreamTriggerTests {
     /// Same expectations under both day boundaries (calendar = the rollback; waking = the period holding the night).
-    @Test(arguments: [DayBoundaryMode.calendar, .waking]) func whenToFire(_ mode: DayBoundaryMode) throws {
+    /// Calendar mode (the rollback) keeps the clock rule; waking mode is in SleepTriggerTests.
+    @Test(arguments: [DayBoundaryMode.calendar]) func whenToFire(_ mode: DayBoundaryMode) throws {
         let db = try AppDatabase.inMemory()
         try SettingsStore(db).set(DayKeys.boundary, mode)
         let s = DaydreamSettings()

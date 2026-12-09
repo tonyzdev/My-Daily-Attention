@@ -294,6 +294,15 @@ final class AppModel {
     var ddEnabled = true { didSet { if oldValue != ddEnabled { try? core?.settings.set(DaydreamKey.enabled, ddEnabled) } } }
     var ddAfterHour = 22 { didSet { if oldValue != ddAfterHour { try? core?.settings.set(DaydreamKey.afterHour, ddAfterHour) } } }
     var ddAwayMinutes = 45 { didSet { if oldValue != ddAwayMinutes { try? core?.settings.set(DaydreamKey.awayMinutes, ddAwayMinutes) } } }
+    var ddSleepAwayMinutes = 90 { didSet { if oldValue != ddSleepAwayMinutes { try? core?.settings.set(DaydreamKey.sleepAwayMinutes, ddSleepAwayMinutes) } } }
+    /// How long an absence must be to split the day (minutes).
+    var minSleepMinutes = 180 {
+        didSet { if oldValue != minSleepMinutes { try? core?.settings.set(DayKeys.minSleepMinutes, minSleepMinutes); Task { await refresh() } } }
+    }
+    /// A day = a waking period, or the calendar day (rollback).
+    var dayBoundary = DayBoundaryMode.waking {
+        didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); Task { await refresh() } } }
+    }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
     /// The one AI backend for every task (takes effect for the next job).
     var backend = BackendChoice.codex {
@@ -348,7 +357,10 @@ final class AppModel {
 
     func refreshDaydream() async {
         guard let core else { return }
-        let (run, rep) = (try? await core.db.writer.read { db in (try Daydream.latestRun(db), try Daydream.latestReport(db)) }) ?? (nil, nil)
+        let t = now()
+        let (run, rep, period) = (try? await core.db.writer.read { db in
+            (try Daydream.latestRun(db), try Daydream.latestReport(db), try TodayReader.period(db, for: t, now: t))
+        }) ?? (nil, nil, nil)
         if run != daydream {
             if let r = run, r.status != daydream?.status || r.step != daydream?.step {
                 SelfTest.log("daydream \(r.day) \(r.status) step=\(r.step ?? "-") err=\(r.error ?? "-")")
@@ -361,7 +373,7 @@ final class AppModel {
             awaitingManualRun = nil
             if run?.status == "done" { presentReport?() }
             _ = rep
-        } else if let rep, Daydream.shouldShow(reportDay: rep.day, shownAt: rep.shownAt, now: now()),
+        } else if let rep, let period, Daydream.shouldShow(createdAt: rep.createdAt, shownAt: rep.shownAt, period: period, reportDay: rep.day, now: t),
                   CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 30 {
             presentReport?()
         }
@@ -631,7 +643,9 @@ final class AppModel {
             if isDemo { recording = true; recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention") }
             if let st = core?.settings {
                 let d = DaydreamSettings.load(st)
-                ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes
+                ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes; ddSleepAwayMinutes = d.sleepAwayMinutes
+                minSleepMinutes = st.get(DayKeys.minSleepMinutes, default: 180)
+                dayBoundary = st.get(DayKeys.boundary, default: DayBoundaryMode.waking)
                 fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
                 deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
                 let g = BackendGate(st)
