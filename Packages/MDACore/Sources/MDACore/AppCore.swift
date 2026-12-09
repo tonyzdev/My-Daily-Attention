@@ -60,12 +60,11 @@ public final class AppCore: Sendable {
         })
         // Re-plan the rest of the period: woke without a plan, a block was missed, a to-do couldn't be placed or
         // the user moved one. At most every 30 min (Replan.reason); one queued at a time.
+        // At most every 30 min after the last attempt, failed ones included; one queued or running at a time.
         await scheduler.register(.init(id: TriggerID.replan, rule: .condition({ now, _ in
             (try? await db.writer.read { try Replan.reason($0, now: now) }) != nil
         })) { now in
-            guard let why = try await db.writer.read({ try Replan.reason($0, now: now) }) else { return }
-            try await queue.enqueue(kind: ReplanJob.kind, priority: .paste, payload: try JSON.string(ReplanJob.Payload(reason: why)),
-                                    dedupeKey: ReplanJob.kind)
+            try await Replan.enqueueIfDue(db: db, queue: queue, now: now)
         })
         // Quota pause over (its reset time came): wake waiting jobs, queue what never got done.
         let runner = self.runner

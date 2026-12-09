@@ -88,13 +88,37 @@ public struct Replan: LLMTask {
     // MARK: When to re-plan
 
     public static let minGap: TimeInterval = 30 * 60
+    /// Failed attempts (the call errored, nothing written) per waking period before re-planning stops until the next one.
+    public static let maxFailedPerPeriod = 3
 
-    /// Why a re-plan is due now, or nil. Only while the user is at the computer; at most every 30 min except the
-    /// first one after waking.
+    /// Notes on `plan_attempt` derivations: one is written before every model call ("start"), and one when the model
+    /// had nothing to plan ("empty"). An attempt with neither a plan nor "empty" after it failed.
+    static let attemptNote = "start:", emptyNote = "empty:"
+
+    /// When the last re-plan was attempted (successful or not); 0 = never.
+    static func lastAttempt(_ db: Database) throws -> Double {
+        try Double.fetchOne(db, sql: "SELECT max(created_at) FROM derivations WHERE kind IN ('plan','plan_attempt') AND prompt_version = ?",
+                            arguments: [promptVersion]) ?? 0
+    }
+
+    /// Attempts since `from` that wrote nothing (the model call failed).
+    static func failedAttempts(_ db: Database, since from: Double) throws -> Int {
+        let started = try Int.fetchOne(db, sql: """
+            SELECT count(*) FROM derivations WHERE kind = 'plan_attempt' AND prompt_version = ? AND created_at >= ? AND note LIKE ?
+            """, arguments: [promptVersion, from, attemptNote + "%"]) ?? 0
+        let finished = try Int.fetchOne(db, sql: """
+            SELECT count(*) FROM derivations WHERE prompt_version = ? AND created_at >= ?
+              AND (kind = 'plan' OR (kind = 'plan_attempt' AND note LIKE ?))
+            """, arguments: [promptVersion, from, emptyNote + "%"]) ?? 0
+        return max(0, started - finished)
+    }
+
+    /// Why a re-plan is due now, or nil. Only while the user is at the computer; at most every 30 min after the last
+    /// attempt (successful or not), except right after the user moved a to-do (改时间); at most
+    /// `maxFailedPerPeriod` failed attempts per period.
     public static func reason(_ db: Database, now: Date) throws -> String? {
         let n = now.unix
-        let last = try Double.fetchOne(db, sql: "SELECT max(created_at) FROM derivations WHERE kind IN ('plan','plan_attempt') AND prompt_version = ?",
-                                       arguments: [promptVersion]) ?? 0
+        let last = try lastAttempt(db)
         let state = try SecretaryState.compute(db, now: now)
         guard state.presence == .atComputer else { return nil }
         let hasWork = try Bool.fetchOne(db, sql: """
@@ -102,7 +126,14 @@ public struct Replan: LLMTask {
             """) ?? false
         guard hasWork else { return nil }
         let p = state.period
-        // Woke up, been here 10 min, and nothing planned for the rest of the period.
+        guard try failedAttempts(db, since: p.start.unix) < maxFailedPerPeriod else { return nil }
+        // The user said when a to-do should happen: follow it now (each word of theirs triggers at most one attempt).
+        if try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND hint_by = 'user' AND hint_at > ?)
+            """, arguments: [last]) == true {
+            return "用户改了待办的时间"
+        }
+        // Woke up, been here 10 min, and nothing planned (nor tried) for the rest of the period.
         if n - p.start.unix >= 600, n - p.start.unix < 3 * 3600, last < p.start.unix, state.remaining.isEmpty, state.currentBlock == nil {
             return "醒来后这一天还没有计划"
         }
@@ -110,13 +141,26 @@ public struct Replan: LLMTask {
         if let m = state.missed.last(where: { $0.end.unix > last && $0.end.unix >= n - 3 * 3600 }) {
             return "错过了计划块「\(m.title ?? m.line ?? "")」"
         }
-        if let h = try String.fetchOne(db, sql: """
-            SELECT hint_by FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND when_hint IS NOT NULL AND hint_at > ?
-            ORDER BY hint_by = 'user' DESC LIMIT 1
-            """, arguments: [last]) {
-            return h == "user" ? "用户改了待办的时间" : "有待办还没排进时间"
+        if try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND when_hint IS NOT NULL AND hint_at > ?)
+            """, arguments: [last]) == true {
+            return "有待办还没排进时间"
         }
         return nil
+    }
+
+    /// The scheduler's action: queue one re-plan when one is due and none is queued or running.
+    @discardableResult
+    public static func enqueueIfDue(db: AppDatabase, queue: JobQueue, now: Date) async throws -> Bool {
+        let why = try await db.writer.read { db -> String? in
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = ? AND status IN ('queued','running'))",
+                                 arguments: [ReplanJob.kind]) == true { return nil }
+            return try reason(db, now: now)
+        }
+        guard let why else { return false }
+        try await queue.enqueue(kind: ReplanJob.kind, priority: .paste, payload: try JSON.string(ReplanJob.Payload(reason: why)),
+                                dedupeKey: ReplanJob.kind, maxAttempts: 1)
+        return true
     }
 
     // MARK: Writing a single suggested slot (from a paste)
@@ -156,8 +200,11 @@ public struct Replan: LLMTask {
         let horizon = state.expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(state.period.start.unix + 16 * 3600, n + 2 * 3600)
         let end = min(horizon, t0 + 47 * 3600)
         let baseline = state.focusBaselineMin ?? FocusBaseline.defaultMinutes
-        let deepDone = snap.plan.filter { $0.isFocus && $0.start.unix < n }.reduce(0.0) { $0 + min($1.end.unix, n) - $1.start.unix }
-        let rules = PlanCheck.Rules(t0: t0, windowStart: n, windowEnd: end, maxFocusBlock: Double(baseline) * 60,
+        // A block under way is left as it is: the re-plan starts where it ends (its scope never cuts it short).
+        let from = max(n, snap.plan.filter { $0.start.unix <= n && $0.end.unix > n }.map(\.end.unix).max() ?? n)
+        // Deep focus already spent or still under way counts against the period's total.
+        let deepDone = snap.plan.filter { $0.isFocus && $0.start.unix < from }.reduce(0.0) { $0 + min($1.end.unix, from) - $1.start.unix }
+        let rules = PlanCheck.Rules(t0: t0, windowStart: from, windowEnd: max(end, from), maxFocusBlock: Double(baseline) * 60,
                                     maxDeep: max(0, FocusBaseline.maxDeepPerDay - deepDone))
         let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
         let stepRows = try Row.fetchAll(db, sql: """
@@ -206,9 +253,13 @@ public struct Replan: LLMTask {
         return problems
     }
 
-    /// Run, check (one retry), sanitize, write. Returns a short trace.
+    /// Run, check (one retry), sanitize, write. Returns a short trace. The attempt is recorded before the model is
+    /// called, so a failing call still counts for the 30-min spacing and the per-period cap.
     public static func run(db: AppDatabase, runner: LLMRunner, now: Date, reason: String, jobID: Int64? = nil) async throws -> String {
         var p = try await db.writer.read { try prepare($0, now: now, reason: reason) }
+        try await db.writer.write { db in
+            try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: promptVersion, createdAt: now, note: attemptNote + reason).insert(db)
+        }
         var result = try await runner.run(Replan(), p.input, jobID: jobID)
         var problems = check(result.output.blocks, p)
         var trace = "重排 v1 → 自检" + (problems.isEmpty ? "通过" : "：\(problems.joined(separator: "；"))")
@@ -242,12 +293,13 @@ public struct Replan: LLMTask {
     static func write(_ db: Database, blocks: [Block], prepared p: Prepared, callID: String?, reason: String, now: Date) throws -> Int {
         let t0 = p.rules.t0
         guard !blocks.isEmpty else {
-            // Still record that a re-plan ran (rate limit), without blocks it doesn't touch the plan.
-            try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID, createdAt: now, note: reason).insert(db)
+            // The model had nothing to plan: the old plan stands (and the attempt didn't fail).
+            try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID, createdAt: now, note: emptyNote + reason).insert(db)
             return 0
         }
+        // Scope from the end of the block under way (rules.windowStart), so that block keeps its end.
         let d = Derivation(kind: "plan", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID,
-                           scopeStart: now.unix, scopeEnd: p.rules.windowEnd, createdAt: now, note: reason)
+                           scopeStart: p.rules.windowStart, scopeEnd: p.rules.windowEnd, createdAt: now, note: reason)
         try d.insert(db)
         for b in blocks {
             guard let a = PlanCheck.seconds(b.start), let e = PlanCheck.seconds(b.end) else { continue }
@@ -271,11 +323,17 @@ public struct ReplanJob: JobHandler {
     public static let kind = "replan"
     let db: AppDatabase
     let runner: LLMRunner
-    public init(db: AppDatabase, runner: LLMRunner) { self.db = db; self.runner = runner }
+    let clock: @Sendable () -> Date
+    public init(db: AppDatabase, runner: LLMRunner, clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.db = db; self.runner = runner; self.clock = clock
+    }
     public struct Payload: Codable, Sendable { public var reason: String; public init(reason: String) { self.reason = reason } }
 
     public func handle(_ job: Job) async throws -> String? {
-        let p = try JSON.decode(Payload.self, job.payload)
-        return try await Replan.run(db: db, runner: runner, now: Date(), reason: p.reason, jobID: job.id)
+        _ = try JSON.decode(Payload.self, job.payload)
+        // Due when queued is not due now (the user left, a re-plan already ran, the cap was reached): ask again.
+        let now = clock()
+        guard let why = try await db.writer.read({ try Replan.reason($0, now: now) }) else { return "no longer due" }
+        return try await Replan.run(db: db, runner: runner, now: now, reason: why, jobID: job.id)
     }
 }

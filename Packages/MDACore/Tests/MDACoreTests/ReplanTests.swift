@@ -72,14 +72,88 @@ import Testing
         try present(db, "2026-12-09 08:30", "2026-12-09 10:00")
         #expect(try why("2026-12-09 08:40") == nil)                    // within 30 min of the last one
         #expect(try why("2026-12-09 09:59")?.hasPrefix("错过了计划块") == true)
-        // The user moved a to-do.
-        try InboxStore(db).dropTodo("t1", now: bj("2026-12-09 09:00"))
-        try InboxStore(db).restoreTodo("t1")
-        try InboxStore(db).retimeTodo("t1", when: "下午出门前", now: bj("2026-12-09 09:58"))
-        // The missed block is older news than the user's word only by order; both trigger, missed first.
-        #expect(try why("2026-12-09 09:59") != nil)
+        // A re-plan for the missed block ran at 09:59 (an empty one: the old plan stands).
+        try db.writer.write { db in
+            try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: Replan.promptVersion, createdAt: bj("2026-12-09 09:59"),
+                           note: "empty:missed").insert(db)
+        }
+        try present(db, "2026-12-09 10:00", "2026-12-09 10:10")
+        #expect(try why("2026-12-09 10:05") == nil)                    // 6 min after it
+        // The user moved a to-do: re-plan now, without waiting out the 30 min.
+        try InboxStore(db).retimeTodo("t1", when: "下午出门前", now: bj("2026-12-09 10:06"))
+        #expect(try why("2026-12-09 10:07") == "用户改了待办的时间")
         // Away: never.
         #expect(try why("2026-12-09 11:00") == nil)
+    }
+
+    /// A failing model call still counts as an attempt: no re-queue right after it (the wake-without-plan reason
+    /// can't bypass the spacing), a queued or running re-plan blocks a second one, and after 3 failures the period
+    /// gets no more.
+    @Test func failedReplanDoesNotRunAway() async throws {
+        let (db, _) = try fixture()
+        try present(db, "2026-12-09 08:30", "2026-12-09 12:00")
+        let backend = FakeBackend { _ in throw LLMError.processFailed(code: 1, stderr: "boom") }
+        let runner = LLMRunner(db: db, backend: backend, archiveRoot: nil)
+        func why(_ t: String) async throws -> String? { try await db.writer.read { try Replan.reason($0, now: bj(t)) } }
+        #expect(try await why("2026-12-09 08:20") == "醒来后这一天还没有计划")
+        await #expect(throws: (any Error).self) { _ = try await Replan.run(db: db, runner: runner, now: bj("2026-12-09 08:20"), reason: "醒来后这一天还没有计划") }
+        #expect(try await why("2026-12-09 08:21") == nil)
+        #expect(try await why("2026-12-09 08:49") == nil)
+        // A running re-plan: the trigger queues nothing more.
+        let queue = JobQueue(db: db)
+        try await db.writer.write { db in
+            try db.execute(sql: "INSERT INTO jobs (kind, priority, payload, status, attempts, max_attempts, not_before, needs_llm, created_at) VALUES (?, 30, '{}', 'running', 1, 1, 0, 1, 0)",
+                           arguments: [ReplanJob.kind])
+        }
+        try await InboxStore(db).retimeTodo("t1", when: "中午", now: bj("2026-12-09 08:55"))
+        #expect(try await why("2026-12-09 08:56") == "用户改了待办的时间")
+        #expect(try await !Replan.enqueueIfDue(db: db, queue: queue, now: bj("2026-12-09 08:56")))
+        let jobs = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM jobs WHERE kind = ?", arguments: [ReplanJob.kind]) }
+        #expect(jobs == 1)
+        // Two more failures (3 in this period): nothing more until the next one.
+        for t in ["2026-12-09 09:00", "2026-12-09 09:40"] {
+            await #expect(throws: (any Error).self) { _ = try await Replan.run(db: db, runner: runner, now: bj(t), reason: "x") }
+        }
+        try await InboxStore(db).retimeTodo("t1", when: "晚上", now: bj("2026-12-09 11:00"))
+        #expect(try await why("2026-12-09 11:01") == nil)
+    }
+
+    /// The job asks again when it runs: a re-plan queued while due but run once the user has left does nothing.
+    @Test func jobRechecksTheReason() async throws {
+        let (db, _) = try fixture()
+        let calls = LockedLog()
+        let backend = FakeBackend { r in calls.add(r.prompt); return #"{"blocks":[],"rationale":"x"}"# }
+        // Queued at 08:20 while due; it runs at 11:00, when the user has been away since 08:30.
+        let job = ReplanJob(db: db, runner: LLMRunner(db: db, backend: backend, archiveRoot: nil), clock: { bj("2026-12-09 11:00") })
+        let out = try await job.handle(Job(id: 1, kind: ReplanJob.kind, priority: 30, payload: try JSON.string(ReplanJob.Payload(reason: "醒来后这一天还没有计划")), attempts: 0))
+        #expect(out == "no longer due")
+        #expect(calls.items.isEmpty)
+    }
+
+    /// A re-plan while a block is under way leaves that block whole (its scope starts where the block ends).
+    @Test func replanKeepsTheBlockUnderWay() async throws {
+        let (db, a) = try fixture()
+        let now = bj("2026-12-09 08:30")
+        let running = "run1"
+        try await db.writer.write { db in
+            let m = Derivation(kind: "plan", producer: .daydream, scopeStart: bj("2026-12-09 00:00").unix, scopeEnd: bj("2026-12-10 00:00").unix,
+                               createdAt: bj("2026-12-08 23:30"))
+            try m.insert(db)
+            try block(db, m, "2026-12-09 08:20", "2026-12-09 09:00", sphere: a.id, source: "daydream", focus: true, id: running)
+            try PlanAcks.ackBlock(db, blockID: running, at: bj("2026-12-09 08:21"))
+        }
+        let calls = LockedLog()
+        let backend = FakeBackend { r in
+            calls.add(r.prompt)
+            return #"{"blocks":[{"start":"09:10","end":"09:40","sphere_id":null,"next_step_id":"t1","title":"买票","is_focus":false,"reason":"空档"}],"rationale":"x"}"#
+        }
+        let trace = try await Replan.run(db: db, runner: LLMRunner(db: db, backend: backend, archiveRoot: nil), now: now, reason: "r")
+        #expect(trace.contains("写入 1 块"))
+        #expect(calls.items[0].contains("09:00–"))            // the window starts where the block under way ends
+        let s = try await db.writer.read { try TodayReader.snapshot($0, now: bj("2026-12-09 08:45")) }
+        let b = try #require(s.plan.first { $0.id == running })
+        #expect(b.end == bj("2026-12-09 09:00"))
+        #expect(s.focus?.blockID == running)                  // still collapses the widget
     }
 
     @Test func runKeepsUserBlocksAndThePast() async throws {
