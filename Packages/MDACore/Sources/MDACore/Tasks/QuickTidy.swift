@@ -388,17 +388,13 @@ public struct QuickTidyJob: JobHandler {
             for item in out.items where validEntry.contains(item.entry_id) {
                 var sphereID = item.sphere_id.flatMap { validSphere.contains($0) ? $0 : nil }
                 if sphereID == nil, let name = item.proposed_sphere_name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
-                    if let existing = try String.fetchOne(db, sql: "SELECT id FROM spheres WHERE name = ? AND status != 'archived'", arguments: [name]) {
-                        sphereID = existing
-                    } else if let id = proposedByName[name] {
+                    if let id = proposedByName[name] {
                         sphereID = id
                     } else {
-                        let s = Sphere(name: name, status: .proposed, now: now)
-                        try s.insert(db)
-                        try db.execute(sql: "INSERT INTO sphere_events (id, sphere_id, at, event, payload) VALUES (?, ?, ?, 'proposed', ?)",
-                                       arguments: [IDs.new(), s.id, now.unix, try JSON.string(["derivation_id": d.id])])
-                        proposedByName[name] = s.id
-                        sphereID = s.id
+                        // A name the user rejected waits for new activity (or never comes back after 别再提).
+                        let at = entries.first { $0.id == item.entry_id }?.createdAt ?? now.unix
+                        sphereID = try LineProposals.propose(db, name: name, start: at, end: at, source: "paste", derivationID: d.id, now: now)
+                        if let id = sphereID { proposedByName[name] = id }
                     }
                 }
                 if let sid = sphereID {

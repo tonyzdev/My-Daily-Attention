@@ -478,7 +478,7 @@ final class AppModel {
         Task { await refresh() }
     }
     func confirmSphere(_ id: String, name: String?) { sphereOp { _ = try $0.confirm(id, name: name, now: now()) }; checkClaims(id) }
-    func rejectSphere(_ id: String) { sphereOp { try $0.reject(id, now: now()) } }
+    func rejectSphere(_ id: String, forever: Bool = false) { sphereOp { try $0.reject(id, forever: forever, now: now()) } }
     func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) }; checkClaims(id) }
     func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
     func renameSphere(_ id: String, to name: String) { sphereOp { try $0.rename(id, to: name, now: now()) } }

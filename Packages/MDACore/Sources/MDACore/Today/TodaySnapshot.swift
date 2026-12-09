@@ -118,6 +118,8 @@ public struct ProposedSphere: Sendable, Equatable, Identifiable {
     public var name: String
     /// Titles of the material that made the AI propose it (most recent first).
     public var evidence: [String]
+    /// A line the user rejected before, proposed again: when, and what is new since.
+    public var reproposal: String? = nil
 }
 
 public struct TidiedItem: Sendable, Equatable, Identifiable {
@@ -745,7 +747,8 @@ public enum TodayReader {
         for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {
             evidence[r["sphere_id"], default: []].append(r["title"] ?? "")
         }
-        let proposed = spheres.filter { $0.status == .proposed }.map { ProposedSphere(id: $0.id, name: $0.name, evidence: Array((evidence[$0.id] ?? []).prefix(3))) }
+        let proposed = try spheres.filter { $0.status == .proposed }.map { ProposedSphere(id: $0.id, name: $0.name, evidence: Array((evidence[$0.id] ?? []).prefix(3)),
+                                                                               reproposal: try LineProposals.note(db, sphere: $0.id)) }
 
         var perSphere: [String: SphereDayStats] = [:]
         for sid in Set(plan.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {

@@ -38,13 +38,14 @@ public struct SphereStore: Sendable {
     }
 
     /// Reject a proposal. Entries already filed under it keep pointing at it (archived, not deleted).
-    public func reject(_ id: String, now: Date = Date()) throws {
+    /// `forever` (别再提): a similar name is never proposed again; otherwise it may come back with enough new activity.
+    public func reject(_ id: String, forever: Bool = false, now: Date = Date()) throws {
         try db.writer.write { db in
             var s = try Self.fetch(db, id)
             guard s.status == .proposed else { throw Failure.invalidState("not proposed") }
             s.status = .archived; s.updatedAt = now.unix
             try s.update(db)
-            try Self.event(db, id, "rejected", [:], now)
+            try Self.event(db, id, "rejected", forever ? ["forever": "1"] : [:], now)
         }
     }
 

@@ -443,11 +443,17 @@ struct ProposalRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: Space.s1) {
+                if let r = proposal.reproposal {
+                    Text(r).font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
+                }
                 if !proposal.evidence.isEmpty {
                     Text("依据：" + proposal.evidence.joined(separator: " · ")).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
                 }
                 HStack(spacing: Space.s1) {
                     Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))
+                        .help("这次不要；之后有足够多的新活动时可能再提")
+                    Button("别再提") { model.rejectSphere(proposal.id, forever: true) }.buttonStyle(MiniButton(color: Theme.faint))
+                        .help("不要，以后相近的名字也不再提议")
                     Button(editing ? "确认改名" : "改名") {
                         if editing { model.confirmSphere(proposal.id, name: name) } else { name = proposal.name; editing = true }
                     }.buttonStyle(MiniButton(color: Theme.dim))
