@@ -151,6 +151,8 @@ public struct FocusBlockState: Sendable, Equatable {
     public var nextStep: String?
     public var start: Date
     public var end: Date
+    /// plan_blocks.id (to say yes to it).
+    public var blockID: String? = nil
 }
 
 public struct TodaySnapshot: Sendable, Equatable {
@@ -190,6 +192,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var upcoming: [ReminderItem] = []
     /// Today's open "this earlier time may belong to the new line" suggestions (active lines only).
     public var claims: [ClaimSuggestion] = []
+    /// An AI focus block running now that the user hasn't agreed to: offered (开始专注), doesn't collapse the widget.
+    public var pendingFocus: FocusBlockState? = nil
 }
 
 public enum TodayReader {
@@ -515,11 +519,17 @@ public enum TodayReader {
             }
         let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
 
-        let focus: FocusBlockState? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
+        // A focus block collapses the widget only when it is the user's own, or the user said yes to it (开始专注, or
+        // saw the morning report with it). An AI block nobody agreed to is offered instead (pendingFocus).
+        let nowFocus: (TimelineBlock, FocusBlockState)? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
             let s = spheres.first { $0.id == b.sphereId }
-            return FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
-                              nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end)
+            return (b, FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
+                                       nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end, blockID: b.id))
         }
+        var agreed = false
+        if let (b, _) = nowFocus { agreed = b.source == "user" ? true : try PlanAcks.isAcked(db, blockID: b.id) }
+        let focus = agreed ? nowFocus?.1 : nil
+        let pendingFocus = agreed ? nil : nowFocus?.1
 
         // Latest tidy per entry (a later derivation supersedes an earlier one for the same entry).
         let latestTidy = """
@@ -588,6 +598,7 @@ public enum TodayReader {
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: focus, band: nil)
         snap.perSphere = perSphere
+        snap.pendingFocus = pendingFocus
         snap.inbox = inbox
         snap.upcoming = upcoming
         snap.runs = effective

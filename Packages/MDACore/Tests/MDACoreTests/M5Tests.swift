@@ -62,24 +62,39 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
 
 @Suite struct PlanCheckTests {
     typealias B = DaydreamPlan.Block
+    /// Window from now / expected wake to expected sleep; focus blocks within the personal limit; ≤ 4 h deep focus.
     @Test func validateAndSanitize() {
         let active: Set<String> = ["a", "b"]
-        let ok = [B(start: "09:00", end: "11:00", sphere_id: "a", title: "x", is_focus: true),
-                  B(start: "14:30", end: "16:00", sphere_id: "b", title: "y", is_focus: true)]
-        #expect(PlanCheck.validate(ok, active: active, fixed: []).isEmpty)
+        let t0 = bj("2026-12-09 00:00").unix
+        // Planning at 06:50 for a day the user is expected to be up 06:55–26:00 (02:00 next date); 50-min focus limit.
+        let r = PlanCheck.Rules(t0: t0, windowStart: bj("2026-12-09 06:55").unix, windowEnd: t0 + 26 * 3600, maxFocusBlock: 50 * 60)
+        #expect(r.windowText == "06:55–26:00")
+        let ok = [B(start: "09:00", end: "09:50", sphere_id: "a", title: "x", is_focus: true),
+                  B(start: "14:30", end: "16:00", sphere_id: "b", title: "y", is_focus: false),
+                  B(start: "24:30", end: "25:15", sphere_id: "a", title: "night", is_focus: true)]
+        #expect(PlanCheck.validate(ok, active: active, fixed: [], rules: r).isEmpty)
         let bad = ok + [B(start: "10:30", end: "10:40", sphere_id: "c", title: "z", is_focus: false),
-                        B(start: "05:00", end: "06:30", sphere_id: "a", title: "w", is_focus: true),
-                        B(start: "25:00", end: "26:00", sphere_id: "a", title: "v", is_focus: true)]
-        let p = PlanCheck.validate(bad, active: active, fixed: [.init(15 * 3600, 15.5 * 3600)])
+                        B(start: "06:00", end: "06:50", sphere_id: "a", title: "past", is_focus: false),   // before now
+                        B(start: "11:00", end: "12:30", sphere_id: "a", title: "long", is_focus: true),   // over 50 min
+                        B(start: "26:30", end: "27:00", sphere_id: "a", title: "late", is_focus: false),  // after expected sleep
+                        B(start: "48:00", end: "49:00", sphere_id: "a", title: "v", is_focus: true)]
+        let p = PlanCheck.validate(bad, active: active, fixed: [.init(15 * 3600, 15.5 * 3600)], rules: r)
         #expect(p.contains { $0.contains("不足 15 分钟") })
         #expect(p.contains { $0.contains("不是活跃工作线") })
         #expect(p.contains { $0.contains("重叠") })
-        #expect(p.contains { $0.contains("早于 06:00") })
+        #expect(p.contains { $0.contains("早于可排的起点 06:55") })
+        #expect(p.contains { $0.contains("晚于预计入睡 26:00") })
+        #expect(p.contains { $0.contains("超过用户的单块上限 50 分钟") })
         #expect(p.contains { $0.contains("格式") })
         #expect(p.contains { $0.contains("已固定") })
-        let s = PlanCheck.sanitize(bad, active: active, fixed: [.init(15 * 3600, 15.5 * 3600)])
-        #expect(s.map(\.start) == ["09:00"])
-        #expect(PlanCheck.seconds("24:00") == 86_400 && PlanCheck.seconds("24:30") == nil)
+        let s = PlanCheck.sanitize(bad, active: active, fixed: [.init(15 * 3600, 15.5 * 3600)], rules: r)
+        #expect(s.map(\.title) == ["x", "night", "long"])
+        #expect(s.last?.is_focus == false)   // too long for focus: kept as shallow work
+        #expect(PlanCheck.seconds("24:00") == 86_400 && PlanCheck.seconds("25:30") == 91_800 && PlanCheck.seconds("48:00") == nil)
+        // No 3-block or 9-hour caps any more; deep focus is capped at 4 h.
+        let many = (0..<6).map { i in B(start: PlanCheck.hhmm(Double(8 + i) * 3600), end: PlanCheck.hhmm(Double(8 + i) * 3600 + 50 * 60), sphere_id: "a", title: "f\(i)", is_focus: true) }
+        #expect(PlanCheck.validate(many, active: active, fixed: [], rules: r) == ["深度专注合计 5.0 小时，超过 4 小时"])
+        #expect(PlanCheck.sanitize(many, active: active, fixed: [], rules: r).filter(\.is_focus).count == 4)
     }
 
     @Test func schemasStrict() throws {
@@ -124,8 +139,8 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
                 planCalls.add(r.prompt)
                 let overlap = planCalls.items.count == 1
                 return """
-                {"blocks":[{"start":"14:30","end":"16:30","sphere_id":"\(paper.id)","title":"写第4节","is_focus":true},
-                           {"start":"\(overlap ? "16:00" : "16:45")","end":"17:30","sphere_id":"\(app.id)","title":"App","is_focus":false}],
+                {"blocks":[{"start":"14:30","end":"14:50","sphere_id":"\(paper.id)","title":"写第4节","is_focus":true},
+                           {"start":"\(overlap ? "14:40" : "16:45")","end":"17:30","sphere_id":"\(app.id)","title":"App","is_focus":false}],
                  "adjustments":["论文块挪到 14:30"],"rationale":"下午最长连续段在论文上"}
                 """
             }

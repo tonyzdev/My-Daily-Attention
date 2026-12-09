@@ -57,6 +57,7 @@ struct WidgetView: View {
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
             HeaderBand(model: model, snap: snap)
+            if model.viewOffset == 0, let f = snap.pendingFocus, let id = f.blockID { PendingFocusBar(focus: f) { model.startFocus(id) } }
             HStack(spacing: 0) {
                 DayTimeline(model: model, today: snap)
                     .frame(width: WidgetGrid.leftColumn - 1)
@@ -1215,4 +1216,22 @@ struct ResizeGrip: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> NSView { GripView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// An AI focus block is on now but the user hasn't said yes to it: offer it instead of collapsing the widget.
+struct PendingFocusBar: View {
+    let focus: FocusBlockState
+    let start: () -> Void
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            Text("计划专注：\(focus.sphereName)\(focus.title.map { " · \($0)" } ?? "") \(Fmt.hm(focus.start))–\(Fmt.hm(focus.end))")
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("开始专注", action: start).buttonStyle(.borderless).foregroundStyle(Theme.ink)
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+        .padding(.horizontal, Space.margin)
+        .frame(height: WidgetGrid.band)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
 }

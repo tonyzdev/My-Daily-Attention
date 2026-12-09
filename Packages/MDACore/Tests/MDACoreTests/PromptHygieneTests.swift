@@ -59,10 +59,7 @@ import Testing
     @Test func promptsHaveNoClockDefaults() throws {
         let clock = try Regex(#"\d{1,2}:\d{2}"#)
         for (name, text) in Self.rendered() {
-            // DaydreamPlan's window and "24:00" end mirror PlanCheck's rules (P5 replaces them); nothing else may name a clock time.
-            var body = text
-            if name == "DaydreamPlan" { body = body.replacingOccurrences(of: "06:00–24:00", with: "") }
-            if name == "DaydreamPlan.schema" { body = body.replacingOccurrences(of: "可以是 24:00", with: "") }
+            let body = text
             let hits = body.matches(of: clock).map { String(body[$0.range]) }
             #expect(hits.isEmpty, "\(name) names clock times \(hits)")
         }

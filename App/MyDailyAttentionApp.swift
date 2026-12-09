@@ -367,6 +367,14 @@ final class AppModel {
         }
     }
 
+    /// The user said yes to an AI focus block running now: from here on it collapses the widget like their own blocks.
+    func startFocus(_ blockID: String) {
+        guard let core else { return }
+        do { try core.db.writer.write { try PlanAcks.ackBlock($0, blockID: blockID, at: self.now()) } } catch { lastError = "\(error)" }
+        focusExpandedOverride = nil
+        Task { await refresh() }
+    }
+
     func markReportShown() {
         guard let core, let id = report?.id, report?.shownAt == nil else { return }
         try? Daydream.markShown(core.db, reportID: id)

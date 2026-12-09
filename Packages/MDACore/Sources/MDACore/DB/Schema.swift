@@ -444,6 +444,21 @@ public enum Schema {
                 BEGIN SELECT RAISE(ABORT, 'append-only table: stated_status'); END;
                 """)
         }
+        m.registerMigration("v12_plan_block_acks") { db in
+            // The user said yes to an AI focus block (开始专注) or to a whole plan (saw the morning report that carried it).
+            try db.execute(sql: """
+                CREATE TABLE plan_block_acks (
+                    id TEXT PRIMARY KEY,
+                    block_id TEXT REFERENCES plan_blocks(id),
+                    derivation_id TEXT REFERENCES derivations(id),
+                    kind TEXT NOT NULL CHECK (kind IN ('start','report_seen')),
+                    at REAL NOT NULL,
+                    CHECK (block_id IS NOT NULL OR derivation_id IS NOT NULL)
+                );
+                CREATE UNIQUE INDEX plan_block_acks_block ON plan_block_acks(block_id, kind) WHERE block_id IS NOT NULL;
+                CREATE UNIQUE INDEX plan_block_acks_plan ON plan_block_acks(derivation_id, kind) WHERE derivation_id IS NOT NULL;
+                """)
+        }
         return m
     }
 }

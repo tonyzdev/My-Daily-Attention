@@ -53,6 +53,9 @@ public struct SecretaryState: Codable, Sendable, Equatable {
     public var expectedWake: Date?
     /// How many closed periods the expectations come from.
     public var basis: Int
+    /// Median awake / asleep length of those periods (seconds).
+    public var medianAwake: Double? = nil
+    public var medianSleep: Double? = nil
     public var lastLongAbsence: Span?
     public var currentLine: String?
     public var currentLineId: String?
@@ -225,10 +228,10 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         }
 
         return SecretaryState(now: now, presence: presence, since: since, period: period, expectedSleep: expectedSleep,
-                              expectedWake: expectedWake, basis: closed.count, lastLongAbsence: lastLong,
+                              expectedWake: expectedWake, basis: closed.count, medianAwake: awake, medianSleep: slept, lastLongAbsence: lastLong,
                               currentLine: current?.name, currentLineId: current?.id, currentStreakMin: current == nil ? 0 : streak,
                               said: said, currentBlock: currentBlock, remaining: remaining, missed: missed, freeGaps: free,
-                              todos: todos, focusBaselineMin: nil)
+                              todos: todos, focusBaselineMin: try? FocusBaseline.compute(db, now: now))
     }
 
     // MARK: Prompt

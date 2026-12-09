@@ -209,6 +209,13 @@ public enum Daydream {
     public static func markShown(_ db: AppDatabase, reportID: String, at: Date = Date()) throws {
         try db.writer.write { db in
             try db.execute(sql: "UPDATE daydream_reports SET shown_at = coalesce(shown_at, ?) WHERE id = ?", arguments: [at.unix, reportID])
+            // Seeing the report is seeing its plan: its focus blocks may now collapse the widget.
+            for pid in try String.fetchAll(db, sql: """
+                SELECT p.id FROM derivations p JOIN derivations r ON r.note = p.note
+                JOIN daydream_reports x ON x.derivation_id = r.id WHERE x.id = ? AND p.kind = 'plan'
+                """, arguments: [reportID]) {
+                try PlanAcks.ackPlan(db, derivationID: pid, at: at)
+            }
         }
     }
 
@@ -396,7 +403,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v5"
+    public static let promptVersion = "daydream_plan.v6"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
@@ -416,6 +423,9 @@ public struct DaydreamPlan: LLMTask {
         /// Self-check problems of the previous attempt (empty on v1).
         public var problems: [String]
         public var previousAttempt: [Block]?
+        /// "HH:MM–HH:MM" (hours may pass 24) and the personal focus-block limit; optional so older inputs decode.
+        public var window: String? = nil
+        public var focusMaxMin: Int? = nil
         /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
         public var secretary: String? = nil
     }
@@ -434,7 +444,7 @@ public struct DaydreamPlan: LLMTask {
           "type": "object", "additionalProperties": false, "required": ["start","end","sphere_id","title","is_focus","next_step_id"],
           "properties": {
             "start": {"type": "string", "description": "HH:MM，北京时间"},
-            "end": {"type": "string", "description": "HH:MM，可以是 24:00"},
+            "end": {"type": "string", "description": "HH:MM；小时数可以超过 24，表示次日凌晨"},
             "sphere_id": {"type": "string"},
             "title": {"type": "string", "description": "≤15 字"},
             "is_focus": {"type": "boolean"},
@@ -452,8 +462,11 @@ public struct DaydreamPlan: LLMTask {
         """
         你在为用户排 \(input.tomorrow)（北京时间）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
-        - 只用下面列出的活跃工作线（sphere_id 必须是其中之一）；时间在 06:00–24:00 之间，格式 HH:MM；每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
-        - 专注块（is_focus=true）最多 3 个，放在复盘认为状态最好的时段，留给最难、最重要的事；计划总时长不超过 9 小时，块之间留出余量。
+        - 只用下面列出的活跃工作线（sphere_id 必须是其中之一）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
+        - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：这是从"现在或预计醒来"到"预计入睡"的窗口，按用户自己的作息算出，不要排到窗口外。
+          每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
+        - 专注块（is_focus=true）留给最难、最重要的事，放在复盘认为状态最好的时段；单块不超过 \(input.focusMaxMin.map { "\($0)" } ?? "用户能保持的") 分钟（用户自己的基线），
+          深度专注全天合计不超过 4 小时（超过后收益很小）。其余块是浅层工作（is_focus=false）。块之间留出余量。
         - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
         - adjustments：相对今天的做法，明天要做的最多 3 处调整，每条一句，具体可执行（说清哪一块、挪到什么时段或改成什么），依据来自记录。
         - rationale：2–3 句说明依据，只引用给出的记录值。
@@ -481,48 +494,84 @@ public struct DaydreamPlan: LLMTask {
 
 /// Deterministic self-check for a generated plan.
 public enum PlanCheck {
-    public static let maxFocus = 3
-    public static let maxTotalSeconds: Double = 9 * 3600
+    /// Where and how long blocks may go. "HH:MM" counts from `t0` (midnight of the plan's date); hours past 24 are the
+    /// small hours of the next date, so a night owl's day fits.
+    public struct Rules: Sendable, Equatable {
+        public var t0: Double
+        /// Absolute bounds: not before now or the expected wake, not after the expected sleep.
+        public var windowStart: Double
+        public var windowEnd: Double
+        /// One focus block at most this long (the personal baseline).
+        public var maxFocusBlock: Double
+        /// Deep focus per day.
+        public var maxDeep: Double
+        public init(t0: Double, windowStart: Double, windowEnd: Double, maxFocusBlock: Double, maxDeep: Double = FocusBaseline.maxDeepPerDay) {
+            self.t0 = t0; self.windowStart = windowStart; self.windowEnd = windowEnd; self.maxFocusBlock = maxFocusBlock; self.maxDeep = maxDeep
+        }
+        /// "HH:MM–HH:MM" in the plan's own clock (hours may pass 24).
+        public var windowText: String { "\(PlanCheck.hhmm(windowStart - t0))–\(PlanCheck.hhmm(windowEnd - t0))" }
+    }
 
-    /// "HH:MM" → seconds from day start (06:00–24:00 accepted by the caller's checks).
+    public static func hhmm(_ s: Double) -> String { String(format: "%02d:%02d", Int(s) / 3600, Int(s) % 3600 / 60) }
+
+    /// "HH:MM" → seconds from the plan date's midnight. Hours 0–47 (past 24 = the next date's small hours).
     public static func seconds(_ s: String) -> Double? {
         let p = s.split(separator: ":")
-        guard p.count == 2, let h = Int(p[0]), let m = Int(p[1]), (0...24).contains(h), (0..<60).contains(m), h < 24 || m == 0 else { return nil }
+        guard p.count == 2, let h = Int(p[0]), let m = Int(p[1]), (0..<48).contains(h), (0..<60).contains(m) else { return nil }
         return Double(h * 3600 + m * 60)
     }
 
-    public static func validate(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval]) -> [String] {
+    /// The window for planning the next day: from max(now, expected wake) to the expected sleep (medians of recent days).
+    /// Without enough history: from max(now, 06:00 of the plan date) for 18 h.
+    public static func rules(t0: Double, now: Date, state: SecretaryState?, baselineMin: Int) -> Rules {
+        let fallbackStart = max(now.unix, t0 + 6 * 3600)
+        var start = fallbackStart, end = t0 + 24 * 3600
+        if let s = state, let awake = s.medianAwake {
+            if let w = s.expectedWake?.unix {
+                start = max(now.unix, w)
+                end = w + awake
+            }
+        }
+        end = min(end, t0 + 47 * 3600)
+        if end - start < 3600 { start = fallbackStart; end = max(t0 + 24 * 3600, fallbackStart + 6 * 3600) }
+        return Rules(t0: t0, windowStart: start, windowEnd: end, maxFocusBlock: Double(baselineMin) * 60)
+    }
+
+    public static func validate(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval], rules r: Rules) -> [String] {
         var problems: [String] = []
         var kept: [(Double, Double, String)] = []
+        var deep = 0.0
         for b in blocks {
             let tag = "\(b.start)–\(b.end)「\(b.title)」"
             guard let a = seconds(b.start), let e = seconds(b.end) else { problems.append("\(tag) 时间格式不对"); continue }
-            if a < 6 * 3600 { problems.append("\(tag) 早于 06:00") }
+            if r.t0 + a < r.windowStart - 59 { problems.append("\(tag) 早于可排的起点 \(hhmm(r.windowStart - r.t0))（现在或预计醒来）") }
+            if r.t0 + e > r.windowEnd + 59 { problems.append("\(tag) 晚于预计入睡 \(hhmm(r.windowEnd - r.t0))") }
             if e - a < 15 * 60 { problems.append("\(tag) 不足 15 分钟或结束早于开始") }
             if !active.contains(b.sphere_id) { problems.append("\(tag) 的 sphere_id 不是活跃工作线") }
             if let o = kept.first(where: { $0.0 < e && a < $0.1 }) { problems.append("\(tag) 和 \(o.2) 重叠") }
             if fixed.contains(where: { $0.start < e && a < $0.end }) { problems.append("\(tag) 和已固定的块重叠") }
+            if b.is_focus, e - a > r.maxFocusBlock + 59 { problems.append("\(tag) 专注 \(Int((e - a) / 60)) 分钟，超过用户的单块上限 \(Int(r.maxFocusBlock / 60)) 分钟") }
+            if b.is_focus { deep += max(0, e - a) }
             kept.append((a, e, tag))
         }
-        let focus = blocks.filter(\.is_focus).count
-        if focus > maxFocus { problems.append("专注块 \(focus) 个，超过上限 \(maxFocus)") }
-        let total = kept.reduce(0) { $0 + max(0, $1.1 - $1.0) }
-        if total > maxTotalSeconds { problems.append("计划总时长 \(Int(total / 3600)) 小时，超过 9 小时") }
+        if deep > r.maxDeep + 59 { problems.append("深度专注合计 \(String(format: "%.1f", deep / 3600)) 小时，超过 \(Int(r.maxDeep / 3600)) 小时") }
         return problems
     }
 
-    /// Last resort after the retry: keep only blocks that pass on their own, in order, without overlaps.
-    public static func sanitize(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval]) -> [DaydreamPlan.Block] {
+    /// Last resort after the retry: keep blocks that pass on their own, in order, without overlaps. A focus block
+    /// over the personal limit, or past the day's deep-focus total, stays as shallow work.
+    public static func sanitize(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval], rules r: Rules) -> [DaydreamPlan.Block] {
         var out: [DaydreamPlan.Block] = []
-        var total = 0.0
+        var deep = 0.0
         for b in blocks {
-            guard let a = seconds(b.start), let e = seconds(b.end), a >= 6 * 3600, e - a >= 15 * 60, active.contains(b.sphere_id),
+            guard let a = seconds(b.start), let e = seconds(b.end), r.t0 + a >= r.windowStart - 59, r.t0 + e <= r.windowEnd + 59,
+                  e - a >= 15 * 60, active.contains(b.sphere_id),
                   !fixed.contains(where: { $0.start < e && a < $0.end }),
-                  !out.contains(where: { seconds($0.start)! < e && a < seconds($0.end)! }),
-                  total + e - a <= maxTotalSeconds else { continue }
+                  !out.contains(where: { seconds($0.start)! < e && a < seconds($0.end)! }) else { continue }
             var c = b
-            if c.is_focus, out.filter(\.is_focus).count >= maxFocus { c.is_focus = false }
-            out.append(c); total += e - a
+            if c.is_focus, e - a > r.maxFocusBlock + 59 || deep + e - a > r.maxDeep + 59 { c.is_focus = false }
+            if c.is_focus { deep += e - a }
+            out.append(c)
         }
         return out
     }
@@ -1032,27 +1081,33 @@ public struct DaydreamStepJob: JobHandler {
         let active = Set(spheres.map(\.id))
         let stepsOf = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, Set($0.open_steps.map(\.id))) })
         let fixedIv = fixed.map { TodayReader.Interval($0.0 - t0, $0.1 - t0) }
+        // Window from the user's own rhythm (never before the run started); focus blocks no longer than their baseline.
+        let planNow = Date(timeIntervalSince1970: run.startedAt)
+        let (state, baseline) = try await db.writer.read { db in
+            (try? SecretaryState.compute(db, now: planNow), (try? FocusBaseline.compute(db, now: planNow)) ?? FocusBaseline.defaultMinutes)
+        }
+        let rules = PlanCheck.rules(t0: t0, now: planNow, state: state, baselineMin: baseline)
         var input = DaydreamPlan.Input(
             today: run.day, tomorrow: tomorrow, spheres: spheres, reconciliation: recon.rows, hourly: recon.hourly,
             notes: rev.review.notes_for_planner, patterns: rev.review.patterns.map(\.statement), facts: facts,
             fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil,
-            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
+            window: rules.windowText, focusMaxMin: baseline, secretary: state?.promptBlock(.full))
         var calls: [String] = [], problemsLog: [[String]] = []
         var result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
         calls.append(result.callID)
-        var problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv)
+        var problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv, rules: rules)
         problemsLog.append(problems)
         var trace = "生成明日计划 v1 → 自检" + (problems.isEmpty ? "通过" : "：\(problems.joined(separator: "；"))")
         if !problems.isEmpty {
             input.problems = problems; input.previousAttempt = result.output.blocks
             result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
             calls.append(result.callID)
-            problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv)
+            problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv, rules: rules)
             problemsLog.append(problems)
             trace += " → v2" + (problems.isEmpty ? " 自检通过" : "（仍有问题，丢弃不合格的块）")
         }
         // A step id the model made up (or from another line) just unlinks the block; it stays a plain time box.
-        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv)).map { b in
+        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv, rules: rules)).map { b in
             var b = b
             if let s = b.next_step_id, stepsOf[b.sphere_id]?.contains(s) != true { b.next_step_id = nil }
             return b

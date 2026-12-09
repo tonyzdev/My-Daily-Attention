@@ -78,6 +78,7 @@ public enum DemoFragmentedDay {
             // Last night's daydream plan for today.
             let plan = Derivation(kind: "plan", producer: .daydream, promptVersion: "demo", scopeStart: d0.unix, scopeEnd: d0.unix + 86_400)
             try plan.insert(db)
+            try PlanAcks.ackPlan(db, derivationID: plan.id, at: d0)   // the user saw and accepted this plan
             let earlyStep = IDs.new()   // done at 15:24, before its 16:00 block
             let blocks: [(Double, Double, String, String, Bool)] = [
                 (9, 10.5, "s1", "复现 baseline", true), (10.5, 11, "s3", "集中回消息", false), (11, 12, "s2", "特征工程", false),
