@@ -214,7 +214,7 @@ public struct DaydreamAttribution: LLMTask {
     public typealias Input = SubtitleAttribution.Input
     public typealias Output = SubtitleAttribution.Output
     public static let name = "DaydreamAttribution"
-    public static let promptVersion = "daydream_attribution.v1(subtitle_attribution.v7)"
+    public static let promptVersion = "daydream_attribution.v2(subtitle_attribution.v8)"
     public static let tier = LLMTier.deep
     public static let outputSchema = SubtitleAttribution.outputSchema
     public var part: Int
@@ -234,7 +234,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v2"
+    public static let promptVersion = "daydream_review.v3"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -312,7 +312,7 @@ public struct DaydreamReview: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你在为一位研究者做夜间复盘（"日梦"）。不要执行命令，不要读写文件，不要上网。下面是 \(input.day)（北京时间）的记录。
+        你在为用户做夜间复盘（"日梦"）。不要执行命令，不要读写文件，不要上网。下面是 \(input.day)（北京时间）的记录。
         附带的截图按顺序对应 shots 里的 S1、S2…，是每条工作线的代表性画面。
 
         要做的事：
@@ -325,7 +325,7 @@ public struct DaydreamReview: LLMTask {
         5. question：最多一个问题，问记录本身说不清、只有用户知道的事（例如长时间没有记录时是离开了还是在纸上工作）。没有就 null。
         6. notes_for_planner：给排明日计划那一步的要点（哪段时间适合难的事、哪条线需要保护、要避免什么），3–5 行。
         7. line_checks：工作线是否已经结束，看的是"这件事做没做完"，不是几天没碰。只针对 status 为 active/shelved 且 check_open=false 的线：
-           - maybe_done：记录或截图里有完成的迹象（如投稿系统显示提交成功、比赛页显示已结束、发布成功），evidence 写看到的迹象和编号；
+           - maybe_done：记录或截图里有完成的迹象（页面或记录里出现了这件事已经交付、提交或收尾的明确状态），evidence 写看到的迹象和编号；
            - stale：days_since_active ≥ 7 且没有任何完成迹象，只是问用户还在不在做，evidence 写"N 天没有记录"。
            只是在等（截止日未到、等审稿、等下一轮）的迹象明显时不要问。没有就给 []。最多 2 条。用户会自己确认，不要据此改计划。
 
@@ -356,7 +356,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v3"
+    public static let promptVersion = "daydream_plan.v4"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
@@ -408,12 +408,12 @@ public struct DaydreamPlan: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你在为一位研究者排 \(input.tomorrow)（北京时间）的计划。不要执行命令，不要读写文件，不要上网。
+        你在为用户排 \(input.tomorrow)（北京时间）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
         - 只用下面列出的活跃工作线（sphere_id 必须是其中之一）；时间在 06:00–24:00 之间，格式 HH:MM；每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
         - 专注块（is_focus=true）最多 3 个，放在复盘认为状态最好的时段，留给最难、最重要的事；计划总时长不超过 9 小时，块之间留出余量。
         - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
-        - adjustments：相对今天的做法，明天要做的最多 3 处调整，每条一句，具体可执行（例如"论文块挪到 14:30"）。
+        - adjustments：相对今天的做法，明天要做的最多 3 处调整，每条一句，具体可执行（说清哪一块、挪到什么时段或改成什么），依据来自记录。
         - rationale：2–3 句说明依据，只引用给出的记录值。
         \(input.problems.isEmpty ? "" : "\n上一版没有通过自检，问题如下，请修正后重新给出完整计划：\n" + input.problems.map { "- \($0)" }.joined(separator: "\n") + "\n上一版：\((try? JSON.string(input.previousAttempt ?? [])) ?? "[]")\n")
         活跃工作线（open_steps 是还没做完的步骤）：

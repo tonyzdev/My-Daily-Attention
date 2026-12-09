@@ -6,6 +6,7 @@
 
 **看见你一天的注意力到底去了哪。**
 不是又一个计时器：它记录真实的碎片、切换和离开，夜里用更强的模型复盘一整天，第二天早上把计划和现实的错位摆在你面前。
+定位是**自我监测 + 反馈 + 计划**，再加一个替你安排时间的秘书：你只管往里丢东西，它知道你此刻的状态和手上的事，安排时间、在合适的时候提醒。
 
 ![macOS 27](https://img.shields.io/badge/macOS-27-black?logo=apple)
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)

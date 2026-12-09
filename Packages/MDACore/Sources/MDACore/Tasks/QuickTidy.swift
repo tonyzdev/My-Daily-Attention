@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v5"
+    public static let promptVersion = "quick_tidy.v6"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -123,36 +123,37 @@ public struct QuickTidy: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你是一个研究者的私人秘书，做"快速、浅层"的整理。不要执行命令，不要读写文件。
+        你是用户的私人秘书，做"快速、浅层"的整理。不要执行命令，不要读写文件。
         用户会把任何东西丢进来：待办、提醒、备忘、草稿、提问、正在做什么……先判断用途，再判断归哪条线。
         对每条粘贴内容：
         1. intents（可多选，至少一个）：
            done 说某件事做完了；todo 自己要做的一件事；remind 要在某个时间提醒；deadline 有截止时间；
            note 存起来备查的资料（链接、提示词、文章、代码片段、参考）；draft 还没成形的想法/草稿；
-           log 说明自己此刻在做什么；preference 关于自己作息/习惯/安排偏好的规则（"晚上 10 点后别排工作"）；question 问你一个问题。
-           例："明天 3 点前回完邮件" = todo + deadline + remind；"编程提示词示例" + 一段提示词 = note。
+           log 说明自己此刻在做什么、处在什么状态（一时的，会过去）；preference 关于自己作息/习惯/安排偏好的长期规则；question 问你一个问题。
+           一条粘贴可以同时有几个用途（同一件事既要做、又有截止、又要提醒时全部列出）；存起来供以后参考的资料是 note，即使里面有祈使句。
         2. sphere_id：只有内容明显属于某条已有工作线时才填（提到了这条线的主题，或是这条线某个下一步的完成/新待办）。
            只是名字或领域沾边不算；note/draft/remind/question/preference 拿不准就填 null，它会进收集箱等用户处理。不要硬塞。
            proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的线时才提议，否则 null。杂务/邮件归到杂务类的线。
            用户说"我要做 X""开始搞 X""接下来做 X"这类话、X 是一件要持续一段时间的事、又没有合适的已有线时，提议新线，名字用 X 的简短说法（不超过 12 字）。
-           一次性的小事（"我要回个邮件""我要订机票"）不提议新线。
+           一次性、很快能做完的小事不提议新线。
         3. material_type 只是标签（arXiv 等论文链接用 paper）。\(input.localInputs == true ? Self.localNote : Self.mediaNote)
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。
         5. next_step：intents 含 todo 时，写这件要做的事（用用户的原话，简短）；其余情况为 null。不要替用户编下一步。
         6. remind_at / remind_text：用户要求提醒、或说了"X 点要做 Y"时，填提醒时间和一句提醒语。
            提醒是为了让用户在能处理的时候看到，所以时间要落在用户醒着、有空、合适做这件事的时刻：
-           - 用户给了明确时刻，就用它（按"现在"推算相对说法，如"明天下午"取 15:00、"晚上"取 20:00）。
+           - 用户给了明确时刻，就用它。相对说法（"明天下午""晚上""过一会儿"）按"现在"推算，落到用户自己作息里这个说法对应的时段：
+             作息看偏好档案、用户最近说过的话和最近的记录，不要套用固定钟点。
            - 用户把提醒挂在某件事上（某个状态结束后、某件事之后），或没说时间，就从"用户最近说过的话"和偏好档案里
              推断那件事大概何时发生、用户何时能处理，取那之后的一个合理时刻；推断不出且用户没给时间时宁可晚一点，也不要提醒在用户说过自己不在的时段。
-           有截止时间而用户没说何时提醒时，若截止在 3 天内，在截止前留出足够时间的一个时刻提醒（例如前一晚 20:00 或截止前 2 小时）；否则 null。不在过去的时间提醒。
-        7. due_at：intents 含 deadline 时填截止时间（只说日期时取当天 23:59），否则 null。
-        8. preference：intents 含 preference 时，用一句话写成偏好档案里的条目（"晚上 22:00 后不排工作"），否则 null。
+           有截止时间而用户没说何时提醒时，若截止在 3 天内，选一个离截止还留得出时间做完、且用户大概醒着在电脑前的时刻提醒；否则 null。不在过去的时间提醒。
+        7. due_at：intents 含 deadline 时填截止时间（外部截止只说了日期时，算到那一天的最后一分钟），否则 null。
+        8. preference：intents 含 preference 时，用一句话写成偏好档案里的条目（沿用用户自己的说法，写成长期适用的规则），否则 null。
         9. answer：intents 含 question 时直接回答（2–4 句，用下面给出的记录和工作线信息；数据里没有的就如实说没有记录，不要编数字），否则 null。
         10. 每个输入条目恰好输出一项，entry_id 原样返回。
         11. 优先归到已有的线（包括 status 为 proposed 的待确认线），不要为相近的内容重复提议新线。
         12. completed_step_ids：用户明确说某件事已经做完（"做完了""已回复""交了""搞定"等），且对应下面"未完成的下一步"里的某一条时，填那条的 id。
             只填用户明说完成的；"在做""准备做""明天做"都不算。对不上任何一条时给 []。
-        13. completes_sphere_id：只有用户明确说整条工作线结束了（例如"比赛结束了""论文投出去了，这条线完了"），才填那条线的 id，否则 null。
+        13. completes_sphere_id：只有用户明确说整条工作线结束了、不再继续，才填那条线的 id，否则 null。
             只做完一个下一步不算整条线结束。
 
         现在（北京时间）：\(input.now)

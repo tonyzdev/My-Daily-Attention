@@ -6,7 +6,7 @@ import GRDB
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v7"
+    public static let promptVersion = "subtitle_attribution.v8"
     public static let tier = LLMTier.fast
 
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
@@ -61,7 +61,7 @@ public struct SubtitleAttribution: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你在帮一位研究者把电脑活动记录（"字幕"）切成连续段，并判断每段属于哪条工作线。不要执行命令，不要读写文件，不要上网。
+        你在帮用户把电脑活动记录（"字幕"）切成连续段，并判断每段属于哪条工作线。不要执行命令，不要读写文件，不要上网。
 
         字幕是 JSON：segments 按时间排列，每项是一段连续活动。
         - line：编号，你输出的 first_line / last_line 指的就是它；start / end / duration_seconds：时间（北京时间）和时长。
@@ -83,7 +83,7 @@ public struct SubtitleAttribution: LLMTask {
         5b. 休息/娱乐：明显是消遣的内容（看与工作线无关的视频/直播/番剧、刷短视频或社交媒体信息流、玩游戏、闲逛购物网站）单独成段，kind=leisure、sphere_id=null、proposed_sphere_name=null，不要为它提议新线。
            内容和某条工作线相关时（比如看与该线有关的讲解视频）按工作线归，不算娱乐。和人聊天按第 5 条看内容判断。
            只在后台播放的音乐不会出现在字幕里；watching_video=true 表示用户在看视频，不是离开。
-        6. 依据的强弱：claude_code.workspace、lark.chat、web.host 和 window_title 能说明在做什么时，以它们为主；screen 是辅助，标题看不出在做什么时（例如标题只是 App 名，或微信这类读不到会话的 App）再用 screen.main 判断，side_panels 里的列表条目不代表用户正在做那件事。
+        6. 依据的强弱：claude_code.workspace、lark.chat、web.host 和 window_title 能说明在做什么时，以它们为主；screen 是辅助，标题看不出在做什么时（例如标题只是 App 名，或读不到会话名的聊天 App）再用 screen.main 判断，side_panels 里的列表条目不代表用户正在做那件事。
         6b. 同一个 claude_code.workspace 的会话通常属于同一条线，即使会话标题看不出来；同一个 lark.chat 通常属于同一条线。
         7. 只依据字幕内容做客观判断，不评价用户。label 不超过 15 字。
 

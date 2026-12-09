@@ -47,7 +47,7 @@ public enum KeyframePicker {
 
 public struct KeyframeDescribe: LLMTask {
     public static let name = "KeyframeDescribe"
-    public static let promptVersion = "keyframe_describe.v1"
+    public static let promptVersion = "keyframe_describe.v2"
     public static let tier = LLMTier.fast
 
     public struct Frame: Codable, Sendable { public var index: Int; public var time: String; public var context: String; public var reason: String }
@@ -92,9 +92,9 @@ public struct KeyframeDescribe: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        下面附带了几张电脑屏幕截图（按顺序是第 1、2… 张），是一位研究者工作时的关键帧。不要执行命令，不要读写文件，不要上网。
+        下面附带了几张电脑屏幕截图（按顺序是第 1、2… 张），是用户使用电脑时的关键帧。不要执行命令，不要读写文件，不要上网。
         对每张图：用不超过 40 字客观描述画面上在做什么（不评价）；判断内容类型；如果能看出属于哪条已有工作线，填 sphere_id 和 0–1 的把握，看不出就 sphere_id=null、confidence=0。
-        画面里可能有聊天、邮件等私人内容：描述时只写活动类型（如\"在回复微信消息\"），不要转述具体内容、人名或数字。
+        画面里可能有聊天、邮件等私人内容：描述时只写活动类型（如\"在回复聊天消息\"），不要转述具体内容、人名或数字。
 
         已有工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
