@@ -250,7 +250,8 @@ struct RightColumn: View {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
-            // Checks and proposals: natural height while there's room; in a short window they scroll (after the log
+            Spacer(minLength: 0)   // the only blank area in the column
+            // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
             // has given up rows) so the paste box is never cut.
             if !snap.checks.isEmpty || !snap.proposed.isEmpty {
                 ScrollView(.vertical) {
@@ -264,7 +265,6 @@ struct RightColumn: View {
                 .frame(minHeight: min(checksH, 48), maxHeight: checksH)
                 .layoutPriority(2)
             }
-            Spacer(minLength: 0)   // the only blank area in the column
             ShelfBar(model: model, snap: snap, isToday: off == 0)
                 .layoutPriority(1)   // an open list takes the gap; past that it scrolls (≥ 2 rows) before the log shrinks
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
