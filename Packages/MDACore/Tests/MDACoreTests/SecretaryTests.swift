@@ -85,7 +85,10 @@ import Testing
         let db = try await fixture()
         let exp = try await db.writer.read { try Double.fetchOne($0, sql: "SELECT expires_at FROM stated_status") }
         #expect(exp == bj("2026-12-09 22:40").unix)   // sleep: 14 h by default
-        #expect(try state(db, "2026-12-09 23:00").said.isEmpty)
+        // Past its expiry it is still shown (with its time) but no longer acted on.
+        let late = try state(db, "2026-12-09 23:00")
+        #expect(late.said.count == 1 && late.said[0].stale && late.standing.isEmpty)
+        #expect(late.promptBlock(.brief).contains("08:40（14.3 小时前）"))
         // A stated return time sets the expiry; never past 24 h.
         #expect(StatedStatus.expiry(kind: .away, saidAt: bj("2026-12-09 10:00"), until: bj("2026-12-09 18:00")) == bj("2026-12-09 21:00"))
         #expect(StatedStatus.expiry(kind: .back, saidAt: bj("2026-12-09 10:00"), until: bj("2026-12-11 18:00")) == bj("2026-12-10 10:00"))

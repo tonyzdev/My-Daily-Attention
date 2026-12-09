@@ -12,6 +12,13 @@ public enum Leisure {
     public static let colorToken = "s5"
 }
 
+/// The chores line (杂务: messages, admin, upkeep). Together with 休息/娱乐 and unattributed time it is one
+/// "not project work" tier: moving among the three is not a switch between lines and doesn't take "现在" from a
+/// project the user was just on. Found by name, as the attribution prompt names it.
+public enum Chores {
+    public static func ids(_ spheres: [Sphere]) -> Set<String> { Set(spheres.filter { $0.name.contains("杂务") }.map(\.id)) }
+}
+
 public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public enum Lane: String, Sendable { case plan, actual }
     public var id: String
@@ -501,6 +508,18 @@ public enum TodayReader {
         return out.sorted { $0.0.start < $1.0.start }
     }
 
+    /// Switches between project lines: a run the attribution marked as a switch counts when it is on a project line
+    /// and the last project line before it was a different one. Going to chores, 休息/娱乐 or unattributed and back
+    /// to the same project is not a switch.
+    static func projectSwitches(_ runs: [RunRow], isProject: (String?) -> Bool) -> Int {
+        var prev: String?, n = 0
+        for r in runs.sorted(by: { $0.start < $1.start }) where isProject(r.sphereId) {
+            if r.isSwitch, let p = prev, p != r.sphereId { n += 1 }
+            prev = r.sphereId
+        }
+        return n
+    }
+
     /// Continuous stretches. Same sphere continues across gaps/away shorter than `breakGap`.
     public static func streaks(_ runs: [RunRow]) -> [Streak] {
         var out: [Streak] = []
@@ -602,13 +621,16 @@ public enum TodayReader {
                           source: p, isFocus: false)
         }
         let streaks = streaks(effective)
+        let chores = Chores.ids(allSpheres)
+        /// A project line: work, and not the chores line.
+        func isProject(_ sid: String?) -> Bool { isWork(sid) && !chores.contains(sid!) }
 
         // Stats (recorded values only).
         let work = effective.filter { isWork($0.sphereId) }
         let present = effective.filter { $0.label != "away" }
         let stats = DayStats(atComputerSeconds: present.reduce(0) { $0 + $1.end - $1.start },
                              longestRunSeconds: streaks.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                             switches: effective.filter(\.isSwitch).count)
+                             switches: projectSwitches(effective, isProject: isProject))
 
         // Switch-aways: a switch run whose previous non-away run was on sphere X.
         var aways: [String: Int] = [:]
@@ -617,7 +639,9 @@ public enum TodayReader {
             if r.isSwitch, let p = prev, p != r.sphereId { aways[p, default: 0] += 1 }
             prev = r.sphereId
         }
-        let current: String? = work.last.flatMap { nowU - $0.end < 300 ? $0.sphereId : nil }
+        // "现在": the project line of the last 5 min; the chores line only when no project was on in that time.
+        let lastFive = work.filter { nowU - $0.end < 300 }
+        let current: String? = lastFive.last(where: { isProject($0.sphereId) })?.sphereId ?? lastFive.last?.sphereId
 
         let steps = try Row.fetchAll(db, sql: """
             SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at

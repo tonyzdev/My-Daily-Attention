@@ -73,7 +73,7 @@ import Testing
         #expect(s.actual.filter(\.isAway).count == 2)
         // App: 9:48–10:36 (48m) and 14:06–15:18 (72m) → longest 72m.
         #expect(Int(s.active[1].longestRunSeconds) == 72 * 60)
-        #expect(s.stats.switches == 8)
+        #expect(s.stats.switches == 2)   // between project lines only; hops to 杂务 / 消息 and back don't count
         #expect(Int(s.stats.longestRunSeconds) == 78 * 60) // 杂务 10:54–12:12
     }
 

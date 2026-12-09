@@ -160,7 +160,7 @@ struct StatusMenu: View {
             Grid(horizontalSpacing: Space.s2, verticalSpacing: Space.s2) {
                 GridRow {
                     ActionButton(title: "查看字幕", icon: "captions.bubble") { model.presentSubtitles?() }
-                    ActionButton(title: "立即归线", icon: "arrow.triangle.branch", help: "不等 20 分钟，把还没归线的记录交给 AI") {
+                    ActionButton(title: "立即归线", icon: "arrow.triangle.branch", help: "不等 10 分钟，把还没归线的记录交给 AI") {
                         Task { await model.attributeNow() } }
                 }
                 GridRow {

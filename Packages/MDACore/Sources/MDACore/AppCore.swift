@@ -13,7 +13,7 @@ public final class AppCore: Sendable {
     public let screenshots: ScreenshotPipeline
 
     public static let pasteDebounce: TimeInterval = 20
-    public static let subtitleEvery: TimeInterval = 20 * 60
+    public static let subtitleEvery: TimeInterval = 10 * 60
 
     public init(db: AppDatabase, backend: any LLMBackend, secondary: (any LLMBackend)? = nil,
                 archiveRoot: URL? = AppPaths.llmArchiveDir) async {
