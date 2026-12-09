@@ -75,10 +75,13 @@ public struct SubtitleAttribution: LLMTask {
         3. 离开：type=away 的 line 单独成段，kind=away；不足 2 分钟的离开如果前后是同一条线，可以并入该线，不算断开。
         4. 切换（is_switch=true）：这一段的工作线与前一段工作线不同，并且这一段持续至少 1 分钟。不足 1 分钟、随后又回到原线的"瞥一眼"（看消息、查一下）并入原线，不算切换。每批第一段要和"上一批结尾"比较。离开后回到同一条线不算切换。
         5. 归属：内容确实属于某条已有工作线（含 status=proposed 的待确认线）时才归到它；和所有已有线都不相干时不要硬归，按下面的 unclear / 提议新线处理。
-           调整系统设置、授权、整理窗口等电脑维护操作归"杂务"类的线（如有），否则 unclear。聊天、邮件、日程、行政事务归"杂务/邮件"类的线（如有）。
+           调整系统设置、授权、整理窗口等电脑维护操作归"杂务"类的线（如有），否则 unclear。
+           聊天、邮件、文档协作这类沟通工具只是渠道，本身不决定归属，要看沟通的内容：在推进某条工作线的事（会话名、文档标题或 screen.main 能看出来）就归那条线；
+           同一个沟通工具里的不同会话可以属于不同的线。看不出属于哪条线的工作沟通、日程和行政事务归"杂务"类的线（如有）；闲聊消遣按 5b。
+           偏好档案里写明了某个工具或会话的用途时，以偏好档案为准。
            判断不了时 kind=unclear、sphere_id=null。只有出现明显持续（合计≥10 分钟）且不属于任何已有线的项目时，才在 proposed_sphere_name 里提议新线名，否则为 null。
         5b. 休息/娱乐：明显是消遣的内容（看与工作线无关的视频/直播/番剧、刷短视频或社交媒体信息流、玩游戏、闲逛购物网站）单独成段，kind=leisure、sphere_id=null、proposed_sphere_name=null，不要为它提议新线。
-           内容和某条工作线相关时（比如看与该线有关的讲解视频）按工作线归，不算娱乐。和人聊天仍按第 5 条归"杂务"类。
+           内容和某条工作线相关时（比如看与该线有关的讲解视频）按工作线归，不算娱乐。和人聊天按第 5 条看内容判断。
            只在后台播放的音乐不会出现在字幕里；watching_video=true 表示用户在看视频，不是离开。
         6. 依据的强弱：claude_code.workspace、lark.chat、web.host 和 window_title 能说明在做什么时，以它们为主；screen 是辅助，标题看不出在做什么时（例如标题只是 App 名，或微信这类读不到会话的 App）再用 screen.main 判断，side_panels 里的列表条目不代表用户正在做那件事。
         6b. 同一个 claude_code.workspace 的会话通常属于同一条线，即使会话标题看不出来；同一个 lark.chat 通常属于同一条线。
@@ -233,23 +236,36 @@ public struct SubtitleAttributionJob: JobHandler {
 public enum RuleAttribution {
     public static func keyMap(_ db: Database, since: Double) throws -> [String: String] {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT r.sphere_id, r.segment_ids FROM attributed_runs r JOIN derivations d ON d.id = r.derivation_id
+            SELECT r.id, r.sphere_id, r.segment_ids FROM attributed_runs r JOIN derivations d ON d.id = r.derivation_id
             WHERE d.kind = 'attribution' AND d.producer IN ('ai_quick','daydream','user') AND r.sphere_id IS NOT NULL
               AND r.end_at > ? AND \(LineClaims.inEffectSQL("d")) ORDER BY d.created_at, r.start_at
             """, arguments: [since])
         var segToSphere: [String: String] = [:]
+        var segRun: [String: String] = [:]
         for r in rows {
-            for id in (try? JSON.decode([String].self, r["segment_ids"] as String? ?? "[]")) ?? [] { segToSphere[id] = r["sphere_id"] }
+            for id in (try? JSON.decode([String].self, r["segment_ids"] as String? ?? "[]")) ?? [] {
+                segToSphere[id] = r["sphere_id"]; segRun[id] = r["id"]
+            }
         }
         guard !segToSphere.isEmpty else { return [:] }
-        var map: [String: String] = [:]
+        // A key ("App | window or host") is learned only when the AI put it on one line every time, in at least two
+        // separate runs. A window that served several lines (a chat app's main window, a generic tab) stays unmapped,
+        // so its live tail waits for the AI instead of inheriting whichever line it was last seen with.
+        var seen: [String: [String: Set<String>]] = [:]   // key → sphere → run ids
         let ids = Array(segToSphere.keys)
         for chunk in stride(from: 0, to: ids.count, by: 500).map({ Array(ids[$0..<min($0 + 500, ids.count)]) }) {
             let segs = try SegmentRow.fetchAll(db, sql: """
                 SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
                 FROM activity_segments WHERE id IN (\(databaseQuestionMarks(count: chunk.count))) ORDER BY start_at
                 """, arguments: StatementArguments(chunk))
-            for s in segs where !s.isAway { map[s.key] = segToSphere[s.id] }
+            for s in segs where !s.isAway {
+                guard let sid = segToSphere[s.id], let run = segRun[s.id] else { continue }
+                seen[s.key, default: [:]][sid, default: []].insert(run)
+            }
+        }
+        var map: [String: String] = [:]
+        for (key, bySphere) in seen where bySphere.count == 1 {
+            if let (sid, runs) = bySphere.first, runs.count >= 2 { map[key] = sid }
         }
         return map
     }

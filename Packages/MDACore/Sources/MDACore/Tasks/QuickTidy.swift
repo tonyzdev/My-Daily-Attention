@@ -50,6 +50,9 @@ public struct QuickTidy: LLMTask {
         public var imagePaths: [String]
         /// Recorded hours per line for recent days, so "这周 Kaggle 花了多少时间" can be answered.
         public var recentTime: [String] = []
+        /// What the user wrote in the last 24 h before this batch ("08:40 我一会要去睡觉了…"): their own account of
+        /// where they are and what's next, so times like "睡醒后" or an unstated one can be placed sensibly.
+        public var recentSaid: [String] = []
         /// Text-only backend: no images attached, no web reading; items carry `localText` instead.
         public var localInputs: Bool? = nil
     }
@@ -136,7 +139,11 @@ public struct QuickTidy: LLMTask {
         3. material_type 只是标签（arXiv 等论文链接用 paper）。\(input.localInputs == true ? Self.localNote : Self.mediaNote)
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。
         5. next_step：intents 含 todo 时，写这件要做的事（用用户的原话，简短）；其余情况为 null。不要替用户编下一步。
-        6. remind_at / remind_text：用户要求提醒、或说了"X 点要做 Y"时，填提醒时间（按"现在"推算相对时间，如"明天下午"取 15:00、"晚上"取 20:00）和一句提醒语。
+        6. remind_at / remind_text：用户要求提醒、或说了"X 点要做 Y"时，填提醒时间和一句提醒语。
+           提醒是为了让用户在能处理的时候看到，所以时间要落在用户醒着、有空、合适做这件事的时刻：
+           - 用户给了明确时刻，就用它（按"现在"推算相对说法，如"明天下午"取 15:00、"晚上"取 20:00）。
+           - 用户把提醒挂在某件事上（某个状态结束后、某件事之后），或没说时间，就从"用户最近说过的话"和偏好档案里
+             推断那件事大概何时发生、用户何时能处理，取那之后的一个合理时刻；推断不出且用户没给时间时宁可晚一点，也不要提醒在用户说过自己不在的时段。
            有截止时间而用户没说何时提醒时，若截止在 3 天内，在截止前留出足够时间的一个时刻提醒（例如前一晚 20:00 或截止前 2 小时）；否则 null。不在过去的时间提醒。
         7. due_at：intents 含 deadline 时填截止时间（只说日期时取当天 23:59），否则 null。
         8. preference：intents 含 preference 时，用一句话写成偏好档案里的条目（"晚上 22:00 后不排工作"），否则 null。
@@ -155,6 +162,8 @@ public struct QuickTidy: LLMTask {
         \(input.openSteps.isEmpty ? "（无）" : ((try? JSON.string(input.openSteps)) ?? "[]"))
         偏好档案（参考）：
         \(input.profile.isEmpty ? "（暂无）" : input.profile.map { "- \($0)" }.joined(separator: "\n"))
+        用户最近说过的话（北京时间，旧→新；用来理解用户此刻的状态和接下来的安排）：
+        \(input.recentSaid.isEmpty ? "（无）" : input.recentSaid.joined(separator: "\n"))
         最近几天每条线的记录时长：
         \(input.recentTime.isEmpty ? "（无）" : input.recentTime.joined(separator: "\n"))
         粘贴内容：
@@ -190,7 +199,7 @@ public struct QuickTidyJob: JobHandler {
     }
 
     public func handle(_ job: Job) async throws -> String? {
-        let (pending, spheres, facts, steps, recent) = try await db.writer.read { db in
+        let (pending, spheres, facts, steps, (recent, said)) = try await db.writer.read { db in
             let entries = try Entry.fetchAll(db, sql: """
                 SELECT * FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies) ORDER BY created_at LIMIT 20
                 """)
@@ -200,7 +209,7 @@ public struct QuickTidyJob: JobHandler {
                 SELECT n.id, n.sphere_id, n.text FROM next_steps n JOIN spheres s ON s.id = n.sphere_id
                 WHERE n.done_at IS NULL AND s.status IN ('active','shelved') ORDER BY n.created_at
                 """).map { QuickTidy.StepRef(id: $0["id"], sphere_id: $0["sphere_id"], text: $0["text"]) }
-            return (entries, spheres, facts, steps, try Self.recentTime(db, now: Date(), spheres: spheres))
+            return (entries, spheres, facts, steps, (try Self.recentTime(db, now: Date(), spheres: spheres), try Self.recentSaid(db, before: entries)))
         }
         guard !pending.isEmpty else { return "nothing to tidy" }
         let entries = pending
@@ -239,10 +248,26 @@ public struct QuickTidyJob: JobHandler {
             profile: facts,
             imagePaths: uploads,
             recentTime: recent,
+            recentSaid: said,
             localInputs: textOnly ? true : nil)
         let result = try await runner.run(QuickTidy(), input, jobID: job.id)
         try await QuickTidyJob.apply(result.output, callID: result.callID, entries: entries, spheres: spheres, db: db)
         return "tidied \(result.output.items.count) via \(result.callID)"
+    }
+
+    /// Typed text from the 24 h before the batch's first entry, newest 15, as "12/09 08:40 …" (≤ 160 chars each).
+    static func recentSaid(_ db: Database, before batch: [Entry]) throws -> [String] {
+        guard let first = batch.map(\.createdAt).min() else { return [] }
+        let ids = Set(batch.map(\.id))
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.timeZone = DayKey.timeZone; f.dateFormat = "M/d HH:mm"
+        return try Row.fetchAll(db, sql: """
+            SELECT id, created_at, text FROM entries WHERE text IS NOT NULL AND text != '' AND created_at >= ? AND created_at <= ?
+            ORDER BY created_at DESC LIMIT 20
+            """, arguments: [first - 86_400, first]).compactMap { r -> String? in
+            guard !ids.contains(r["id"] as String) else { return nil }
+            let t = (r["text"] as String).replacingOccurrences(of: "\n", with: " ")
+            return f.string(from: Date(timeIntervalSince1970: r["created_at"])) + " " + String(t.prefix(160))
+        }.prefix(15).reversed().map { $0 }
     }
 
     /// "2026-12-07 周一：ARC 论文复现 1.7h · 杂务 1.6h …" for today and the 6 days before (recorded values).

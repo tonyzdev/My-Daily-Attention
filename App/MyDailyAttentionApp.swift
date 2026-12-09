@@ -439,6 +439,23 @@ final class AppModel {
         } catch { inboxError = "认领失败：\(error)" }
         Task { await refresh() }
     }
+    /// false when macOS doesn't allow this app's notifications (then due reminders show in the widget).
+    var notificationsAllowed: Bool { notifier.authorized != false }
+    /// A due reminder the widget showed: done with it.
+    func acknowledgeReminder(_ id: String) {
+        guard let core else { return }
+        try? InboxStore(core.db).markNotified([id], at: now())
+        Task { await refresh() }
+    }
+    /// Due reminder → again in an hour.
+    func snoozeReminder(_ id: String) {
+        guard let core else { return }
+        try? core.db.writer.write { try $0.execute(sql: "UPDATE reminders SET due_at = ? WHERE id = ? AND notified_at IS NULL", arguments: [now().addingTimeInterval(3600).timeIntervalSince1970, id]) }
+        Task { await refresh() }
+    }
+    func openNotificationSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+    }
     func dismissClaim(_ s: ClaimSuggestion) {
         guard let core else { return }
         do { try LineClaims.dismiss(core.db, s.id, now: now()) } catch { inboxError = "操作失败：\(error)" }

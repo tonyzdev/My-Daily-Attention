@@ -93,7 +93,8 @@ import Testing
     }
 
     /// Segments → scheduler trigger → batch → queued job → one LLM call → derivation → snapshot shows it;
-    /// afterwards a new segment of the same app shows up through the rule tail with the same line.
+    /// afterwards a new segment of the same window shows up in the rule tail, still unattributed: one AI run isn't
+    /// enough for the rule to learn a window (see keyMapNeedsRepeatedConsistentRuns).
     @Test func endToEnd() async throws {
         let db = try AppDatabase.inMemory()
         let paper = Sphere(name: "论文", status: .active, slot: 0)
@@ -117,11 +118,41 @@ import Testing
         let snap = try await db.writer.read { try TodayReader.snapshot($0, now: Date(timeIntervalSince1970: base + 1300)) }
         #expect(snap.actual.map(\.source) == ["ai_quick", "ai_quick", "rule_live"])
         #expect(snap.actual[1].isAway)
-        #expect(snap.actual[2].sphereId == paper.id)   // rule tail learned xcode|paper.tex → 论文
+        #expect(snap.actual[2].sphereId == nil)   // one run doesn't teach the rule xcode|paper.tex → 论文
         #expect(Int(snap.stats.atComputerSeconds) == 900)
         // Next interval: the second batch starts where the first ended.
         #expect(await core.scheduler.tick(now: fireAt.addingTimeInterval(1201)).contains(TriggerID.subtitleBatch))
         let ranges = try await db.writer.read { try Row.fetchAll($0, sql: "SELECT range_start, range_end FROM subtitle_batches ORDER BY range_start").map { ($0[0] as Double, $0[1] as Double) } }
         #expect(ranges.count == 2 && ranges[1].0 == base + 1000)
+    }
+
+    /// The rule learns "App | window" → line only from ≥ 2 AI runs that all agree; a window seen on two lines
+    /// (a chat app's main window) is never learned, so its live tail waits for the AI.
+    @Test func keyMapNeedsRepeatedConsistentRuns() throws {
+        let db = try AppDatabase.inMemory()
+        let a = Sphere(name: "论文", status: .active, slot: 0), b = Sphere(name: "比赛", status: .active, slot: 1)
+        try db.writer.write { db in
+            try a.insert(db); try b.insert(db)
+            var t = 1000.0
+            func run(_ bundle: String, _ title: String, _ sid: String) throws {
+                try seg(db, t, t + 60, bundle, title)
+                let segID = try String.fetchOne(db, sql: "SELECT id FROM activity_segments WHERE start_at = ?", arguments: [t])!
+                let d = IDs.new()
+                try db.execute(sql: "INSERT INTO derivations (id, kind, producer, scope_start, scope_end, created_at) VALUES (?, 'attribution', 'ai_quick', ?, ?, ?)",
+                               arguments: [d, t, t + 60, t])
+                try db.execute(sql: "INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, segment_ids) VALUES (?, ?, ?, ?, ?, ?)",
+                               arguments: [IDs.new(), d, t, t + 60, sid, "[\"\(segID)\"]"])
+                t += 100
+            }
+            try run("xcode", "paper.tex", a.id)
+            try run("chat", "Chat", a.id)
+            try run("xcode", "paper.tex", a.id)
+            try run("chat", "Chat", b.id)
+            try run("ide", "solo.py", b.id)
+        }
+        let map = try db.writer.read { try RuleAttribution.keyMap($0, since: 0) }
+        #expect(map["xcode|paper.tex"] == a.id)   // two agreeing runs
+        #expect(map["chat|Chat"] == nil)          // seen on two lines
+        #expect(map["ide|solo.py"] == nil)        // only one run
     }
 }

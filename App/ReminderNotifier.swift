@@ -29,6 +29,8 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         SelfTest.log("notify authorized=\(authorized ?? false)")
     }
 
+    /// Without notification permission nothing is scheduled or marked: due reminders stay pending and the widget
+    /// shows them itself (DueReminderRow) until the user says 知道了.
     func sync(_ store: InboxStore, now: Date) async {
         guard authorized == true else { return }
         let since = lastSync

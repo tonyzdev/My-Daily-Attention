@@ -253,9 +253,11 @@ struct RightColumn: View {
             Spacer(minLength: 0)   // the only blank area in the column
             // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
             // has given up rows) so the paste box is never cut.
-            if !snap.checks.isEmpty || !snap.proposed.isEmpty {
+            let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && $0.due <= snap.now } : []
+            if !due.isEmpty || !snap.checks.isEmpty || !snap.proposed.isEmpty {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: Space.s3) {
+                        ForEach(due) { DueReminderRow(model: model, reminder: $0, now: snap.now) }
                         ForEach(snap.checks) { CheckRow(model: model, check: $0) }
                         if !snap.proposed.isEmpty { ProposalPager(model: model, proposals: snap.proposed) }
                     }
@@ -334,6 +336,35 @@ struct BarredRow<Content: View>: View {
             .background(color.opacity(0.06))
             .overlay(alignment: .leading) { Rectangle().fill(color.opacity(0.8)).frame(width: 4) }
             .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
+    }
+}
+
+/// A reminder whose time has come and that no system notification delivered (notifications off for the app):
+/// it stays here until 知道了 or 1 小时后.
+struct DueReminderRow: View {
+    let model: AppModel
+    let reminder: ReminderItem
+    let now: Date
+    var body: some View {
+        BarredRow(color: Theme.sphere("s4")) {
+            HStack(spacing: Space.s1) {
+                Text("⏰ " + reminder.text).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("该提醒了（定在 \(Fmt.when(reminder.due, now: now))）" + (model.notificationsAllowed ? "" : " · 系统通知没开，所以显示在这里"))
+                    .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
+                HStack(spacing: Space.s1) {
+                    Button("1 小时后") { model.snoozeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.dim))
+                    if !model.notificationsAllowed {
+                        Button("开启通知") { model.openNotificationSettings() }.buttonStyle(MiniButton(color: Theme.dim))
+                    }
+                    Spacer()
+                    Button("知道了") { model.acknowledgeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.sphere("s4")))
+                }
+            }
+            .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+        }
     }
 }
 
