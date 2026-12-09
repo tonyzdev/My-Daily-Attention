@@ -62,6 +62,44 @@ import Testing
         #expect(try fire(quiet, "2026-12-09 12:19")?.day == "2026-12-09")
     }
 
+    /// A failed run doesn't restart on every tick: at most 2 failed automatic runs per sleep, then it waits for the
+    /// next one (the user back and away again).
+    @Test func failedRunsBackOff() throws {
+        let db = try AppDatabase.inMemory()
+        try present(db, "2026-12-08 08:00", "2026-12-08 23:00")
+        func failed(_ p: DayPeriod, at t: String) throws {
+            try db.writer.write { db in
+                try db.execute(sql: "INSERT INTO daydream_runs (id, day, trigger, scope_start, scope_end, started_at, status) VALUES (?,?,'auto',?,?,?,'failed')",
+                               arguments: [IDs.new(), p.day, p.start.unix, bj(t).unix, bj(t).unix])
+            }
+        }
+        let p = try #require(try fire(db, "2026-12-09 00:31"))
+        try failed(p, at: "2026-12-09 00:31")
+        #expect(try fire(db, "2026-12-09 00:32")?.day == "2026-12-08")        // one retry
+        try failed(p, at: "2026-12-09 00:32")
+        #expect(try fire(db, "2026-12-09 00:33") == nil)
+        #expect(try fire(db, "2026-12-09 03:00") == nil)
+        // Back for a while, then away again: the next sleep tries again.
+        try present(db, "2026-12-09 03:30", "2026-12-09 04:30")
+        #expect(try fire(db, "2026-12-09 06:01")?.day == "2026-12-08")
+    }
+
+    /// "Going to sleep" said before the last sleep is over: a lunch break the next day is not bedtime.
+    @Test func staleSaidSleepDoesNotTrigger() throws {
+        let db = try AppDatabase.inMemory()
+        try present(db, "2026-12-08 08:00", "2026-12-09 01:10")
+        try db.writer.write { db in
+            try db.execute(sql: "INSERT INTO stated_status (id, kind, text, said_at, expires_at) VALUES ('s','sleep','去睡了',?,?)",
+                           arguments: [bj("2026-12-09 01:00").unix, bj("2026-12-09 15:00").unix])
+        }
+        try present(db, "2026-12-09 09:00", "2026-12-09 12:00")
+        // The night before was reviewed.
+        let prev = try db.writer.read { try TodayReader.period($0, for: bj("2026-12-08 20:00"), now: bj("2026-12-09 12:46")) }
+        #expect(prev.end == bj("2026-12-09 09:00"))
+        try ran(db, prev, until: "2026-12-09 09:00")
+        #expect(try fire(db, "2026-12-09 12:46") == nil)                     // lunch, 46 min away
+    }
+
     @Test func reportShowsAfterWaking() {
         let wrote = bj("2026-12-09 00:40")
         let night = DayPeriod(day: "2026-12-08", start: bj("2026-12-08 08:00"), end: nil)

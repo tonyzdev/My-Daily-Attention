@@ -140,10 +140,20 @@ public enum Daydream {
     /// - Came back early (the same period goes on): that run was a mid-way review; once ≥ 30 min more activity is
     ///   on record, the next sleep runs it again over the rest.
     /// - The App wasn't running at bedtime: the period before the current one is reviewed right after waking.
+    /// Failed automatic runs of a period's review allowed per sleep (and per catch-up after waking); then it waits for
+    /// the next sleep.
+    public static let maxFailedAutoRuns = 2
+
+    static func failedAutoRuns(_ db: Database, day: String, since: Double) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT count(*) FROM daydream_runs WHERE day = ? AND trigger = 'auto' AND status = 'failed' AND started_at >= ?",
+                         arguments: [day, since]) ?? 0
+    }
+
     public static func sleepTriggered(_ db: Database, now: Date, settings: DaydreamSettings) throws -> (period: DayPeriod, catchUp: Bool)? {
         let cur = try TodayReader.period(db, for: now, now: now)
         let prev = try TodayReader.period(db, for: cur.start.addingTimeInterval(-1), now: now)
-        if prev.start < cur.start, prev.upper <= cur.start.addingTimeInterval(1), try uncovered(db, prev, now: now) >= minActiveSeconds {
+        if prev.start < cur.start, prev.upper <= cur.start.addingTimeInterval(1), try uncovered(db, prev, now: now) >= minActiveSeconds,
+           try failedAutoRuns(db, day: prev.day, since: cur.start.unix) < maxFailedAutoRuns {
             return (prev, true)
         }
         let last = try presentSeconds(db, from: now.unix - 86_400, to: now.unix).lastEnd ?? 0
@@ -151,10 +161,14 @@ public enum Daydream {
         let away = now.unix - last, awake = last - cur.start.unix
         var asleep = away >= Double(settings.sleepAwayMinutes) * 60 && awake >= DaydreamSettings.minAwakeHours * 3600
         if !asleep, away >= Double(settings.awayMinutes) * 60 {
+            // What they said still stands: not contradicted, not over (they haven't already slept and come back), and
+            // said in this waking period.
             let st = try SecretaryState.compute(db, now: now)
-            asleep = st.said.contains { $0.status.kind == .sleep && $0.conflict == nil }
+            asleep = st.said.contains { $0.status.kind == .sleep && $0.conflict == nil && !$0.fulfilled && $0.status.saidAt >= cur.start }
         }
-        guard asleep, try uncovered(db, cur, now: now) >= minActiveSeconds else { return nil }
+        // Runs that failed during this absence: at most maxFailedAutoRuns, then wait for the next sleep.
+        guard asleep, try failedAutoRuns(db, day: cur.day, since: last) < maxFailedAutoRuns,
+              try uncovered(db, cur, now: now) >= minActiveSeconds else { return nil }
         return (cur, false)
     }
 
