@@ -6,7 +6,7 @@ import GRDB
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v9"
+    public static let promptVersion = "subtitle_attribution.v10"
     public static let tier = LLMTier.fast
 
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
@@ -96,7 +96,7 @@ public struct SubtitleAttribution: LLMTask {
         \((try? JSON.string(input.spheres)) ?? "[]")
         近期同一 App/网站的归线（参考，不必照搬）：
         \(input.hints.isEmpty ? "（无）" : input.hints.joined(separator: "\n"))
-        偏好档案（参考）：
+        \(ProfileFacts.heading)
         \(input.profile.isEmpty ? "（暂无）" : input.profile.map { "- \($0)" }.joined(separator: "\n"))
 
         字幕（JSON）：
@@ -123,7 +123,7 @@ public struct SubtitleAttributionJob: JobHandler {
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status IN ('active','shelved','proposed') ORDER BY created_at")
             let prev = try Self.previousContext(db, before: range["range_start"], spheres: spheres)
             let hints = try Self.hints(db, lines: lines, spheres: spheres)
-            let facts = try String.fetchAll(db, sql: "SELECT statement FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
+            let facts = try ProfileFacts.lines(db)
             return (lines, spheres, prev, hints, facts, (range["range_start"] as Double, range["range_end"] as Double))
         }
         guard !lines.isEmpty else { return "empty batch" }

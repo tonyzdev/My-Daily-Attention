@@ -20,7 +20,7 @@ func tidyEcho(_ r: LLMRequest) throws -> String {
         .matches(in: r.prompt, range: NSRange(r.prompt.startIndex..., in: r.prompt))
         .map { String(r.prompt[Range($0.range(at: 1), in: r.prompt)!]) }
     let items = ids.map { """
-        {"entry_id":"\($0)","sphere_id":null,"proposed_sphere_name":"研究A","material_type":"idea",
+        {"entry_id":"\($0)","sphere_id":null,"proposed_sphere_name":"研究A",
          "title":"t","summary":"s","next_step":null,"tags":["x"],"content_read":true}
         """ }
     return #"{"items":[\#(items.joined(separator: ","))]}"#

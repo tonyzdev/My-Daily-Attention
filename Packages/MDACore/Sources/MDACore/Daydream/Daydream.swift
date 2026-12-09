@@ -321,7 +321,7 @@ public struct DaydreamAttribution: LLMTask {
     public typealias Input = SubtitleAttribution.Input
     public typealias Output = SubtitleAttribution.Output
     public static let name = "DaydreamAttribution"
-    public static let promptVersion = "daydream_attribution.v3(subtitle_attribution.v9)"
+    public static let promptVersion = "daydream_attribution.v4(subtitle_attribution.v10)"
     public static let tier = LLMTier.deep
     public static let outputSchema = SubtitleAttribution.outputSchema
     public var part: Int
@@ -341,7 +341,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v6"
+    public static let promptVersion = "daydream_review.v7"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -351,7 +351,13 @@ public struct DaydreamReview: LLMTask {
         /// An "is it over?" question is already waiting for the user: don't ask again.
         public var check_open: Bool = false
     }
-    public struct FactRef: Codable, Sendable { public var id: String; public var statement: String; public var confidence: Double; public var evidence_count: Int }
+    public struct FactRef: Codable, Sendable {
+        public var id: String; public var statement: String; public var confidence: Double; public var evidence_count: Int
+        /// "stated" = the user's own rule, "observed" = seen in the records. Optional: older inputs decode.
+        public var source: String? = nil
+        /// Observed: separate waking periods it has been seen in.
+        public var evidence_days: Int? = nil
+    }
     public struct ShotRef: Codable, Sendable { public var ref: String; public var time: String; public var sphere: String; public var ocr: String }
     public struct Input: Codable, Sendable {
         public var day: String
@@ -430,8 +436,10 @@ public struct DaydreamReview: LLMTask {
         1. mismatch：按工作线对比计划和实际，指出最大的错位（用户想把注意力给哪条线，实际给了哪条线），1–2 句。没有计划时，说明实际注意力的分布。
         2. patterns：找出行为模式（例如卡住时转去某类事、某个时段更专注、切走前停在同一处）。每条必须有证据（evidence 填时间线编号 R… 或截图编号 S…）；
            occurrences 是这个模式在历史记录和今天合计出现的次数（结合 history 和偏好档案判断，不确定就只算今天）。没有把握就不写，宁缺毋滥。
-        3. profile_updates：更新长期偏好档案。和已有条目是同一个倾向时，填它的 fact_id 并给出新的置信度（0–1，有新证据就上调，有反例就下调）；
-           新发现的倾向 fact_id=null。evidence 填 R…/S… 编号。只写对之后分析有用、可被数据检验的倾向，不写评价。
+        3. profile_updates：更新长期偏好档案里"观察到的倾向"。和已有 source=observed 的条目是同一个倾向时，填它的 fact_id 并给出新的置信度
+           （0–1，有新证据就上调，有反例就下调）；新发现的倾向 fact_id=null。evidence 填 R…/S… 编号。只写对之后分析有用、可被数据检验的倾向，不写评价。
+           source=stated 的条目是用户自己说的规则，不要改写，也不要填它的 fact_id；记录和它不符时，在 question 里问用户。
+           evidence_days 是这个倾向已经在几个清醒期里出现过；不到几个清醒期的倾向不会交给排计划那一步，所以不必为了凑数重复写同一天的现象。
         4. suggestions：给用户的建议，最多 3 条（会在晨报里标成「建议」）。如果某条搁置线（status=shelved）实际上今天花了不少时间，建议把它换上来。
         5. question：最多一个问题，问记录本身说不清、只有用户知道的事（例如长时间没有记录时是离开了还是在纸上工作）。没有就 null。
         6. notes_for_planner：给排下一天计划那一步的要点（哪段时间适合难的事、哪条线需要保护、要避免什么），3–5 行。
@@ -470,7 +478,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v8"
+    public static let promptVersion = "daydream_plan.v9"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {
@@ -558,7 +566,7 @@ public struct DaydreamPlan: LLMTask {
         \(input.notes.isEmpty ? "（无）" : input.notes)
         行为模式：
         \(input.patterns.isEmpty ? "（无）" : input.patterns.map { "- \($0)" }.joined(separator: "\n"))
-        偏好档案：
+        \(ProfileFacts.heading)
         \(input.facts.isEmpty ? "（暂无）" : input.facts.map { "- \($0)" }.joined(separator: "\n"))
         已固定的块（用户自己排的，不要动）：
         \(input.fixedBlocks.isEmpty ? "（无）" : input.fixedBlocks.joined(separator: "\n"))
@@ -907,7 +915,7 @@ public struct DaydreamStepJob: JobHandler {
         let (all, spheres, facts) = try await db.writer.read { db in
             (try Daydream.dayLines(db, from: run.d0, to: run.end),
              try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status IN ('active','shelved','proposed') ORDER BY created_at"),
-             try String.fetchAll(db, sql: "SELECT statement FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30"))
+             try ProfileFacts.lines(db))
         }
         let parts = max(1, (all.count + Daydream.chunkLines - 1) / Daydream.chunkLines)
         let lo = p.chunk * Daydream.chunkLines
@@ -1082,9 +1090,13 @@ public struct DaydreamStepJob: JobHandler {
                 """, arguments: [d0, run.end]).map {
                     "\($0["title"] as String? ?? "")（\($0["material_type"] as String? ?? "")，\(($0["sphere_id"] as String?).flatMap { names[$0] } ?? "未归线")）"
                 }
-            let facts = try Row.fetchAll(db, sql: "SELECT id, statement, confidence, evidence FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 40").map {
+            let facts = try Row.fetchAll(db, sql: """
+                SELECT id, statement, confidence, evidence, source, evidence_days FROM profile_facts WHERE superseded_by IS NULL
+                ORDER BY source = 'stated' DESC, confidence DESC LIMIT 40
+                """).map {
                 DaydreamReview.FactRef(id: $0["id"], statement: $0["statement"], confidence: $0["confidence"],
-                                       evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count)
+                                       evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count,
+                                       source: $0["source"], evidence_days: $0["evidence_days"])
             }
             let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names)
             let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
@@ -1149,13 +1161,24 @@ public struct DaydreamStepJob: JobHandler {
             var trace: [String] = [], newIDs: [String] = []
             for u in out.profile_updates {
                 let conf = min(max(u.confidence, 0), 1)
+                // Only an observed tendency is revised; the user's own rule is never rewritten (the update becomes a new observation).
+                let old = u.fact_id.flatMap { oldFacts[$0] }.flatMap { $0.source == ProfileFacts.stated ? nil : $0 }
+                // Seen again in another waking period → one more day of evidence; a rerun over the same period adds none.
+                var days = 1
+                if let old {
+                    let oldStart = try Double.fetchOne(db, sql: """
+                        SELECT d.scope_start FROM profile_facts f JOIN derivations d ON d.id = f.derivation_id WHERE f.id = ?
+                        """, arguments: [old.id])
+                    days = (old.evidence_days ?? 1) + (oldStart.map { abs($0 - d0) < 60 } == true ? 0 : 1)
+                }
                 let fact = ProfileFact(id: IDs.new(), statement: u.statement, confidence: conf, evidence: try JSON.string(try evidence(u.evidence)),
-                                       derivationId: d.id, createdAt: Date().unix, supersededBy: nil)
+                                       derivationId: d.id, createdAt: Date().unix, supersededBy: nil,
+                                       source: ProfileFacts.observed, evidenceDays: days)
                 try fact.insert(db)
                 newIDs.append(fact.id)
-                if let fid = u.fact_id, let old = oldFacts[fid] {
+                if let fid = old?.id {
                     try db.execute(sql: "UPDATE profile_facts SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL", arguments: [fact.id, fid])
-                    trace.append("偏好档案：「\(u.statement)」置信度 \(String(format: "%.2f", old.confidence)) → \(String(format: "%.2f", conf))")
+                    trace.append("偏好档案：「\(u.statement)」置信度 \(String(format: "%.2f", old!.confidence)) → \(String(format: "%.2f", conf))（\(days) 个清醒期）")
                 } else {
                     trace.append("偏好档案：新增「\(u.statement)」(\(u.evidence.count) 条证据, 置信度 \(String(format: "%.2f", conf)))")
                 }
@@ -1203,7 +1226,7 @@ public struct DaydreamStepJob: JobHandler {
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
                 .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, open_steps: open[$0.id] ?? []) }
             let todos = Array((open[""] ?? []).prefix(30))
-            let facts = try String.fetchAll(db, sql: "SELECT statement || '（置信度 ' || printf('%.2f', confidence) || '）' FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
+            let facts = try ProfileFacts.lines(db)
             var fixed: [(Double, Double, String)] = []
             // The user's own blocks in that window (by time, not by day label).
             fixed = try TodayReader.planRows(db, from: rules.windowStart, to: rules.windowEnd).filter { ($0["source"] as String) == "user" }

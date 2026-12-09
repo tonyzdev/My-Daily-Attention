@@ -32,6 +32,7 @@ public final class AppCore: Sendable {
         await queue.register(LineClaimJob.kind, LineClaimJob(db: db, runner: runner))
         await queue.register(DaydreamStepJob.kind, DaydreamStepJob(db: db, runner: runner, queue: queue))
         await queue.register(ReplanJob.kind, ReplanJob(db: db, runner: runner))
+        await queue.register(DeadlineBackfillJob.kind, DeadlineBackfillJob(db: db, runner: runner))
         self.screenshots = ScreenshotPipeline(db: db)
 
         let queue = self.queue
