@@ -493,6 +493,16 @@ public enum Schema {
                 CREATE INDEX stated_status_entry ON stated_status(entry_id);
                 """)
         }
+        m.registerMigration("v16_profile_fact_source") { db in
+            // What the user said about themself ('stated': from a paste, or written in by hand with no derivation) vs a tendency the review saw ('observed').
+            // evidence_days: separate waking periods the observed tendency was seen in (grows along its supersede chain).
+            try db.execute(sql: """
+                ALTER TABLE profile_facts ADD COLUMN source TEXT NOT NULL DEFAULT 'observed';
+                ALTER TABLE profile_facts ADD COLUMN evidence_days INTEGER NOT NULL DEFAULT 1;
+                UPDATE profile_facts SET source = 'stated'
+                  WHERE derivation_id IS NULL OR derivation_id IN (SELECT id FROM derivations WHERE kind = 'entry_tidy');
+                """)
+        }
         return m
     }
 }

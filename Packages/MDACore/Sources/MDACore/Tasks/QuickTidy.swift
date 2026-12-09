@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v10"
+    public static let promptVersion = "quick_tidy.v11"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -68,7 +68,8 @@ public struct QuickTidy: LLMTask {
         public var entry_id: String
         public var sphere_id: String?
         public var proposed_sphere_name: String?
-        public var material_type: String
+        /// Before v11 the model chose it; now set here from the entry and its intents. Optional so older outputs decode.
+        public var material_type: String? = nil
         public var title: String
         public var summary: String
         public var next_step: String?
@@ -118,7 +119,7 @@ public struct QuickTidy: LLMTask {
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min","todo_estimate_min","todo_slot","todo_when_hint"],
+            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min","todo_estimate_min","todo_slot","todo_when_hint"],
             "properties": {
               "entry_id": {"type": "string"},
               "intents": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["done","todo","remind","deadline","note","draft","log","preference","question"]}},
@@ -147,7 +148,6 @@ public struct QuickTidy: LLMTask {
                   "text": {"type": "string", "description": "≤20 字，用户原话的简短概括"}}},
               "sphere_id": {"type": ["string","null"], "description": "id of an existing sphere, or null"},
               "proposed_sphere_name": {"type": ["string","null"], "description": "only when no existing sphere fits"},
-              "material_type": {"type": "string", "enum": ["link","paper","image","idea","task","other"]},
               "title": {"type": "string"},
               "summary": {"type": "string"},
               "next_step": {"type": ["string","null"], "description": "only if the user explicitly wrote a next step"},
@@ -179,7 +179,7 @@ public struct QuickTidy: LLMTask {
            proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的线时才提议，否则 null。杂务/邮件归到杂务类的线。
            用户说"我要做 X""开始搞 X""接下来做 X"这类话、X 是一件要持续一段时间的事、又没有合适的已有线时，提议新线，名字用 X 的简短说法（不超过 12 字）。
            一次性、很快能做完的小事不提议新线。
-        3. material_type 只是标签（arXiv 等论文链接用 paper）。\(input.localInputs == true ? Self.localNote : Self.mediaNote)
+        3. 读内容：\(input.localInputs == true ? Self.localNote : Self.mediaNote)
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。
         5. next_step：intents 含 todo 时，写这件要做的事（用用户的原话，简短）；其余情况为 null。不要替用户编下一步。
         6. 提醒（remind_trigger / remind_at / remind_text / remind_delay_min）：用户要求提醒、或说了要在某个时刻做某事时填，否则全为 null。
@@ -215,7 +215,7 @@ public struct QuickTidy: LLMTask {
         \((try? JSON.string(input.spheres)) ?? "[]")
         未完成的下一步：
         \(input.openSteps.isEmpty ? "（无）" : ((try? JSON.string(input.openSteps)) ?? "[]"))
-        偏好档案（参考）：
+        \(ProfileFacts.heading)
         \(input.profile.isEmpty ? "（暂无）" : input.profile.map { "- \($0)" }.joined(separator: "\n"))
         用户最近说过的话（北京时间，旧→新；用来理解用户此刻的状态和接下来的安排）：
         \(input.recentSaid.isEmpty ? "（无）" : input.recentSaid.joined(separator: "\n"))
@@ -259,7 +259,7 @@ public struct QuickTidyJob: JobHandler {
                 SELECT * FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies) ORDER BY created_at LIMIT 20
                 """)
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status IN ('active','shelved','proposed') ORDER BY created_at")
-            let facts = try String.fetchAll(db, sql: "SELECT statement FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
+            let facts = try ProfileFacts.lines(db)
             let steps = try Row.fetchAll(db, sql: """
                 SELECT n.id, n.sphere_id, n.text FROM next_steps n JOIN spheres s ON s.id = n.sphere_id
                 WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND s.status IN ('active','shelved') ORDER BY n.created_at
@@ -348,6 +348,19 @@ public struct QuickTidyJob: JobHandler {
         }
     }
 
+    /// The material label, from what the entry is (not a model choice: it overlapped with the intents).
+    static func materialType(of e: Entry, intents: [QuickTidy.Intent]) -> String {
+        if e.imagePath != nil { return "image" }
+        if let u = e.url {
+            let host = URL(string: u)?.host()?.lowercased() ?? ""
+            let paper = ["arxiv.org", "openreview.net", "aclanthology.org", "doi.org", "semanticscholar.org", "biorxiv.org", "ssrn.com"]
+            return paper.contains { host == $0 || host.hasSuffix("." + $0) } || u.lowercased().hasSuffix(".pdf") ? "paper" : "link"
+        }
+        if intents.contains(.todo) { return "task" }
+        if intents.contains(.draft) { return "idea" }
+        return "other"
+    }
+
     /// "yyyy-MM-dd HH:mm" Beijing → Date.
     static func parseTime(_ s: String?) -> Date? {
         guard let s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
@@ -394,7 +407,8 @@ public struct QuickTidyJob: JobHandler {
                 let intents = (item.intents ?? []).compactMap(QuickTidy.Intent.init(rawValue:))
                 let answer = intents.contains(.question) ? item.answer?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                 try EntryTidy(derivationId: d.id, entryId: item.entry_id, sphereId: sphereID,
-                              proposedSphereName: item.proposed_sphere_name, materialType: item.material_type,
+                              proposedSphereName: item.proposed_sphere_name,
+                              materialType: entries.first { $0.id == item.entry_id }.map { materialType(of: $0, intents: intents) } ?? "other",
                               title: item.title, summary: item.summary, nextStep: item.next_step,
                               tags: try JSON.string(item.tags + (item.content_read || !hasContent[item.entry_id, default: false] ? [] : ["未读到内容"])),
                               intents: item.intents == nil ? nil : try JSON.string(intents.map(\.rawValue)),
@@ -430,10 +444,10 @@ public struct QuickTidyJob: JobHandler {
                         INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at) VALUES (?, ?, 'deadline', ?, ?, ?, ?)
                         """, arguments: [IDs.new(), item.entry_id, item.next_step?.nilIfEmpty ?? item.title, due.unix, sphereID, now.unix])
                 }
-                // A rule about the user's own schedule goes straight into the profile (the daydream review can revise it).
+                // A rule about the user's own schedule goes straight into the profile as theirs (the review may not rewrite it).
                 if intents.contains(.preference), let p = item.preference?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
                     try db.execute(sql: """
-                        INSERT INTO profile_facts (id, statement, confidence, evidence, derivation_id, created_at) VALUES (?, ?, 0.9, ?, ?, ?)
+                        INSERT INTO profile_facts (id, statement, confidence, evidence, derivation_id, created_at, source) VALUES (?, ?, 0.9, ?, ?, ?, 'stated')
                         """, arguments: [IDs.new(), p, try JSON.string([["table": "entries", "id": item.entry_id]]), d.id, now.unix])
                 }
                 // Nothing to keep or no line to keep it in: it doesn't wait in the inbox.

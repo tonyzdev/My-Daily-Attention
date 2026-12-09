@@ -115,9 +115,44 @@ public struct ProfileFact: Codable, Sendable, FetchableRecord, PersistableRecord
     public var derivationId: String?
     public var createdAt: Double
     public var supersededBy: String?
+    /// "stated" (the user said it) or "observed" (the review saw it in the records).
+    public var source: String
+    /// Observed only: how many separate waking periods it was seen in.
+    public var evidenceDays: Int
+    public init(id: String, statement: String, confidence: Double, evidence: String, derivationId: String?, createdAt: Double,
+                supersededBy: String?, source: String = ProfileFacts.observed, evidenceDays: Int = 1) {
+        self.id = id; self.statement = statement; self.confidence = confidence; self.evidence = evidence
+        self.derivationId = derivationId; self.createdAt = createdAt; self.supersededBy = supersededBy
+        self.source = source; self.evidenceDays = evidenceDays
+    }
     enum CodingKeys: String, CodingKey {
-        case id, statement, confidence, evidence
-        case derivationId = "derivation_id", createdAt = "created_at", supersededBy = "superseded_by"
+        case id, statement, confidence, evidence, source
+        case derivationId = "derivation_id", createdAt = "created_at", supersededBy = "superseded_by", evidenceDays = "evidence_days"
+    }
+}
+
+/// The preference profile as the prompts see it. The user's own rules always count; a tendency the review observed
+/// reaches the steps that act on it only after it has been seen on `minObservedDays` separate waking periods.
+public enum ProfileFacts {
+    public static let stated = "stated"
+    public static let observed = "observed"
+    public static let minObservedDays = 3
+
+    /// The heading every prompt prints above `lines`.
+    public static let heading = "偏好档案（【自述】是用户自己说的规则，照着做；【观察】是从记录里看出、在多个清醒期重复出现的倾向，只作参考，和自述冲突时以自述为准）："
+
+    /// "【自述】…" first (newest first), then "【观察 · N 天】…（置信度 0.xx）" by confidence. `limit` in total.
+    public static func lines(_ db: Database, minObservedDays: Int = minObservedDays, limit: Int = 30) throws -> [String] {
+        try Row.fetchAll(db, sql: """
+            SELECT statement, confidence, source, evidence_days FROM profile_facts
+            WHERE superseded_by IS NULL AND (source = 'stated' OR evidence_days >= ?)
+            ORDER BY source = 'stated' DESC, CASE WHEN source = 'stated' THEN created_at ELSE confidence END DESC
+            LIMIT ?
+            """, arguments: [minObservedDays, limit]).map { r in
+            let s: String = r["statement"]
+            if (r["source"] as String) == stated { return "【自述】\(s)" }
+            return "【观察 · \(r["evidence_days"] as Int) 天】\(s)（置信度 \(String(format: "%.2f", r["confidence"] as Double))）"
+        }
     }
 }
 

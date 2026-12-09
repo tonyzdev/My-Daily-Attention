@@ -20,7 +20,7 @@ public enum LLMRecovery {
     @discardableResult
     public static func backfill(db: AppDatabase, queue: JobQueue, now: Date = Date()) async throws -> String {
         let since = now.unix - lookback
-        let (batches, untidied) = try await db.writer.read { db -> ([String], Int) in
+        let (batches, untidied, old) = try await db.writer.read { db -> ([String], Int, [String]) in
             let b = try String.fetchAll(db, sql: """
                 SELECT b.id FROM subtitle_batches b
                 WHERE b.created_at >= ?
@@ -31,14 +31,16 @@ public enum LLMRecovery {
                 """, arguments: [since, SubtitleAttributionJob.kind])
             let u = try Int.fetchOne(db, sql: "SELECT count(*) FROM entries WHERE created_at >= ? AND id NOT IN (SELECT entry_id FROM entry_tidies)",
                                      arguments: [since]) ?? 0
-            return (b, u)
+            return (b, u, try DeadlineBackfill.candidates(db, now: now))
         }
         for id in batches {
             try await queue.enqueue(kind: SubtitleAttributionJob.kind, priority: .subtitle, payload: try JSON.string(["batchID": id]),
                                     dedupeKey: "\(SubtitleAttributionJob.kind):\(id)")
         }
         if untidied > 0 { try await queue.enqueue(kind: QuickTidyJob.kind, priority: .paste, dedupeKey: QuickTidyJob.kind) }
-        return "\(batches.count) batches to attribute, \(untidied) entries to tidy"
+        // Old pastes tidied before deadlines were understood: read once more for what is still ahead.
+        try await DeadlineBackfill.enqueue(queue, ids: old)
+        return "\(batches.count) batches to attribute, \(untidied) entries to tidy, \(old.count) old pastes to check for deadlines"
     }
 
     /// A day whose last daydream failed for quota and that has had no good run since: its scope start. Oldest
