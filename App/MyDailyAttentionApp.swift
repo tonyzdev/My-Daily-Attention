@@ -247,6 +247,19 @@ final class AppModel {
         return s.dayStart > first
     }
     var canGoNextDay: Bool { viewOffset < 1 }
+    /// Labels (yyyy-MM-dd) of the periods before and after the viewed one, for the pull hints.
+    private(set) var neighborDays: (prev: String?, next: String?) = (nil, nil)
+    private var neighborKey = ""
+    func refreshNeighborDays() async {
+        guard let core else { return }
+        let off = viewOffset, n = now()
+        let key = "\(off)|\((viewOffset == 0 ? snapshot : viewSnapshot)?.day ?? "")"
+        guard key != neighborKey else { return }
+        neighborKey = key
+        neighborDays = (try? await core.db.writer.read { db -> (String?, String?) in
+            (try WakingPeriods.period(db, offset: off - 1, from: n)?.day, try WakingPeriods.period(db, offset: off + 1, from: n)?.day)
+        }) ?? (nil, nil)
+    }
     func timelineSnapshot(today: TodaySnapshot) -> TodaySnapshot { viewOffset == 0 ? today : (viewSnapshot ?? today) }
 
     func shiftDay(_ d: Int) async {
@@ -258,6 +271,7 @@ final class AppModel {
         viewSnapshot = s
         viewOffset = n
         timelineScroll = TimelineScroll(token: timelineScroll.token + 1, kind: n == 0 ? .now : d < 0 ? .bottom : .top)
+        await refreshNeighborDays()
         SelfTest.log("timeline day=\(DayKey.string(for: viewedDayStart)) offset=\(n) plan=\(s?.plan.count ?? -1) actual=\(s?.actual.count ?? -1)")
     }
 
@@ -705,6 +719,7 @@ final class AppModel {
             }
             if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
         }
+        await refreshNeighborDays()
         if !isDemo {
             await notifier.sync(InboxStore(core.db), now: t)
             // Notifications off: the widget shows what the policy lets out now.

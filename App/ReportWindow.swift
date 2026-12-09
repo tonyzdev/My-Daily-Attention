@@ -141,10 +141,13 @@ struct ReportView: View {
         Block("\(Self.md(r.tomorrow)) 的计划", note: "已写进时间轴；你改过的块不会被覆盖") {
             VStack(alignment: .leading, spacing: Space.s3) {
                 if !r.plan.isEmpty {
+                    // Past midnight a time reads "次日 01:30": the column widens so it stays on one line.
+                    let timeW: CGFloat = r.plan.contains { Self.clock($0.start).hasPrefix("次日") || Self.clock($0.end).hasPrefix("次日") } ? 176 : 100
                     VStack(spacing: 0) {
                         ForEach(Array(r.plan.enumerated()), id: \.offset) { i, b in
                             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-                                Text("\(Self.clock(b.start))–\(Self.clock(b.end))").font(Theme.num(.body)).foregroundStyle(Theme.dim).frame(width: 92, alignment: .leading)
+                                Text("\(Self.clock(b.start))–\(Self.clock(b.end))").font(Theme.num(.body)).foregroundStyle(Theme.dim)
+                                    .lineLimit(1).frame(width: timeW, alignment: .leading)
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     HStack(spacing: Space.s2) {
                                         Text(b.sphere).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink)

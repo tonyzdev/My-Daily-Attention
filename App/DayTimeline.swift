@@ -28,10 +28,10 @@ struct DayTimeline: View {
             }
         }
         .overlay(alignment: .top) {
-            if pull.edge < 0 { PullHint(pull: pull, target: "上一天").padding(.top, 12) }
+            if pull.edge < 0 { PullHint(pull: pull, target: Self.target("上一天", model.neighborDays.prev)).padding(.top, 12) }
         }
         .overlay(alignment: .bottom) {
-            if pull.edge > 0 { PullHint(pull: pull, target: "下一天").padding(.bottom, 12) }
+            if pull.edge > 0 { PullHint(pull: pull, target: Self.target("下一天", model.neighborDays.next)).padding(.bottom, 12) }
         }
         .overlay {
             if let flash {
@@ -50,6 +50,14 @@ struct DayTimeline: View {
                 if flash == text { withAnimation(.easeOut(duration: 0.25)) { flash = nil } }
             }
         }
+    }
+}
+
+extension DayTimeline {
+    /// "上一天 12/08": the target period's date (its wake's date), so a day that crossed midnight isn't guessed.
+    static func target(_ word: String, _ day: String?) -> String {
+        guard let day, let d = WakingPeriods.noon(of: day) else { return word }
+        return "\(word) \(Fmt.md(d))"
     }
 }
 

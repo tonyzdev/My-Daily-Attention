@@ -20,6 +20,7 @@ struct TimelineCanvas: View {
         let o = origin(snap)
         var end = snap.dayEnd ?? o.addingTimeInterval(24 * 3600)
         for b in snap.plan + snap.actual where b.end > end { end = b.end }
+        for m in snap.markers where m.at > end { end = m.at }
         if snap.dayEnd == nil, snap.now > end { end = snap.now }
         let h = (end.timeIntervalSince(o) / 3600).rounded(.up)
         return min(max((h / 2).rounded(.up) * 2, 12), 36)
@@ -31,6 +32,15 @@ struct TimelineCanvas: View {
     static func origin(_ snap: TodaySnapshot) -> Date {
         let t = snap.dayStart.timeIntervalSince1970
         return Date(timeIntervalSince1970: (t / 3600).rounded(.down) * 3600)
+    }
+    static let markerColor = Color(hex: 0xF5B94A)
+    /// Hours from the axis origin to the first Beijing midnight after it, if the axis reaches it.
+    static func midnightHour(_ snap: TodaySnapshot) -> Double? {
+        let o = origin(snap)
+        var c = Calendar(identifier: .gregorian); c.timeZone = DayKey.timeZone
+        guard let next = c.nextDate(after: o, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime) else { return nil }
+        let h = next.timeIntervalSince(o) / 3600
+        return h > 0 && h < hours(snap) ? h.rounded() : nil
     }
     static func clockHour(_ snap: TodaySnapshot, _ h: Double) -> Int {
         var c = Calendar(identifier: .gregorian); c.timeZone = DayKey.timeZone
@@ -76,6 +86,17 @@ struct TimelineCanvas: View {
                     let clock = Self.clockHour(snap, h)
                     let label = clock == 0 && h > 0 ? Fmt.md(origin.addingTimeInterval(h * 3600)) : String(format: "%02d:00", clock)
                     ctx.draw(Text(label).font(Theme.num(.caption, clock == 0 && h > 0 ? .semibold : .regular)).foregroundStyle(Theme.faint),
+                             at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
+                }
+            }
+            // Midnight off the 2-hour grid (the axis starts at an odd hour): its own tick and date, so the date change
+            // is always marked.
+            if let mh = Self.midnightHour(snap), mh.truncatingRemainder(dividingBy: 2) != 0, mh < endHour {
+                let yy = y(mh)
+                var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
+                ctx.stroke(line, with: .color(.white.opacity(0.09)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                if !(nowYForLabels.map { $0 > yy - 8 && $0 < yy + 32 } ?? false) {
+                    ctx.draw(Text(Fmt.md(origin.addingTimeInterval(mh * 3600))).font(Theme.num(.caption, .semibold)).foregroundStyle(Theme.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
                 }
             }
@@ -130,6 +151,24 @@ struct TimelineCanvas: View {
             }
             for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4, opacity: 0.95) }
             for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2, opacity: 0.8) }
+
+            // Reminders on the plan lane: a tick at their time with a bell and the first characters of the text. One
+            // that waits for a state or event sits at its expected time, dashed and marked ≈. Never a block.
+            for m in snap.markers {
+                let yy = yd(m.at)
+                let c = Self.markerColor.opacity(m.sent ? 0.5 : 1)
+                var tick = Path(); tick.move(to: CGPoint(x: Self.planX - 6, y: yy)); tick.addLine(to: CGPoint(x: Self.planX + Self.planW, y: yy))
+                ctx.stroke(tick, with: .color(c), style: StrokeStyle(lineWidth: 1.5, dash: m.estimated ? [3, 2] : []))
+                let label = (m.estimated ? "≈" : "") + String(m.text.prefix(4))
+                let text = Text(Image(systemName: m.estimated ? "bell" : "bell.fill")) + Text(" " + label)
+                let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(m.estimated ? Theme.ink.opacity(0.75) : Theme.ink))
+                let sz = resolved.measure(in: CGSize(width: Self.planW + Self.actW + 8, height: 20))
+                let rect = CGRect(x: Self.planX - 4, y: yy - sz.height - 3, width: sz.width + 8, height: sz.height + 2)
+                ctx.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(Color.black.opacity(0.55)))
+                ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 4), with: .color(c.opacity(0.8)),
+                           style: StrokeStyle(lineWidth: 1, dash: m.estimated ? [2, 2] : []))
+                ctx.draw(resolved, at: CGPoint(x: rect.minX + 4, y: rect.midY), anchor: .leading)
+            }
 
             // White line: length of the current continuous stretch at each moment (cap 60 min).
             if showWhiteLine, !snap.streaks.isEmpty {
