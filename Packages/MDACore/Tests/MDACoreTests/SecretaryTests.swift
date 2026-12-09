@@ -74,7 +74,8 @@ import Testing
         try present(quiet, "2026-12-08 08:00", "2026-12-08 11:40")
         try present(quiet, "2026-12-09 04:21", "2026-12-09 10:48")
         #expect(try state(quiet, "2026-12-09 12:00").presence == .away)
-        #expect(try state(quiet, "2026-12-09 16:00").presence == .away)
+        // Past minSleep, starting 23 h after the previous sleep's onset (12-08 11:40): the detector calls it a night.
+        #expect(try state(quiet, "2026-12-09 16:00").presence == .asleep)
         // 12 h after waking, an absence past minSleep is a night: asleep.
         try present(quiet, "2026-12-09 12:00", "2026-12-09 17:00")
         #expect(try state(quiet, "2026-12-09 20:30").presence == .asleep)

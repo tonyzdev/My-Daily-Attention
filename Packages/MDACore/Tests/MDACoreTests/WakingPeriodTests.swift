@@ -107,7 +107,38 @@ import Testing
                 .reduce(0) { $0 + max(0, min($1.1, p.upper.unix) - max($1.0, p.start.unix)) }
         }
         #expect(abs(sum - total) < 1)
-        #expect(ps.count == 2)   // 12-07 23:30–08:00 is within 12 h of the 16.7 h absence: the longer one is the night
+        // Both absences are nights: they start 23:30 and 11:40, 12 h 10 min apart (sleep onset to sleep onset).
+        #expect(ps.count == 3)
+    }
+
+    /// Night 23:30→08:00, then no record from 11:40 to 04:21 the next day: both are boundaries (onsets ≥ 12 h apart),
+    /// though the user was up only 3 h 40 min in between.
+    @Test func sleepsAreSpacedOnsetToOnset() throws {
+        let db = try AppDatabase.inMemory()
+        try present(db, "2026-12-07 10:00", "2026-12-07 23:30")
+        try present(db, "2026-12-08 08:00", "2026-12-08 11:40")
+        try present(db, "2026-12-09 04:21", "2026-12-09 05:00")
+        let ps = try periods(db, now: "2026-12-09 05:00")
+        #expect(ps.map { hm($0.sleepStart) } == ["12-07 23:30", "12-08 11:40", "nil"])
+        #expect(ps.map { hm($0.start) } == ["12-07 10:00", "12-08 08:00", "12-09 04:21"])
+        #expect(!ps.contains { $0.fallback })
+    }
+
+    /// A short day (up 08:00, asleep 19:30 after a night that began at midnight) ends at its real sleep, not at the
+    /// 30 h fallback — computed live and again after the boundary before it is frozen.
+    @Test func shortDayIsCutAtTheRealSleep() throws {
+        let db = try AppDatabase.inMemory()
+        try present(db, "2026-12-07 10:00", "2026-12-08 00:00")
+        try present(db, "2026-12-08 08:00", "2026-12-08 19:30")
+        try present(db, "2026-12-09 06:00", "2026-12-09 07:00")
+        let ps = try periods(db, now: "2026-12-09 07:00")
+        #expect(ps.map { hm($0.start) } == ["12-07 10:00", "12-08 08:00", "12-09 06:00"])
+        #expect(hm(ps[1].sleepStart) == "12-08 19:30" && !ps[1].fallback)
+        // Freeze 12-07 (its next period has run > 12 h by 12-08 20:30), then compute from that known wake.
+        #expect(try db.writer.write { try WakingPeriods.refresh($0, now: bj("2026-12-08 20:30")) } == 1)
+        let again = try periods(db, now: "2026-12-09 07:00")
+        #expect(again.map { hm($0.start) } == ["12-07 10:00", "12-08 08:00", "12-09 06:00"])
+        #expect(hm(again[1].sleepStart) == "12-08 19:30" && !again[1].fallback)
     }
 
     @Test func refreshFreezesAndIsIdempotent() throws {

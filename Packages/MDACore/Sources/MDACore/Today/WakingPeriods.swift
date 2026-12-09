@@ -43,8 +43,9 @@ public struct DayPeriod: Sendable, Equatable, Codable {
 }
 
 /// Deterministic sleep detector. Absences (idle, locked, App not running = no record) are merged; an absence of at
-/// least `minSleep` is a sleep candidate. Two sleeps need at least `minAwake` awake time between them, so a nap or a
-/// long errand stays inside the day. Among compatible candidates the set with the most total sleep wins (weighted
+/// least `minSleep` is a sleep candidate. Two sleeps must start at least `minAwake` apart (sleep onset to sleep onset,
+/// the circadian spacing), so a nap or a long errand stays inside the day while a short day (up at 08:00, asleep at
+/// 19:30 after a night that began at midnight) is still cut at its real sleep. Among compatible candidates the set with the most total sleep wins (weighted
 /// interval scheduling), so one long night beats an earlier short nap. A period longer than `maxPeriod` with no
 /// sleep is cut at its longest absence (fallback). A boundary is frozen once the period after it has run
 /// `freezeAfter`: later data can no longer move it.
@@ -90,22 +91,25 @@ public enum WakingPeriods {
     }
 
     /// Sleeps after `origin` (a known wake, or the first record when `originIsWake` is false).
+    /// `previousSleepStart`: when the sleep that ended at `origin` began (known for a frozen boundary).
     public static func detect(presence: [(Double, Double)], origin: Double, originIsWake: Bool, now: Double,
-                              config c: Config = Config()) -> [Boundary] {
+                              previousSleepStart: Double? = nil, config c: Config = Config()) -> [Boundary] {
         let merged = merge(presence.compactMap { p in p.1 > origin ? (max(p.0, origin), p.1) : nil })
         let all = gaps(merged, now: now)
-        // Before the first sleep the user has been up since `origin` at the latest. From a real wake a sleep needs
-        // minAwake; from the first record (the real wake was earlier, unknown) a sleep comes sooner only when it is
-        // clearly a night (at least twice minSleep), so a long afternoon gap stays in the day.
-        let earliest = origin + c.minAwake
+        // Sleeps start at least minAwake apart. After a known wake the previous sleep's onset is the reference (when
+        // it isn't stored: minAwake after the wake). From the first record (the real wake was earlier, unknown) a
+        // sleep comes sooner only when it is clearly a night (at least twice minSleep), so a long afternoon gap stays
+        // in the day.
+        let earliest = originIsWake ? (previousSleepStart ?? origin) + c.minAwake : origin + c.minAwake
         let cands = all.filter { g in
-            g.length >= c.minSleep && (g.start >= earliest || (!originIsWake && g.length >= 2 * c.minSleep))
+            g.length >= c.minSleep && g.start > origin && (g.start >= earliest || (!originIsWake && g.length >= 2 * c.minSleep))
         }.sorted { $0.start < $1.start }
-        // Weighted interval scheduling: best[i] = most sleep using candidates[0...i] with i chosen last.
+        // Weighted interval scheduling: best[i] = most sleep using candidates[0...i] with i chosen last; two chosen
+        // sleeps start at least minAwake apart.
         var best: [Double] = [], prev: [Int?] = []
         for (i, g) in cands.enumerated() {
             var bestHere = g.length, from: Int? = nil
-            for j in stride(from: i - 1, through: 0, by: -1) where g.start - cands[j].end >= c.minAwake {
+            for j in stride(from: i - 1, through: 0, by: -1) where g.start - cands[j].start >= c.minAwake && cands[j].end <= g.start {
                 if best[j] + g.length > bestHere { bestHere = best[j] + g.length; from = j }
             }
             best.append(bestHere); prev.append(from)
@@ -130,14 +134,15 @@ public enum WakingPeriods {
             }
             guard now >= limit else { break }   // the open period is still shorter than maxPeriod
             let pool = all.filter { !$0.open && $0.start >= wake + c.fallbackEarliest && $0.start < limit }
+            let cut: Double
             if let g = pool.max(by: { $0.length < $1.length }) {
-                out.append(Boundary(sleepStart: g.start, wake: g.end, fallback: true)); wake = g.end
+                out.append(Boundary(sleepStart: g.start, wake: g.end, fallback: true)); wake = g.end; cut = g.start
             } else {
                 let t = wake + 24 * 3600
-                out.append(Boundary(sleepStart: t, wake: t, fallback: true)); wake = t
+                out.append(Boundary(sleepStart: t, wake: t, fallback: true)); wake = t; cut = t
             }
-            // Chosen sleeps the cut has passed, or now too close to it, no longer count.
-            while i < chosen.count, chosen[i].start < wake + c.minAwake { i += 1 }
+            // Chosen sleeps the cut has passed, or starting too soon after it, no longer count.
+            while i < chosen.count, chosen[i].start < wake || chosen[i].start < cut + c.minAwake { i += 1 }
         }
         return out
     }
@@ -226,7 +231,8 @@ public enum WakingPeriods {
             origin = first; originIsWake = false
         } else { return fr }
         let live = try presence(db, from: origin)
-        let b = detect(presence: live, origin: origin, originIsWake: originIsWake, now: max(now, origin), config: c)
+        let b = detect(presence: live, origin: origin, originIsWake: originIsWake, now: max(now, origin),
+                       previousSleepStart: fr.last?.sleepStart?.unix, config: c)
         return fr + periods(origin: origin, boundaries: b, previousDay: fr.last?.day)
     }
 
