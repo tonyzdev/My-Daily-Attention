@@ -14,19 +14,27 @@ public enum DaydreamKey {
     public static let enabled = "daydream.enabled"
     public static let afterHour = "daydream.after_hour"
     public static let awayMinutes = "daydream.away_minutes"
+    /// Away this long (after ≥ 6 h awake) counts as having gone to sleep: the review runs.
+    public static let sleepAwayMinutes = "daydream.sleep_away_minutes"
 }
 
 public struct DaydreamSettings: Sendable, Equatable {
     public var enabled: Bool
     public var afterHour: Int
+    /// Calendar mode: away this long after afterHour. Waking mode: away this long after saying "going to sleep".
     public var awayMinutes: Int
-    public init(enabled: Bool = true, afterHour: Int = 22, awayMinutes: Int = 45) {
+    /// Waking mode: away this long, after at least `minAwakeHours` awake, is falling asleep.
+    public var sleepAwayMinutes: Int
+    public static let minAwakeHours: Double = 6
+    public init(enabled: Bool = true, afterHour: Int = 22, awayMinutes: Int = 45, sleepAwayMinutes: Int = 90) {
         self.enabled = enabled; self.afterHour = min(max(afterHour, 12), 23); self.awayMinutes = max(awayMinutes, 5)
+        self.sleepAwayMinutes = min(max(sleepAwayMinutes, 30), 6 * 60)
     }
     public static func load(_ s: SettingsStore) -> DaydreamSettings {
         DaydreamSettings(enabled: s.get(DaydreamKey.enabled, default: true),
                          afterHour: s.get(DaydreamKey.afterHour, default: 22),
-                         awayMinutes: s.get(DaydreamKey.awayMinutes, default: 45))
+                         awayMinutes: s.get(DaydreamKey.awayMinutes, default: 45),
+                         sleepAwayMinutes: s.get(DaydreamKey.sleepAwayMinutes, default: 90))
     }
 }
 
@@ -37,7 +45,7 @@ public enum DaydreamStep: String, Codable, Sendable, CaseIterable {
         case .attribution: "重算归线"
         case .reconcile: "对账"
         case .review: "复盘"
-        case .plan: "排明日计划"
+        case .plan: "排下一天的计划"
         case .report: "写晨报"
         }
     }
@@ -82,6 +90,30 @@ public enum Daydream {
         return hour(now) < morningHour ? today.addingTimeInterval(-86_400) : today
     }
 
+    /// The period an automatic run would cover now, and whether it is a catch-up. Calendar mode: exactly the
+    /// calendar rule above. Waking mode: in the evening or the small hours, the current period (it has not ended at
+    /// midnight) unless it began after midnight (a fresh wake: the one before); in the daytime, the previous one.
+    /// (P6 replaces this clock rule with "detected falling asleep".)
+    public static func candidatePeriod(_ db: Database, now: Date, afterHour: Int) throws -> (period: DayPeriod, catchUp: Bool) {
+        let c = candidate(now: now, afterHour: afterHour)
+        guard try WakingPeriods.mode(db) == .waking else { return (.calendar(for: c.dayStart.addingTimeInterval(3600)), c.catchUp) }
+        let cur = try TodayReader.period(db, for: now, now: now)
+        // Asleep now (not up yet): the period that just ended is the night's.
+        let prev = { cur.sleepStart != nil ? cur : try TodayReader.period(db, for: cur.start.addingTimeInterval(-1), now: now) }
+        let h = hour(now)
+        if h >= afterHour { return (cur, false) }
+        if h < morningHour { return (cur.start >= TodayReader.dayStart(for: now) && cur.sleepStart == nil ? try prev() : cur, false) }
+        return (try prev(), true)
+    }
+
+    /// Manual "立即日梦": the current period; one that has barely started (< 30 min at the computer) means the one before.
+    public static func manualPeriod(_ db: Database, now: Date) throws -> DayPeriod {
+        guard try WakingPeriods.mode(db) == .waking else { return .calendar(for: manualDayStart(now: now).addingTimeInterval(3600)) }
+        let cur = try TodayReader.period(db, for: now, now: now)
+        if try presentSeconds(db, from: cur.start.unix, to: now.unix).seconds >= minActiveSeconds { return cur }
+        return try TodayReader.period(db, for: cur.start.addingTimeInterval(-1), now: now)
+    }
+
     static func presentSeconds(_ db: Database, from: Double, to: Double) throws -> (seconds: Double, lastEnd: Double?) {
         let segs = try SegmentRow.fetchAll(db, sql: """
             SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
@@ -92,40 +124,100 @@ public enum Daydream {
 
     /// The automatic trigger's condition. Returns the day start to run, or nil.
     public static func shouldFire(_ db: Database, now: Date, settings: DaydreamSettings) throws -> Date? {
+        try shouldFirePeriod(db, now: now, settings: settings)?.start
+    }
+
+    /// Activity in `p` not yet covered by a run of it (failed runs don't count): the review is owed when ≥ 30 min.
+    static func uncovered(_ db: Database, _ p: DayPeriod, now: Date) throws -> Double {
+        let covered = try Double.fetchOne(db, sql: "SELECT max(scope_end) FROM daydream_runs WHERE day = ? AND status != 'failed'",
+                                          arguments: [p.day]) ?? p.start.unix
+        return try presentSeconds(db, from: max(covered, p.start.unix), to: min(p.upper.unix, now.unix)).seconds
+    }
+
+    /// Waking mode: the review runs when the user goes to sleep, not at a clock time.
+    /// - Asleep: away ≥ sleepAwayMinutes after ≥ 6 h awake; or said "going to sleep" (not contradicted) and away
+    ///   ≥ awayMinutes.
+    /// - Came back early (the same period goes on): that run was a mid-way review; once ≥ 30 min more activity is
+    ///   on record, the next sleep runs it again over the rest.
+    /// - The App wasn't running at bedtime: the period before the current one is reviewed right after waking.
+    /// Failed automatic runs of a period's review allowed per sleep (and per catch-up after waking); then it waits for
+    /// the next sleep.
+    public static let maxFailedAutoRuns = 2
+
+    static func failedAutoRuns(_ db: Database, day: String, since: Double) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT count(*) FROM daydream_runs WHERE day = ? AND trigger = 'auto' AND status = 'failed' AND started_at >= ?",
+                         arguments: [day, since]) ?? 0
+    }
+
+    public static func sleepTriggered(_ db: Database, now: Date, settings: DaydreamSettings) throws -> (period: DayPeriod, catchUp: Bool)? {
+        let cur = try TodayReader.period(db, for: now, now: now)
+        let prev = try TodayReader.period(db, for: cur.start.addingTimeInterval(-1), now: now)
+        if prev.start < cur.start, prev.upper <= cur.start.addingTimeInterval(1), try uncovered(db, prev, now: now) >= minActiveSeconds,
+           try failedAutoRuns(db, day: prev.day, since: cur.start.unix) < maxFailedAutoRuns {
+            return (prev, true)
+        }
+        let last = try presentSeconds(db, from: now.unix - 86_400, to: now.unix).lastEnd ?? 0
+        guard last > cur.start.unix else { return nil }
+        let away = now.unix - last, awake = last - cur.start.unix
+        var asleep = away >= Double(settings.sleepAwayMinutes) * 60 && awake >= DaydreamSettings.minAwakeHours * 3600
+        if !asleep, away >= Double(settings.awayMinutes) * 60 {
+            // What they said still stands: not contradicted, not over (they haven't already slept and come back), and
+            // said in this waking period.
+            let st = try SecretaryState.compute(db, now: now)
+            asleep = st.said.contains { $0.status.kind == .sleep && $0.conflict == nil && !$0.fulfilled && $0.status.saidAt >= cur.start }
+        }
+        // Runs that failed during this absence: at most maxFailedAutoRuns, then wait for the next sleep.
+        guard asleep, try failedAutoRuns(db, day: cur.day, since: last) < maxFailedAutoRuns,
+              try uncovered(db, cur, now: now) >= minActiveSeconds else { return nil }
+        return (cur, false)
+    }
+
+    /// The automatic trigger's condition. Returns the period to run, or nil.
+    public static func shouldFirePeriod(_ db: Database, now: Date, settings: DaydreamSettings) throws -> DayPeriod? {
         guard settings.enabled else { return nil }
         if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_runs WHERE status = 'running')") == true { return nil }
-        let c = candidate(now: now, afterHour: settings.afterHour)
-        let d0 = c.dayStart.unix
-        let day = DayKey.string(for: c.dayStart)
-        // One automatic run per day; a manual run in the evening (after afterHour) counts too.
+        if try WakingPeriods.mode(db) == .waking { return try sleepTriggered(db, now: now, settings: settings)?.period }
+        // Calendar mode (the rollback): the old clock rule.
+        let (p, catchUp) = try candidatePeriod(db, now: now, afterHour: settings.afterHour)
+        let d0 = p.start.unix
+        // One automatic run per day; a manual run late in the day (calendar: after afterHour; waking: 12 h in) counts too.
+        let lateFrom = p.isCalendar ? d0 + Double(settings.afterHour) * 3600 : d0 + 12 * 3600
         let done = try Bool.fetchOne(db, sql: """
             SELECT EXISTS (SELECT 1 FROM daydream_runs WHERE day = ? AND (trigger = 'auto' OR started_at >= ?))
-            """, arguments: [day, d0 + Double(settings.afterHour) * 3600]) ?? false
+            """, arguments: [p.day, lateFrom]) ?? false
         guard !done else { return nil }
-        let p = try presentSeconds(db, from: d0, to: min(d0 + 86_400, now.unix))
-        guard p.seconds >= minActiveSeconds else { return nil }
-        if c.catchUp { return c.dayStart }
+        let pres = try presentSeconds(db, from: d0, to: min(p.upper.unix, now.unix))
+        guard pres.seconds >= minActiveSeconds else { return nil }
+        if catchUp { return p }
         // Away long enough: no non-away activity for awayMinutes (segments are flushed every minute while active).
         let last = try presentSeconds(db, from: now.unix - 86_400, to: now.unix).lastEnd ?? 0
-        return now.unix - last >= Double(settings.awayMinutes) * 60 ? c.dayStart : nil
+        return now.unix - last >= Double(settings.awayMinutes) * 60 ? p : nil
     }
 
     /// Creates a run and queues its first step. Refuses while another run is going.
     @discardableResult
     public static func start(db: AppDatabase, queue: JobQueue, dayStart: Date, trigger: String, now: Date = Date()) async throws -> String {
-        let day = DayKey.string(for: dayStart)
+        // A calendar date (or an older run's scope start) → the waking period holding most of its activity.
+        let p = try await db.writer.read { try WakingPeriods.period($0, mostOf: dayStart, now: now) }
+        return try await start(db: db, queue: queue, period: p, trigger: trigger, now: now)
+    }
+
+    /// Creates a run over one day (period) and queues its first step. Refuses while another run is going.
+    @discardableResult
+    public static func start(db: AppDatabase, queue: JobQueue, period: DayPeriod, trigger: String, now: Date = Date()) async throws -> String {
+        let day = period.day
+        let from = period.start.unix, to = min(period.upper.unix, now.unix)
         let runID = IDs.new()
         try await db.writer.write { db in
             if let running = try String.fetchOne(db, sql: "SELECT day FROM daydream_runs WHERE status = 'running'") {
                 throw DaydreamError.alreadyRunning(running)
             }
-            let p = try presentSeconds(db, from: dayStart.unix, to: min(dayStart.unix + 86_400, now.unix))
+            let p = try presentSeconds(db, from: from, to: to)
             guard p.seconds > 0 else { throw DaydreamError.noActivity(day) }
             try db.execute(sql: """
                 INSERT INTO daydream_runs (id, day, trigger, scope_start, scope_end, started_at, status, current_step)
                 VALUES (?,?,?,?,?,?,'running',?)
-                """, arguments: [runID, day, trigger, dayStart.unix, min(dayStart.unix + 86_400, now.unix), now.unix,
-                                 DaydreamStep.attribution.rawValue])
+                """, arguments: [runID, day, trigger, from, to, now.unix, DaydreamStep.attribution.rawValue])
         }
         try await DaydreamStepJob.enqueue(queue, .init(runID: runID, step: .attribution, chunk: 0))
         return runID
@@ -164,7 +256,15 @@ public enum Daydream {
                             answers: try String.fetchAll(db, sql: "SELECT answer FROM daydream_answers WHERE report_id = ? ORDER BY created_at", arguments: [id]))
     }
 
-    /// Auto-show rule: an unseen report about an earlier day, once it is morning.
+    /// Auto-show rule (waking mode): unseen, and the user is up in a later period than the one it reviewed — woken
+    /// since it was written, or it was written after waking (a catch-up or late run). A mid-way review of the
+    /// period still going on waits.
+    public static func shouldShow(createdAt: Date, shownAt: Date?, period: DayPeriod, reportDay: String, now: Date) -> Bool {
+        if period.isCalendar { return shouldShow(reportDay: reportDay, shownAt: shownAt, now: now) }
+        return shownAt == nil && (period.start > createdAt || reportDay < period.day)
+    }
+
+    /// Auto-show rule (calendar mode): an unseen report about an earlier day, once it is morning.
     public static func shouldShow(reportDay: String, shownAt: Date?, now: Date) -> Bool {
         shownAt == nil && reportDay < DayKey.string(for: now) && hour(now) >= 5
     }
@@ -172,6 +272,13 @@ public enum Daydream {
     public static func markShown(_ db: AppDatabase, reportID: String, at: Date = Date()) throws {
         try db.writer.write { db in
             try db.execute(sql: "UPDATE daydream_reports SET shown_at = coalesce(shown_at, ?) WHERE id = ?", arguments: [at.unix, reportID])
+            // Seeing the report is seeing its plan: its focus blocks may now collapse the widget.
+            for pid in try String.fetchAll(db, sql: """
+                SELECT p.id FROM derivations p JOIN derivations r ON r.note = p.note
+                JOIN daydream_reports x ON x.derivation_id = r.id WHERE x.id = ? AND p.kind = 'plan'
+                """, arguments: [reportID]) {
+                try PlanAcks.ackPlan(db, derivationID: pid, at: at)
+            }
         }
     }
 
@@ -214,7 +321,7 @@ public struct DaydreamAttribution: LLMTask {
     public typealias Input = SubtitleAttribution.Input
     public typealias Output = SubtitleAttribution.Output
     public static let name = "DaydreamAttribution"
-    public static let promptVersion = "daydream_attribution.v1(subtitle_attribution.v7)"
+    public static let promptVersion = "daydream_attribution.v3(subtitle_attribution.v9)"
     public static let tier = LLMTier.deep
     public static let outputSchema = SubtitleAttribution.outputSchema
     public var part: Int
@@ -234,7 +341,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v2"
+    public static let promptVersion = "daydream_review.v6"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -257,6 +364,10 @@ public struct DaydreamReview: LLMTask {
         public var answers: [String]
         public var shots: [ShotRef]
         public var imagePaths: [String]
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
+        /// Open to-dos without a line (optional: older inputs decode).
+        public var todos: [String]? = nil
     }
     public struct Pattern: Codable, Sendable, Equatable { public var statement: String; public var occurrences: Int; public var evidence: [String] }
     public struct ProfileUpdate: Codable, Sendable, Equatable {
@@ -312,7 +423,7 @@ public struct DaydreamReview: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你在为一位研究者做夜间复盘（"日梦"）。不要执行命令，不要读写文件，不要上网。下面是 \(input.day)（北京时间）的记录。
+        你在为用户做夜间复盘（"日梦"）。不要执行命令，不要读写文件，不要上网。下面是 \(input.day)（北京时间）的记录。
         附带的截图按顺序对应 shots 里的 S1、S2…，是每条工作线的代表性画面。
 
         要做的事：
@@ -323,15 +434,16 @@ public struct DaydreamReview: LLMTask {
            新发现的倾向 fact_id=null。evidence 填 R…/S… 编号。只写对之后分析有用、可被数据检验的倾向，不写评价。
         4. suggestions：给用户的建议，最多 3 条（会在晨报里标成「建议」）。如果某条搁置线（status=shelved）实际上今天花了不少时间，建议把它换上来。
         5. question：最多一个问题，问记录本身说不清、只有用户知道的事（例如长时间没有记录时是离开了还是在纸上工作）。没有就 null。
-        6. notes_for_planner：给排明日计划那一步的要点（哪段时间适合难的事、哪条线需要保护、要避免什么），3–5 行。
+        6. notes_for_planner：给排下一天计划那一步的要点（哪段时间适合难的事、哪条线需要保护、要避免什么），3–5 行。
         7. line_checks：工作线是否已经结束，看的是"这件事做没做完"，不是几天没碰。只针对 status 为 active/shelved 且 check_open=false 的线：
-           - maybe_done：记录或截图里有完成的迹象（如投稿系统显示提交成功、比赛页显示已结束、发布成功），evidence 写看到的迹象和编号；
+           - maybe_done：记录或截图里有完成的迹象（页面或记录里出现了这件事已经交付、提交或收尾的明确状态），evidence 写看到的迹象和编号；
            - stale：days_since_active ≥ 7 且没有任何完成迹象，只是问用户还在不在做，evidence 写"N 天没有记录"。
            只是在等（截止日未到、等审稿、等下一轮）的迹象明显时不要问。没有就给 []。最多 2 条。用户会自己确认，不要据此改计划。
 
         对账里的「休息/娱乐」(sphere_id=leisure) 是固定类别，不是工作线：如实记录，不评价，不要建议减少它，排计划时也不为它排块。
         原则：数字只引用下面给出的记录值，不要自己编数字；不评价用户；截图里如有聊天、邮件等私人内容，只说活动类型，不转述内容、人名或数字。
 
+        \(input.secretary ?? "秘书的当前认知：（无）")
         工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
         对账与时间线（R 编号可作为证据引用）：
@@ -342,6 +454,8 @@ public struct DaydreamReview: LLMTask {
         \(input.pasted.isEmpty ? "（无）" : input.pasted.joined(separator: "\n"))
         截图（S 编号，附 OCR 片段）：
         \((try? JSON.string(input.shots)) ?? "[]")
+        还没归线的待办：
+        \((input.todos ?? []).isEmpty ? "（无）" : (input.todos ?? []).joined(separator: "\n"))
         已有偏好档案：
         \((try? JSON.string(input.facts)) ?? "[]")
         过去 14 天对账（日梦写下的记录值）：
@@ -356,10 +470,14 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v3"
+    public static let promptVersion = "daydream_plan.v8"
     public static let tier = LLMTier.deep
 
-    public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
+    public struct StepRef: Codable, Sendable {
+        public var id: String; public var text: String
+        /// Minutes it takes, and when (the user's word when user_said). Optional: older inputs decode.
+        public var estimate_min: Int? = nil; public var when_hint: String? = nil; public var user_said: Bool? = nil
+    }
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var open_steps: [StepRef] }
     public struct Input: Codable, Sendable {
         public var today: String
@@ -376,6 +494,13 @@ public struct DaydreamPlan: LLMTask {
         /// Self-check problems of the previous attempt (empty on v1).
         public var problems: [String]
         public var previousAttempt: [Block]?
+        /// "HH:MM–HH:MM" (hours may pass 24) and the personal focus-block limit; optional so older inputs decode.
+        public var window: String? = nil
+        public var focusMaxMin: Int? = nil
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
+        /// Open to-dos without a line (sphere_id "" when planned). Optional: older inputs decode.
+        public var todos: [StepRef]? = nil
     }
     public struct Block: Codable, Sendable, Equatable {
         public var start: String; public var end: String; public var sphere_id: String; public var title: String; public var is_focus: Bool
@@ -392,8 +517,8 @@ public struct DaydreamPlan: LLMTask {
           "type": "object", "additionalProperties": false, "required": ["start","end","sphere_id","title","is_focus","next_step_id"],
           "properties": {
             "start": {"type": "string", "description": "HH:MM，北京时间"},
-            "end": {"type": "string", "description": "HH:MM，可以是 24:00"},
-            "sphere_id": {"type": "string"},
+            "end": {"type": "string", "description": "HH:MM；小时数可以超过 24，表示次日凌晨"},
+            "sphere_id": {"type": "string", "description": "工作线 id；做没归线的待办时为空字符串"},
             "title": {"type": "string", "description": "≤15 字"},
             "is_focus": {"type": "boolean"},
             "next_step_id": {"type": ["string","null"], "description": "这块要做的那一步（open_steps 里的 id）；集中回消息之类的时间盒填 null"}
@@ -408,16 +533,23 @@ public struct DaydreamPlan: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你在为一位研究者排 \(input.tomorrow)（北京时间）的计划。不要执行命令，不要读写文件，不要上网。
+        你在为用户排下一个清醒期（醒来到入睡，按北京时间 \(input.tomorrow) 的钟点）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
-        - 只用下面列出的活跃工作线（sphere_id 必须是其中之一）；时间在 06:00–24:00 之间，格式 HH:MM；每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
-        - 专注块（is_focus=true）最多 3 个，放在复盘认为状态最好的时段，留给最难、最重要的事；计划总时长不超过 9 小时，块之间留出余量。
-        - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
-        - adjustments：相对今天的做法，明天要做的最多 3 处调整，每条一句，具体可执行（例如"论文块挪到 14:30"）。
+        - 只用下面列出的活跃工作线（sphere_id 必须是其中之一；做"还没归线的待办"时 sphere_id 为空字符串 ""，next_step_id 填它的 id）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
+        - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：这是从"现在或预计醒来"到"预计入睡"的窗口，按用户自己的作息算出，不要排到窗口外。
+          每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
+        - 专注块（is_focus=true）留给最难、最重要的事，放在复盘认为状态最好的时段；单块不超过 \(input.focusMaxMin.map { "\($0)" } ?? "用户能保持的") 分钟（用户自己的基线），
+          深度专注全天合计不超过 4 小时（超过后收益很小）。其余块是浅层工作（is_focus=false）。块之间留出余量。
+        - 待办带 estimate_min（大概多少分钟）和 when_hint（大概何时；user_said=true 是用户亲口说的，按用户说的放）。
+        - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的，或还没归线的待办），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
+        - adjustments：相对这一天的做法，下一天要做的最多 3 处调整，每条一句，具体可执行（说清哪一块、挪到什么时段或改成什么），依据来自记录。
         - rationale：2–3 句说明依据，只引用给出的记录值。
         \(input.problems.isEmpty ? "" : "\n上一版没有通过自检，问题如下，请修正后重新给出完整计划：\n" + input.problems.map { "- \($0)" }.joined(separator: "\n") + "\n上一版：\((try? JSON.string(input.previousAttempt ?? [])) ?? "[]")\n")
+        \(input.secretary ?? "秘书的当前认知：（无）")
         活跃工作线（open_steps 是还没做完的步骤）：
         \((try? JSON.string(input.spheres)) ?? "[]")
+        还没归线的待办：
+        \((try? JSON.string(input.todos ?? [])) ?? "[]")
         今天（\(input.today)）的对账：
         \((try? JSON.string(input.reconciliation)) ?? "[]")
         今天每小时的投入（分钟）：
@@ -438,48 +570,119 @@ public struct DaydreamPlan: LLMTask {
 
 /// Deterministic self-check for a generated plan.
 public enum PlanCheck {
-    public static let maxFocus = 3
-    public static let maxTotalSeconds: Double = 9 * 3600
+    /// Where and how long blocks may go. "HH:MM" counts from `t0` (midnight of the plan's date); hours past 24 are the
+    /// small hours of the next date, so a night owl's day fits.
+    public struct Rules: Sendable, Equatable {
+        public var t0: Double
+        /// Absolute bounds: not before now or the expected wake, not after the expected sleep.
+        public var windowStart: Double
+        public var windowEnd: Double
+        /// One focus block at most this long (the personal baseline).
+        public var maxFocusBlock: Double
+        /// Deep focus per day.
+        public var maxDeep: Double
+        public init(t0: Double, windowStart: Double, windowEnd: Double, maxFocusBlock: Double, maxDeep: Double = FocusBaseline.maxDeepPerDay) {
+            self.t0 = t0; self.windowStart = windowStart; self.windowEnd = windowEnd; self.maxFocusBlock = maxFocusBlock; self.maxDeep = maxDeep
+        }
+        /// "HH:MM–HH:MM" in the plan's own clock (hours may pass 24).
+        public var windowText: String { "\(PlanCheck.hhmm(windowStart - t0))–\(PlanCheck.hhmm(windowEnd - t0))" }
+    }
 
-    /// "HH:MM" → seconds from day start (06:00–24:00 accepted by the caller's checks).
+    public static func hhmm(_ s: Double) -> String { String(format: "%02d:%02d", Int(s) / 3600, Int(s) % 3600 / 60) }
+
+    /// "HH:MM" → seconds from the plan date's midnight. Hours 0–47 (past 24 = the next date's small hours).
     public static func seconds(_ s: String) -> Double? {
         let p = s.split(separator: ":")
-        guard p.count == 2, let h = Int(p[0]), let m = Int(p[1]), (0...24).contains(h), (0..<60).contains(m), h < 24 || m == 0 else { return nil }
+        guard p.count == 2, let h = Int(p[0]), let m = Int(p[1]), (0..<48).contains(h), (0..<60).contains(m) else { return nil }
         return Double(h * 3600 + m * 60)
     }
 
-    public static func validate(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval]) -> [String] {
+    /// The user is already up in a newer period than the one a run reviewed (a catch-up, a late or backfill run): the
+    /// plan is for the rest of that period, not for the one after the next sleep.
+    public static func plansCurrent(state: SecretaryState?, runPeriodStart: Date?) -> Bool {
+        guard let s = state, let r = runPeriodStart, !s.period.isCalendar else { return false }
+        return s.presence != .asleep && s.period.start > r
+    }
+
+    /// Which period a review's plan is for (its label and the midnight its HH:MM count from) and its window.
+    public struct Target: Sendable, Equatable { public var day: String; public var t0: Double; public var rules: Rules; public var current: Bool }
+
+    /// `next`: the label/midnight to use when there is no rhythm to go by (the calendar date after the run's day).
+    public static func target(now: Date, state: SecretaryState?, runPeriodStart: Date, baselineMin: Int, waking: Bool,
+                              next: (day: String, t0: Double)) -> Target {
+        if waking, plansCurrent(state: state, runPeriodStart: runPeriodStart), let s = state {
+            let from = max(now, s.period.start)
+            let t0 = TodayReader.dayStart(for: from).unix
+            return Target(day: s.period.day, t0: t0, rules: rules(t0: t0, now: now, state: s, baselineMin: baselineMin, runPeriodStart: runPeriodStart),
+                          current: true)
+        }
+        let (day, t0): (String, Double) = {
+            if waking, let w = state?.expectedWake, w > now { return (DayKey.string(for: w), TodayReader.dayStart(for: w).unix) }
+            return next
+        }()
+        return Target(day: day, t0: t0, rules: rules(t0: t0, now: now, state: state, baselineMin: baselineMin, runPeriodStart: runPeriodStart),
+                      current: false)
+    }
+
+    /// The window for planning the next day: from max(now, expected wake) to the expected sleep (medians of recent days).
+    /// Without enough history: from max(now, 06:00 of the plan date) for 18 h. When the user is already up in a newer
+    /// period than `runPeriodStart` (see `plansCurrent`): from max(now, that period's wake) to its expected sleep.
+    public static func rules(t0: Double, now: Date, state: SecretaryState?, baselineMin: Int, runPeriodStart: Date? = nil) -> Rules {
+        if let s = state, plansCurrent(state: s, runPeriodStart: runPeriodStart) {
+            let start = max(now.unix, s.period.start.unix)
+            var end = s.expectedSleep?.unix ?? s.medianAwake.map { s.period.start.unix + $0 } ?? s.period.start.unix + 16 * 3600
+            // Up later than usual: at least 2 h ahead.
+            end = min(max(end, start + 2 * 3600), t0 + 47 * 3600)
+            return Rules(t0: t0, windowStart: start, windowEnd: end, maxFocusBlock: Double(baselineMin) * 60)
+        }
+        let fallbackStart = max(now.unix, t0 + 6 * 3600)
+        var start = fallbackStart, end = t0 + 24 * 3600
+        if let s = state, let awake = s.medianAwake {
+            if let w = s.expectedWake?.unix {
+                start = max(now.unix, w)
+                end = w + awake
+            }
+        }
+        end = min(end, t0 + 47 * 3600)
+        if end - start < 3600 { start = fallbackStart; end = max(t0 + 24 * 3600, fallbackStart + 6 * 3600) }
+        return Rules(t0: t0, windowStart: start, windowEnd: end, maxFocusBlock: Double(baselineMin) * 60)
+    }
+
+    public static func validate(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval], rules r: Rules) -> [String] {
         var problems: [String] = []
         var kept: [(Double, Double, String)] = []
+        var deep = 0.0
         for b in blocks {
             let tag = "\(b.start)–\(b.end)「\(b.title)」"
             guard let a = seconds(b.start), let e = seconds(b.end) else { problems.append("\(tag) 时间格式不对"); continue }
-            if a < 6 * 3600 { problems.append("\(tag) 早于 06:00") }
+            if r.t0 + a < r.windowStart - 59 { problems.append("\(tag) 早于可排的起点 \(hhmm(r.windowStart - r.t0))（现在或预计醒来）") }
+            if r.t0 + e > r.windowEnd + 59 { problems.append("\(tag) 晚于预计入睡 \(hhmm(r.windowEnd - r.t0))") }
             if e - a < 15 * 60 { problems.append("\(tag) 不足 15 分钟或结束早于开始") }
             if !active.contains(b.sphere_id) { problems.append("\(tag) 的 sphere_id 不是活跃工作线") }
             if let o = kept.first(where: { $0.0 < e && a < $0.1 }) { problems.append("\(tag) 和 \(o.2) 重叠") }
             if fixed.contains(where: { $0.start < e && a < $0.end }) { problems.append("\(tag) 和已固定的块重叠") }
+            if b.is_focus, e - a > r.maxFocusBlock + 59 { problems.append("\(tag) 专注 \(Int((e - a) / 60)) 分钟，超过用户的单块上限 \(Int(r.maxFocusBlock / 60)) 分钟") }
+            if b.is_focus { deep += max(0, e - a) }
             kept.append((a, e, tag))
         }
-        let focus = blocks.filter(\.is_focus).count
-        if focus > maxFocus { problems.append("专注块 \(focus) 个，超过上限 \(maxFocus)") }
-        let total = kept.reduce(0) { $0 + max(0, $1.1 - $1.0) }
-        if total > maxTotalSeconds { problems.append("计划总时长 \(Int(total / 3600)) 小时，超过 9 小时") }
+        if deep > r.maxDeep + 59 { problems.append("深度专注合计 \(String(format: "%.1f", deep / 3600)) 小时，超过 \(Int(r.maxDeep / 3600)) 小时") }
         return problems
     }
 
-    /// Last resort after the retry: keep only blocks that pass on their own, in order, without overlaps.
-    public static func sanitize(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval]) -> [DaydreamPlan.Block] {
+    /// Last resort after the retry: keep blocks that pass on their own, in order, without overlaps. A focus block
+    /// over the personal limit, or past the day's deep-focus total, stays as shallow work.
+    public static func sanitize(_ blocks: [DaydreamPlan.Block], active: Set<String>, fixed: [TodayReader.Interval], rules r: Rules) -> [DaydreamPlan.Block] {
         var out: [DaydreamPlan.Block] = []
-        var total = 0.0
+        var deep = 0.0
         for b in blocks {
-            guard let a = seconds(b.start), let e = seconds(b.end), a >= 6 * 3600, e - a >= 15 * 60, active.contains(b.sphere_id),
+            guard let a = seconds(b.start), let e = seconds(b.end), r.t0 + a >= r.windowStart - 59, r.t0 + e <= r.windowEnd + 59,
+                  e - a >= 15 * 60, active.contains(b.sphere_id),
                   !fixed.contains(where: { $0.start < e && a < $0.end }),
-                  !out.contains(where: { seconds($0.start)! < e && a < seconds($0.end)! }),
-                  total + e - a <= maxTotalSeconds else { continue }
+                  !out.contains(where: { seconds($0.start)! < e && a < seconds($0.end)! }) else { continue }
             var c = b
-            if c.is_focus, out.filter(\.is_focus).count >= maxFocus { c.is_focus = false }
-            out.append(c); total += e - a
+            if c.is_focus, e - a > r.maxFocusBlock + 59 || deep + e - a > r.maxDeep + 59 { c.is_focus = false }
+            if c.is_focus { deep += e - a }
+            out.append(c)
         }
         return out
     }
@@ -543,6 +746,8 @@ public struct PlanStepOutput: Codable, Sendable {
     public var output: DaydreamPlan.Output?
     public var final: [DaydreamPlan.Block]
     public var trace: String
+    /// The date the plan's clock times count from (the next waking period's wake date). Optional: older runs.
+    public var planDay: String? = nil
 }
 
 public struct MorningReport: Codable, Sendable, Equatable {
@@ -578,6 +783,9 @@ public struct MorningReport: Codable, Sendable, Equatable {
     public var archiveDir: String?
     /// "Is this line over?" questions raised tonight (answered in the widget). nil in reports before v2.
     public var lineChecks: [String]? = nil
+    /// "waking" when the reviewed day was a waking period; nil = an older report about a calendar day (not re-run).
+    public var dayKind: String? = nil
+    public var isCalendarDay: Bool { dayKind != "waking" }
 }
 
 // MARK: - The step job
@@ -599,7 +807,17 @@ public struct DaydreamStepJob: JobHandler {
         try await queue.enqueue(kind: kind, priority: .daydream, payload: try JSON.string(p), needsLLM: p.step.needsLLM, maxAttempts: 2)
     }
 
-    struct Run: Sendable { var id: String; var day: String; var trigger: String; var d0: Double; var end: Double; var startedAt: Double; var status: String }
+    struct Run: Sendable {
+        var id: String; var day: String; var trigger: String; var d0: Double; var end: Double; var startedAt: Double; var status: String
+        /// The day this run covers, as recorded when it started (later boundary moves don't change a run).
+        var period: DayPeriod { DayPeriod(day: day, start: Date(timeIntervalSince1970: d0), end: Date(timeIntervalSince1970: end)) }
+        /// Midnight of the calendar date after the run's day: plans are still written in that date's HH:MM (P6 moves
+        /// them to the next waking period). Equals d0 + 24 h in calendar mode.
+        var nextDate: (day: String, t0: Double) {
+            let d = WakingPeriods.nextDay(day)
+            return (d, TodayReader.dayStart(for: WakingPeriods.noon(of: d) ?? Date(timeIntervalSince1970: d0 + 86_400 + 3600)).unix)
+        }
+    }
 
     public func handle(_ job: Job) async throws -> String? {
         let p = try JSON.decode(Payload.self, job.payload)
@@ -707,7 +925,8 @@ public struct DaydreamStepJob: JobHandler {
         let input = SubtitleAttribution.Input(
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
-            previous: previous, hints: hints, profile: facts)
+            previous: previous, hints: hints, profile: facts,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: lines.map(\.end).max()!)).promptBlock(.brief) })
         let result = try await runner.run(DaydreamAttribution(part: p.chunk + 1, parts: parts), input, jobID: jobID)
         let n = try await SubtitleAttributionJob.apply(result.output, callID: result.callID, batchID: batchID, lines: lines,
                                                        range: (lines[0].start, lines.map(\.end).max()!), spheres: spheres,
@@ -719,9 +938,9 @@ public struct DaydreamStepJob: JobHandler {
     // MARK: reconcile (local)
 
     func reconcile(run: Run) async throws -> Reconciliation {
-        let d0 = run.d0, d1 = run.d0 + 86_400
+        let d0 = run.d0, d1 = run.end
         let r = try await db.writer.write { db -> Reconciliation in
-            let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: min(run.end, d1 - 1)))
+            let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: d1 - 1), period: run.period)
             let spheres = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0) })
             func name(_ sid: String?) -> String { sid == Leisure.id ? Leisure.name : sid.flatMap { spheres[$0]?.name } ?? "未归线" }
             let rows = snap.perSphere.map { sid, s in
@@ -773,9 +992,10 @@ public struct DaydreamStepJob: JobHandler {
                 gaps: gaps, hourly: hourlyLines, streaks: streaks, timeline: Array(timeline.prefix(200)),
                 segments: segCount, shots_total: shots?["n"] ?? 0, shots_kept: shots?["k"] ?? 0)
 
-            // Recorded values → daily_stats (derived layer, producer daydream).
-            let d = Derivation(kind: "daily_stats", producer: .daydream, promptVersion: "daily_stats.v1", scopeStart: d0, scopeEnd: d1,
-                               note: "daydream:\(run.id)")
+            // Recorded values → daily_stats (derived layer, producer daydream), labelled by what "a day" was.
+            let waking = try WakingPeriods.mode(db) == .waking && !run.period.isCalendar
+            let d = Derivation(kind: "daily_stats", producer: .daydream, promptVersion: Self.statsVersion(waking: waking),
+                               scopeStart: d0, scopeEnd: d1, note: "daydream:\(run.id)")
             try d.insert(db)
             func stat(_ sid: String?, _ metric: String, _ v: Double) throws {
                 try db.execute(sql: "INSERT INTO daily_stats (id, derivation_id, day, sphere_id, metric, value) VALUES (?,?,?,?,?,?)",
@@ -798,18 +1018,47 @@ public struct DaydreamStepJob: JobHandler {
 
     static let maxShots = 6
 
+    /// daily_stats version for a day: waking periods (`daily_stats.v2(waking)`, as the recompute writes) or calendar days.
+    static func statsVersion(waking: Bool) -> String { waking ? DayRecompute.statsVersion : "daily_stats.v1" }
+
+    /// Earlier days' recorded values (latest stats per day, 14 days), only those of the active "day" kind: a calendar
+    /// day and a waking period with the same label are different spans and are never mixed.
+    static func history(_ db: Database, before day: String, waking: Bool, names: [String: String]) throws -> [String] {
+        let version = statsVersion(waking: waking)
+        var history: [String] = []
+        let days = try String.fetchAll(db, sql: """
+            SELECT DISTINCT s.day FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
+            WHERE s.day < ? AND d.prompt_version = ? ORDER BY s.day DESC LIMIT 14
+            """, arguments: [day, version])
+        for day in days.reversed() {
+            guard let did = try String.fetchOne(db, sql: """
+                SELECT s.derivation_id FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
+                WHERE s.day = ? AND d.prompt_version = ? ORDER BY d.created_at DESC LIMIT 1
+                """, arguments: [day, version]) else { continue }
+            var per: [String: [String: Double]] = [:]
+            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, metric, value FROM daily_stats WHERE derivation_id = ?", arguments: [did]) {
+                per[(r["sphere_id"] as String?) ?? "", default: [:]][r["metric"]] = r["value"]
+            }
+            let parts = per.filter { !$0.key.isEmpty }.sorted { ($0.value["actual_seconds"] ?? 0) > ($1.value["actual_seconds"] ?? 0) }.map { sid, m in
+                "\(names[sid] ?? "?") 计划 \(Int((m["planned_seconds"] ?? 0) / 60))m 实际 \(Int((m["actual_seconds"] ?? 0) / 60))m 最长 \(Int((m["longest_run_seconds"] ?? 0) / 60))m 切走 \(Int(m["switch_aways"] ?? 0))"
+            }
+            history.append("\(day)：在电脑前 \(Int((per[""]?["at_computer_seconds"] ?? 0) / 60))m；" + parts.joined(separator: "；"))
+        }
+        return history
+    }
+
     func review(run: Run, jobID: Int64) async throws -> (String, [String], String) {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let d0 = run.d0
         struct Gathered: Sendable {
             var spheres: [DaydreamReview.SphereRef]; var keyframes: [String]; var pasted: [String]; var facts: [DaydreamReview.FactRef]
-            var history: [String]; var answers: [String]; var shots: [(ShotRow, String)]
+            var history: [String]; var answers: [String]; var shots: [(ShotRow, String)]; var todos: [String]
         }
         let g = try await db.writer.read { db -> Gathered in
             let all = try Sphere.fetchAll(db)
             let names = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
             var next: [String: String] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
+            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
                 next[r["sphere_id"]] = r["text"]
             }
             let seen = Set(recon.rows.map(\.sphere_id))
@@ -837,28 +1086,14 @@ public struct DaydreamStepJob: JobHandler {
                 DaydreamReview.FactRef(id: $0["id"], statement: $0["statement"], confidence: $0["confidence"],
                                        evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count)
             }
-            // History: latest daydream daily_stats per earlier day (14 days).
-            var history: [String] = []
-            let days = try String.fetchAll(db, sql: "SELECT DISTINCT day FROM daily_stats WHERE day < ? ORDER BY day DESC LIMIT 14", arguments: [run.day])
-            for day in days.reversed() {
-                guard let did = try String.fetchOne(db, sql: """
-                    SELECT s.derivation_id FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id WHERE s.day = ? ORDER BY d.created_at DESC LIMIT 1
-                    """, arguments: [day]) else { continue }
-                var per: [String: [String: Double]] = [:]
-                for r in try Row.fetchAll(db, sql: "SELECT sphere_id, metric, value FROM daily_stats WHERE derivation_id = ?", arguments: [did]) {
-                    per[(r["sphere_id"] as String?) ?? "", default: [:]][r["metric"]] = r["value"]
-                }
-                let parts = per.filter { !$0.key.isEmpty }.sorted { ($0.value["actual_seconds"] ?? 0) > ($1.value["actual_seconds"] ?? 0) }.map { sid, m in
-                    "\(names[sid] ?? "?") 计划 \(Int((m["planned_seconds"] ?? 0) / 60))m 实际 \(Int((m["actual_seconds"] ?? 0) / 60))m 最长 \(Int((m["longest_run_seconds"] ?? 0) / 60))m 切走 \(Int(m["switch_aways"] ?? 0))"
-                }
-                history.append("\(day)：在电脑前 \(Int((per[""]?["at_computer_seconds"] ?? 0) / 60))m；" + parts.joined(separator: "；"))
-            }
+            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names)
+            let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
             let answers = try Row.fetchAll(db, sql: """
                 SELECT a.question, a.answer, r.day FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id ORDER BY a.created_at DESC LIMIT 10
                 """).map { "\($0["day"] as String? ?? "")「\($0["question"] as String? ?? "")」→ \($0["answer"] as String? ?? "")" }
             // Representative screenshots: per sphere with ≥ 10 min, frames from the middle of its longest streaks.
             var shots: [(ShotRow, String)] = []
-            let streaksBySphere = Dictionary(grouping: try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: min(run.end, d0 + 86_399))).streaks, by: \.sphereId)
+            let streaksBySphere = Dictionary(grouping: try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: run.end - 1), period: run.period).streaks, by: \.sphereId)
             for row in recon.rows where row.actual_min >= 10 && row.sphere_id != Leisure.id {
                 let longest = (streaksBySphere[row.sphere_id] ?? []).sorted { $0.end.timeIntervalSince($0.start) > $1.end.timeIntervalSince($1.start) }.prefix(2)
                 for s in longest {
@@ -869,7 +1104,7 @@ public struct DaydreamStepJob: JobHandler {
                 if shots.count >= Self.maxShots { break }
             }
             return Gathered(spheres: spheres, keyframes: keyframes, pasted: pasted, facts: facts, history: history, answers: answers,
-                            shots: Array(shots.prefix(Self.maxShots)))
+                            shots: Array(shots.prefix(Self.maxShots)), todos: todos)
         }
         var shotRefs: [DaydreamReview.ShotRef] = [], paths: [String] = [], shotIDs: [String] = []
         for (s, sphere) in g.shots {
@@ -882,7 +1117,9 @@ public struct DaydreamStepJob: JobHandler {
         }
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
                                          facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs,
-                                         imagePaths: runner.textOnly ? [] : paths)   // text-only: the S refs keep their OCR
+                                         imagePaths: runner.textOnly ? [] : paths,   // text-only: the S refs keep their OCR
+                                         secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: run.end)).promptBlock(.full) },
+                                         todos: g.todos)
         let result = try await runner.run(DaydreamReview(), input, jobID: jobID)
         let out = result.output
         let refs = Dictionary(uniqueKeysWithValues: recon.timeline.map { ($0.ref, $0.run_id) })
@@ -891,7 +1128,7 @@ public struct DaydreamStepJob: JobHandler {
         let ids = shotIDs
         let (trace, newIDs) = try await db.writer.write { db -> ([String], [String]) in
             let d = Derivation(kind: "profile", producer: .daydream, promptVersion: DaydreamReview.promptVersion, llmCallId: result.callID,
-                               scopeStart: d0, scopeEnd: d0 + 86_400, note: "daydream:\(run.id)")
+                               scopeStart: d0, scopeEnd: run.end, note: "daydream:\(run.id)")
             try d.insert(db)
             // Evidence → raw layer: R refs → the run's activity segments (+ the run row), S refs → screenshots.
             func evidence(_ refList: [String]) throws -> [[String: String]] {
@@ -942,24 +1179,35 @@ public struct DaydreamStepJob: JobHandler {
     func plan(run: Run, jobID: Int64) async throws -> (String, [String], String) {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let rev = try await stepOutput(ReviewStepOutput.self, run: run, step: DaydreamStep.review.rawValue)
-        let t0 = run.d0 + 86_400
-        let tomorrow = DayKey.string(for: Date(timeIntervalSince1970: t0 + 3600))
-        let (spheres, facts, fixed, deadlines) = try await db.writer.read { db in
+        // Plan the next waking period: from the expected wake (asleep: when they fell asleep + their usual sleep;
+        // still up: expected sleep + usual sleep), for their usual waking length. Without a rhythm yet: the next date.
+        let planNow = Date(timeIntervalSince1970: run.startedAt)
+        let (state, baseline, waking) = try await db.writer.read { db in
+            (try? SecretaryState.compute(db, now: planNow), (try? FocusBaseline.compute(db, now: planNow)) ?? FocusBaseline.defaultMinutes,
+             try WakingPeriods.mode(db) == .waking)
+        }
+        // Already up in a newer period (catch-up after waking, a late or backfill run): the rest of that period.
+        let target = PlanCheck.target(now: planNow, state: state, runPeriodStart: run.period.start, baselineMin: baseline,
+                                      waking: waking, next: run.nextDate)
+        let (tomorrow, t0, rules) = (target.day, target.t0, target.rules)
+        let (spheres, todos, facts, fixed, deadlines) = try await db.writer.read { db in
+            // Every open to-do: on an active line, or without a line ("" below). A to-do of a line that isn't active
+            // waits with its line.
             var open: [String: [DaydreamPlan.StepRef]] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
-                open[r["sphere_id"], default: []].append(.init(id: r["id"], text: r["text"]))
+            for r in try Row.fetchAll(db, sql: """
+                SELECT id, sphere_id, text, estimate_min, when_hint, hint_by FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL ORDER BY created_at
+                """) {
+                open[(r["sphere_id"] as String?) ?? "", default: []].append(.init(id: r["id"], text: r["text"], estimate_min: r["estimate_min"],
+                                                                                  when_hint: r["when_hint"], user_said: (r["hint_by"] as String?) == "user"))
             }
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
                 .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, open_steps: open[$0.id] ?? []) }
+            let todos = Array((open[""] ?? []).prefix(30))
             let facts = try String.fetchAll(db, sql: "SELECT statement || '（置信度 ' || printf('%.2f', confidence) || '）' FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
             var fixed: [(Double, Double, String)] = []
-            if let did = try String.fetchOne(db, sql: """
-                SELECT d.id FROM derivations d WHERE d.kind = 'plan' AND d.producer = 'user'
-                  AND EXISTS (SELECT 1 FROM plan_blocks p WHERE p.derivation_id = d.id AND p.day = ?) ORDER BY d.created_at DESC LIMIT 1
-                """, arguments: [tomorrow]) {
-                fixed = try Row.fetchAll(db, sql: "SELECT start_at, end_at, title FROM plan_blocks WHERE derivation_id = ? AND day = ?", arguments: [did, tomorrow])
-                    .map { ($0["start_at"], $0["end_at"], $0["title"] ?? "") }
-            }
+            // The user's own blocks in that window (by time, not by day label).
+            fixed = try TodayReader.planRows(db, from: rules.windowStart, to: rules.windowEnd).filter { ($0["source"] as String) == "user" }
+                .map { ($0["start_at"], $0["end_at"], $0["title"] ?? "") }
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "MM-dd HH:mm"
             let names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
@@ -970,53 +1218,58 @@ public struct DaydreamStepJob: JobHandler {
                 let line = (r["sphere_id"] as String?).flatMap { names[$0] }.map { "（线：\($0)）" } ?? ""
                 return "\(f.string(from: Date(timeIntervalSince1970: r["due_at"]))) \((r["kind"] as String) == "deadline" ? "截止" : "提醒")：\(r["text"] as String)\(line)"
             }
-            return (spheres, facts, fixed, deadlines)
+            return (spheres, todos, facts, fixed, deadlines)
         }
-        guard !spheres.isEmpty else {
-            let o = PlanStepOutput(skipped: "没有活跃工作线", versions: 0, problems: [], output: nil, final: [], trace: "明日计划：没有活跃工作线，跳过")
+        guard !spheres.isEmpty || !todos.isEmpty else {
+            let o = PlanStepOutput(skipped: "没有活跃工作线和待办", versions: 0, problems: [], output: nil, final: [], trace: "下一天的计划：没有活跃工作线和待办，跳过")
             return (try JSON.string(o), [], "skipped")
         }
-        let active = Set(spheres.map(\.id))
-        let stepsOf = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, Set($0.open_steps.map(\.id))) })
+        // "" is "no line": only for a block that does a lineless to-do.
+        let active = Set(spheres.map(\.id)).union(todos.isEmpty ? [] : [""])
+        var stepsOf = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, Set($0.open_steps.map(\.id))) })
+        stepsOf[""] = Set(todos.map(\.id))
         let fixedIv = fixed.map { TodayReader.Interval($0.0 - t0, $0.1 - t0) }
         var input = DaydreamPlan.Input(
             today: run.day, tomorrow: tomorrow, spheres: spheres, reconciliation: recon.rows, hourly: recon.hourly,
             notes: rev.review.notes_for_planner, patterns: rev.review.patterns.map(\.statement), facts: facts,
-            fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil)
+            fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil,
+            window: rules.windowText, focusMaxMin: baseline, secretary: state?.promptBlock(.full), todos: todos)
         var calls: [String] = [], problemsLog: [[String]] = []
         var result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
         calls.append(result.callID)
-        var problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv)
+        var problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv, rules: rules)
         problemsLog.append(problems)
-        var trace = "生成明日计划 v1 → 自检" + (problems.isEmpty ? "通过" : "：\(problems.joined(separator: "；"))")
+        var trace = "生成计划 v1 → 自检" + (problems.isEmpty ? "通过" : "：\(problems.joined(separator: "；"))")
         if !problems.isEmpty {
             input.problems = problems; input.previousAttempt = result.output.blocks
             result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
             calls.append(result.callID)
-            problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv)
+            problems = PlanCheck.validate(result.output.blocks, active: active, fixed: fixedIv, rules: rules)
             problemsLog.append(problems)
             trace += " → v2" + (problems.isEmpty ? " 自检通过" : "（仍有问题，丢弃不合格的块）")
         }
         // A step id the model made up (or from another line) just unlinks the block; it stays a plain time box.
-        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv)).map { b in
+        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv, rules: rules)).compactMap { b -> DaydreamPlan.Block? in
             var b = b
             if let s = b.next_step_id, stepsOf[b.sphere_id]?.contains(s) != true { b.next_step_id = nil }
-            return b
+            // A block with no line is only for a lineless to-do.
+            return b.sphere_id.isEmpty && b.next_step_id == nil ? nil : b
         }
         let callID = result.callID
         try await db.writer.write { db in
             let d = Derivation(kind: "plan", producer: .daydream, promptVersion: DaydreamPlan.promptVersion, llmCallId: callID,
-                               scopeStart: t0, scopeEnd: t0 + 86_400, note: "daydream:\(run.id)")
+                               scopeStart: rules.windowStart, scopeEnd: rules.windowEnd, note: "daydream:\(run.id)")
             try d.insert(db)
             for b in final {
                 try db.execute(sql: """
                     INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
                     VALUES (?,?,?,?,?,?,'daydream',?,?,?)
                     """, arguments: [IDs.new(), d.id, tomorrow, t0 + PlanCheck.seconds(b.start)!, t0 + PlanCheck.seconds(b.end)!,
-                                     b.sphere_id, b.title, b.is_focus, b.next_step_id])
+                                     b.sphere_id.isEmpty ? nil : b.sphere_id, b.title, b.is_focus, b.next_step_id])
             }
         }
-        let o = PlanStepOutput(skipped: nil, versions: calls.count, problems: problemsLog, output: result.output, final: final, trace: trace)
+        var o = PlanStepOutput(skipped: nil, versions: calls.count, problems: problemsLog, output: result.output, final: final, trace: trace)
+        o.planDay = tomorrow
         return (try JSON.string(o), calls, "\(final.count) blocks, v\(calls.count)")
     }
 
@@ -1026,8 +1279,7 @@ public struct DaydreamStepJob: JobHandler {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let rev = try await stepOutput(ReviewStepOutput.self, run: run, step: DaydreamStep.review.rawValue)
         let plan = try await stepOutput(PlanStepOutput.self, run: run, step: DaydreamStep.plan.rawValue)
-        let t0 = run.d0 + 86_400
-        let tomorrow = DayKey.string(for: Date(timeIntervalSince1970: t0 + 3600))
+        let tomorrow = plan.planDay ?? run.nextDate.day
         let reportID = try await db.writer.write { db -> String in
             let names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
             let steps = try Row.fetchAll(db, sql: "SELECT step, llm_call_ids FROM daydream_steps WHERE run_id = ? ORDER BY created_at", arguments: [run.id])
@@ -1055,14 +1307,14 @@ public struct DaydreamStepJob: JobHandler {
             let total = calls.reduce(0) { $0 + $1.seconds }
             trace.append("调用 codex \(calls.count) 次（\(Set(calls.map(\.model)).sorted().joined(separator: "、"))），合计 \(Int(total) / 60) 分 \(Int(total) % 60) 秒；输入输出完整存档")
 
-            let rep = MorningReport(
+            var rep = MorningReport(
                 runID: run.id, day: run.day, tomorrow: tomorrow, trigger: run.trigger, generatedAt: Date().unix,
                 rows: recon.rows.map { .init(name: $0.name, status: $0.status, planned_min: $0.planned_min, actual_min: $0.actual_min,
                                              longest_min: $0.longest_min, switch_aways: $0.switch_aways) },
                 atComputerMin: recon.at_computer_min, longestMin: recon.longest_min, switches: recon.switches,
                 unattributedMin: recon.unattributed_min, mismatch: rev.review.mismatch, patterns: rev.review.patterns,
                 adjustments: plan.output?.adjustments ?? [],
-                plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: names[$0.sphere_id] ?? "?", title: $0.title, is_focus: $0.is_focus) },
+                plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: $0.sphere_id.isEmpty ? "未归线" : names[$0.sphere_id] ?? "?", title: $0.title, is_focus: $0.is_focus) },
                 suggestions: rev.review.suggestions.map(\.text), question: rev.review.question, trace: trace, calls: calls,
                 wallSeconds: Date().unix - run.startedAt, archiveDir: archive,
                 lineChecks: try Row.fetchAll(db, sql: """
@@ -1071,8 +1323,9 @@ public struct DaydreamStepJob: JobHandler {
                         ($0["kind"] as String) == "maybe_done" ? "「\($0["name"] as String)」看起来已经完成了？（\($0["evidence"] as String)）"
                             : "「\($0["name"] as String)」\($0["evidence"] as String)，还在进行吗？"
                     })
+            if try WakingPeriods.mode(db) == .waking, !run.period.isCalendar { rep.dayKind = "waking" }
             let d = Derivation(kind: "daydream_report", producer: .daydream, promptVersion: "morning_report.v1",
-                               scopeStart: run.d0, scopeEnd: run.d0 + 86_400, note: "daydream:\(run.id)")
+                               scopeStart: run.d0, scopeEnd: run.end, note: "daydream:\(run.id)")
             try d.insert(db)
             let id = IDs.new()
             try db.execute(sql: "INSERT INTO daydream_reports (id, day, derivation_id, created_at, report_json) VALUES (?,?,?,?,?)",

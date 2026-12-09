@@ -89,7 +89,7 @@ struct ReportView: View {
     private func header(_ r: MorningReport) -> some View {
         VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("\(Self.md(r.day)) 复盘").font(Theme.font(.display, .bold)).foregroundStyle(Theme.ink)
+                Text("\(Self.md(r.day)) 复盘" + (r.isCalendarDay ? "（按日历日）" : "")).font(Theme.font(.display, .bold)).foregroundStyle(Theme.ink)
                 Text("生成于 \(Fmt.hm(Date(timeIntervalSince1970: r.generatedAt))) · 用时 \(Int(r.wallSeconds) / 60) 分 \(Int(r.wallSeconds) % 60) 秒 · \(r.trigger == "auto" ? "自动" : "手动")")
                     .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
             }
@@ -131,14 +131,23 @@ struct ReportView: View {
         }
     }
 
+    /// "25:30" (the plan's clock past midnight) → "次日 01:30".
+    static func clock(_ s: String) -> String {
+        guard let sec = PlanCheck.seconds(s), sec >= 86_400 else { return s }
+        return "次日 " + PlanCheck.hhmm(sec - 86_400)
+    }
+
     private func tomorrow(_ r: MorningReport) -> some View {
         Block("\(Self.md(r.tomorrow)) 的计划", note: "已写进时间轴；你改过的块不会被覆盖") {
             VStack(alignment: .leading, spacing: Space.s3) {
                 if !r.plan.isEmpty {
+                    // Past midnight a time reads "次日 01:30": the column widens so it stays on one line.
+                    let timeW: CGFloat = r.plan.contains { Self.clock($0.start).hasPrefix("次日") || Self.clock($0.end).hasPrefix("次日") } ? 176 : 100
                     VStack(spacing: 0) {
                         ForEach(Array(r.plan.enumerated()), id: \.offset) { i, b in
                             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-                                Text("\(b.start)–\(b.end)").font(Theme.num(.body)).foregroundStyle(Theme.dim).frame(width: 92, alignment: .leading)
+                                Text("\(Self.clock(b.start))–\(Self.clock(b.end))").font(Theme.num(.body)).foregroundStyle(Theme.dim)
+                                    .lineLimit(1).frame(width: timeW, alignment: .leading)
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     HStack(spacing: Space.s2) {
                                         Text(b.sphere).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink)

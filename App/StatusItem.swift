@@ -98,6 +98,10 @@ struct StatusMenu: View {
                 Button { Task { await model.refresh(); await model.refreshCounts() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).help("刷新")
             }
+            // What the secretary thinks right now (computed here from the record; no AI call).
+            if let s = model.secretarySummary {
+                Text(s).font(Theme.font(.caption)).foregroundStyle(.secondary).lineLimit(2)
+            }
             HStack(spacing: Space.s2) {
                 StatePill(on: !model.recordingPaused, onText: "记录中", offText: "记录已暂停", isOn: Binding(
                     get: { !model.recordingPaused }, set: { model.recordingPaused = !$0 }))
@@ -242,10 +246,31 @@ struct StatusMenu: View {
 
     @ViewBuilder private var daydreamSettings: some View {
         Row("自动日梦") { Toggle("", isOn: $model.ddEnabled).labelsHidden() }
-        Row("最早开始") { Stepper("\(model.ddAfterHour):00", value: $model.ddAfterHour, in: 18...23).monospacedDigit() }
+        Row("一天按", help: "清醒期：醒来到入睡算一天；日历日：0 点切分（回退用）") {
+            Picker("", selection: $model.dayBoundary) { Text("清醒期").tag(DayBoundaryMode.waking); Text("日历日").tag(DayBoundaryMode.calendar) }
+                .labelsHidden().fixedSize()
+        }
+        Row("离开多久算睡觉", help: "离开电脑这么久就当作睡了，用来切分一天") {
+            Stepper("\(Fmt.hours(Double(model.minSleepMinutes) * 60))", value: $model.minSleepMinutes, in: 60...360, step: 30).monospacedDigit()
+        }
+        Row("睡醒后提醒", help: "「睡醒后提醒我…」在醒来、回到电脑前这么久之后才提醒（刚醒时不打扰）") {
+            Stepper("在电脑前 \(model.afterWakeMinutes) 分钟后", value: $model.afterWakeMinutes, in: ReminderPolicy.afterWakeRange, step: 5).monospacedDigit()
+        }
+        if model.dayBoundary == .waking {
+            Row("入睡后复盘", help: "醒着 6 小时以上、离开这么久就开始日梦复盘") {
+                Stepper("离开 \(model.ddSleepAwayMinutes) 分钟", value: $model.ddSleepAwayMinutes, in: 30...240, step: 15).monospacedDigit()
+            }
             .disabled(!model.ddEnabled)
-        Row("离开电脑满") { Stepper("\(model.ddAwayMinutes) 分钟", value: $model.ddAwayMinutes, in: 15...120, step: 15).monospacedDigit() }
+            Row("说了去睡后", help: "说了要去睡觉、又离开电脑这么久，也开始复盘") {
+                Stepper("离开 \(model.ddAwayMinutes) 分钟", value: $model.ddAwayMinutes, in: 15...120, step: 15).monospacedDigit()
+            }
             .disabled(!model.ddEnabled)
+        } else {
+            Row("最早开始") { Stepper("\(model.ddAfterHour):00", value: $model.ddAfterHour, in: 18...23).monospacedDigit() }
+                .disabled(!model.ddEnabled)
+            Row("离开电脑满") { Stepper("\(model.ddAwayMinutes) 分钟", value: $model.ddAwayMinutes, in: 15...120, step: 15).monospacedDigit() }
+                .disabled(!model.ddEnabled)
+        }
     }
 }
 

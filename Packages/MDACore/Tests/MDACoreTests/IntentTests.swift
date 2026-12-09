@@ -38,8 +38,9 @@ import Testing
         try await QuickTidyJob.apply(out, callID: "c", entries: [note, todo, pref, q, log], spheres: [agentic], db: db)
 
         let snap = try await db.writer.read { try TodayReader.snapshot($0, now: now) }
-        // Only things to keep that have no line wait in the inbox.
-        #expect(Set(snap.inbox.map(\.id)) == [note.id, todo.id])
+        // Only things to keep that have no line wait in the inbox; a to-do is on the to-do list with or without a line.
+        #expect(Set(snap.inbox.map(\.id)) == [note.id])
+        #expect(snap.todos.map(\.text) == ["回完邮件"] && snap.todos[0].sphereId == nil)
         #expect(snap.upcoming.map(\.kind).sorted() == ["deadline", "remind"])
         #expect(try await db.writer.read { try String.fetchAll($0, sql: "SELECT statement FROM profile_facts") } == ["晚上 22:00 后不排工作"])
         #expect(try await db.writer.read { try String.fetchOne($0, sql: "SELECT answer FROM entry_tidies WHERE entry_id = ?", arguments: [q.id]) } == "没有 Kaggle 的记录。")

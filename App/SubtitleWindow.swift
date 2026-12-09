@@ -40,7 +40,9 @@ struct SubtitleView: View {
     @State private var hideAway = false
     @State private var loading = false
 
-    var dayStart: Date { TodayReader.dayStart(for: model.now()).addingTimeInterval(Double(dayOffset) * 86_400) }
+    @State private var period: DayPeriod?
+    /// Noon of the shown day's label (the wake's date), for the caption.
+    var dayStart: Date { period.flatMap { WakingPeriods.noon(of: $0.day) } ?? model.now() }
     var shown: [SubtitleLogRow] {
         rows.filter { r in
             (!hideAway || !r.isAway) &&
@@ -69,7 +71,7 @@ struct SubtitleView: View {
                     List(shown) { r in
                         // Four columns: time range 88 · duration 48 · 4pt colour bar · text.
                         HStack(alignment: .top, spacing: Space.s2) {
-                            Text("\(Fmt.hm(r.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(.secondary)
+                            Text("\(Self.hm(r.start, rows.first?.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(.secondary)
                                 .frame(width: Self.timeW, alignment: .leading)
                             Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(.tertiary).frame(width: Self.durW, alignment: .trailing)
                             RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : Theme.sphere(r.colorToken)).frame(width: 4)
@@ -109,12 +111,22 @@ struct SubtitleView: View {
     func load() async {
         guard let core = model.core else { return }
         loading = true
-        let d0 = dayStart, now = model.now()
-        rows = (try? await core.db.writer.read { try SubtitleLog.day($0, dayStart: d0, now: now) }) ?? []
+        let off = dayOffset, now = model.now()
+        let loaded = try? await core.db.writer.read { db -> (DayPeriod, [SubtitleLogRow])? in
+            guard let p = try WakingPeriods.period(db, offset: off, from: now) else { return nil }
+            return (p, try SubtitleLog.day(db, period: p, now: now))
+        }
+        if let (p, r) = loaded ?? nil { period = p; rows = r } else { rows = [] }
         loading = false
-        SelfTest.log("subtitle_window loaded day=\(DayKey.string(for: d0)) rows=\(rows.count)")
+        SelfTest.log("subtitle_window loaded day=\(period?.day ?? "-") rows=\(rows.count)")
     }
 
-    static let timeW: CGFloat = 88, durW: CGFloat = 48
+    /// Start time; a line past midnight (a waking period crossing it) carries its date.
+    static func hm(_ d: Date, _ first: Date?) -> String {
+        var c = Calendar(identifier: .gregorian); c.timeZone = Fmt.bj
+        guard let first, !c.isDate(d, inSameDayAs: first) else { return Fmt.hm(d) }
+        return "\(Fmt.md(d)) \(Fmt.hm(d))"
+    }
+    static let timeW: CGFloat = 124, durW: CGFloat = 48
     static func dur(_ s: Double) -> String { s >= 3600 ? String(format: "%dh%02dm", Int(s) / 3600, Int(s) % 3600 / 60) : "\(Int(s) / 60)m\(Int(s) % 60)s" }
 }

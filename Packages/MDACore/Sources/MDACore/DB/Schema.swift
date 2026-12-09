@@ -401,6 +401,98 @@ public enum Schema {
                 CREATE INDEX line_claims_sphere ON line_claims(sphere_id, created_at);
                 """)
         }
+        m.registerMigration("v10_waking_periods") { db in
+            // "A day" = a waking period (wake → next wake). Only frozen periods are stored (the open tail is computed
+            // live from activity_segments); each freeze is one 'waking_periods' derivation (producer rule).
+            try db.execute(sql: """
+                CREATE TABLE waking_periods (
+                    id TEXT PRIMARY KEY,
+                    derivation_id TEXT NOT NULL REFERENCES derivations(id),
+                    day TEXT NOT NULL,                -- label yyyy-MM-dd
+                    start_at REAL NOT NULL,           -- wake
+                    end_at REAL NOT NULL,             -- next wake
+                    sleep_start REAL NOT NULL,        -- when the closing sleep began
+                    fallback INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX waking_periods_start ON waking_periods(start_at);
+                CREATE TRIGGER waking_periods_no_update BEFORE UPDATE ON waking_periods
+                BEGIN SELECT RAISE(ABORT, 'append-only table: waking_periods'); END;
+                CREATE TRIGGER waking_periods_no_delete BEFORE DELETE ON waking_periods
+                BEGIN SELECT RAISE(ABORT, 'append-only table: waking_periods'); END;
+                """)
+        }
+        m.registerMigration("v11_stated_status") { db in
+            // What the user said about their own state (a `log` paste: "要去睡了", "出门，6 点回来"). Append-only; the
+            // expiry is set on this Mac, and whether it still stands is judged against the record when read.
+            try db.execute(sql: """
+                CREATE TABLE stated_status (
+                    id TEXT PRIMARY KEY,
+                    entry_id TEXT REFERENCES entries(id),
+                    derivation_id TEXT REFERENCES derivations(id),
+                    kind TEXT NOT NULL CHECK (kind IN ('sleep','away','busy','doing','back','other')),
+                    text TEXT NOT NULL,
+                    sphere_id TEXT,
+                    said_at REAL NOT NULL,
+                    until_at REAL,
+                    expires_at REAL NOT NULL
+                );
+                CREATE INDEX stated_status_said ON stated_status(said_at);
+                CREATE UNIQUE INDEX stated_status_entry ON stated_status(entry_id);
+                CREATE TRIGGER stated_status_no_update BEFORE UPDATE ON stated_status
+                BEGIN SELECT RAISE(ABORT, 'append-only table: stated_status'); END;
+                CREATE TRIGGER stated_status_no_delete BEFORE DELETE ON stated_status
+                BEGIN SELECT RAISE(ABORT, 'append-only table: stated_status'); END;
+                """)
+        }
+        m.registerMigration("v12_plan_block_acks") { db in
+            // The user said yes to an AI focus block (开始专注) or to a whole plan (saw the morning report that carried it).
+            try db.execute(sql: """
+                CREATE TABLE plan_block_acks (
+                    id TEXT PRIMARY KEY,
+                    block_id TEXT REFERENCES plan_blocks(id),
+                    derivation_id TEXT REFERENCES derivations(id),
+                    kind TEXT NOT NULL CHECK (kind IN ('start','report_seen')),
+                    at REAL NOT NULL,
+                    CHECK (block_id IS NOT NULL OR derivation_id IS NOT NULL)
+                );
+                CREATE UNIQUE INDEX plan_block_acks_block ON plan_block_acks(block_id, kind) WHERE block_id IS NOT NULL;
+                CREATE UNIQUE INDEX plan_block_acks_plan ON plan_block_acks(derivation_id, kind) WHERE derivation_id IS NOT NULL;
+                """)
+        }
+        m.registerMigration("v13_reminder_triggers") { db in
+            // A reminder can hang on a state or event instead of a clock time. Old rows are clock reminders ('at').
+            // due_at stays NOT NULL: for conditional triggers it is when the reminder was made (display/order only).
+            try db.execute(sql: """
+                ALTER TABLE reminders ADD COLUMN trigger TEXT NOT NULL DEFAULT 'at'
+                    CHECK (trigger IN ('at','on_return','after_wake','after_block'));
+                ALTER TABLE reminders ADD COLUMN delay_min INTEGER;
+                ALTER TABLE reminders ADD COLUMN not_before REAL;
+                ALTER TABLE reminders ADD COLUMN block_id TEXT;
+                ALTER TABLE reminders ADD COLUMN held_reason TEXT;
+                """)
+        }
+        m.registerMigration("v14_todo_schedule") { db in
+            // Every open to-do is on the list, with or without a line. The secretary may suggest a time for it
+            // (plan_blocks.suggested + reason); when it can't, when_hint keeps the rough "when" for the next re-plan.
+            // hint_by: 'ai' (from the paste) or 'user' (改时间). dropped_at: the user said 不做.
+            try db.execute(sql: """
+                ALTER TABLE next_steps ADD COLUMN estimate_min INTEGER;
+                ALTER TABLE next_steps ADD COLUMN when_hint TEXT;
+                ALTER TABLE next_steps ADD COLUMN hint_by TEXT;
+                ALTER TABLE next_steps ADD COLUMN hint_at REAL;
+                ALTER TABLE next_steps ADD COLUMN dropped_at REAL;
+                ALTER TABLE plan_blocks ADD COLUMN suggested INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE plan_blocks ADD COLUMN reason TEXT;
+                """)
+        }
+        m.registerMigration("v15_stated_status_retidy") { db in
+            // A re-tidy of an entry states its status again: rows stay append-only, the newest tidy's row is the one
+            // that counts (SecretaryState reads it), so one entry may now have several rows.
+            try db.execute(sql: """
+                DROP INDEX stated_status_entry;
+                CREATE INDEX stated_status_entry ON stated_status(entry_id);
+                """)
+        }
         return m
     }
 }

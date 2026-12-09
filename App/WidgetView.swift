@@ -57,6 +57,7 @@ struct WidgetView: View {
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
             HeaderBand(model: model, snap: snap)
+            if model.viewOffset == 0, let f = snap.pendingFocus, let id = f.blockID { PendingFocusBar(focus: f) { model.startFocus(id) } }
             HStack(spacing: 0) {
                 DayTimeline(model: model, today: snap)
                     .frame(width: WidgetGrid.leftColumn - 1)
@@ -253,7 +254,7 @@ struct RightColumn: View {
             Spacer(minLength: 0)   // the only blank area in the column
             // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
             // has given up rows) so the paste box is never cut.
-            let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && $0.due <= snap.now } : []
+            let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && (model.isDemo ? $0.due <= snap.now : model.dueReminderIDs.contains($0.id)) } : []
             if !due.isEmpty || !snap.checks.isEmpty || !snap.proposed.isEmpty {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: Space.s3) {
@@ -352,7 +353,7 @@ struct DueReminderRow: View {
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("该提醒了（定在 \(Fmt.when(reminder.due, now: now))）" + (model.notificationsAllowed ? "" : " · 系统通知没开，所以显示在这里"))
+                Text("该提醒了（\(reminder.condition ?? "定在 \(Fmt.when(reminder.due, now: now))")）" + (model.notificationsAllowed ? "" : " · 系统通知没开，所以显示在这里"))
                     .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
                 HStack(spacing: Space.s1) {
                     Button("1 小时后") { model.snoozeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.dim))
@@ -871,7 +872,7 @@ struct ShelfBar: View {
     let model: AppModel
     let snap: TodaySnapshot
     var isToday = true
-    enum Open: String { case none, shelved, completed, inbox, reminders }
+    enum Open: String { case none, shelved, completed, inbox, todos, reminders }
     @AppStorage("widget.shelf.open") private var open = Open.none
     var body: some View {
         // The fold row stays put just above the log; an open list sits on top of it, growing upward into the
@@ -888,8 +889,10 @@ struct ShelfBar: View {
                 }
                 segment(.completed, "已完成", snap.completedCount)
                 segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
+                segment(.todos, "待办", isToday ? snap.todos.count : 0,
+                        detail: isToday ? snap.todos.compactMap(\.scheduledStart).min().map { Fmt.when($0, now: snap.now) } : nil)
                 segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0,
-                        detail: isToday ? snap.upcoming.first.map { Fmt.when($0.due, now: snap.now) } : nil)
+                        detail: isToday ? snap.upcoming.first.map { $0.condition ?? Fmt.when($0.due, now: snap.now) } : nil)
             }
             .lineLimit(1)
         }
@@ -904,6 +907,7 @@ struct ShelfBar: View {
         case .shelved: snap.shelved.count
         case .completed: snap.completed.count + (snap.completedCount > snap.completed.count ? 1 : 0)
         case .inbox: isToday ? snap.inbox.count : 0
+        case .todos: isToday ? snap.todos.count : 0
         case .reminders: isToday ? snap.upcoming.count : 0
         case .none: 0
         }
@@ -955,12 +959,28 @@ struct ShelfBar: View {
                     Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
                 }
             }
+        case .todos:
+            ForEach(snap.todos) { t in
+                row {
+                    Circle().fill(t.colorToken.map { Theme.sphere($0) } ?? Theme.faint).frame(width: 6, height: 6)
+                    Text(t.scheduledStart.map { Fmt.when($0, now: snap.now) } ?? t.whenHint ?? "未排")
+                        .font(Theme.num(.caption)).foregroundStyle(t.suggested ? Theme.dim : Theme.faint).lineLimit(1).fixedSize()
+                    if t.suggested { Text("建议").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
+                    Text(t.text).foregroundStyle(Theme.dim).lineLimit(1)
+                        .help([t.sphereName ?? "未归线", t.reason.map { "安排理由：\($0)" }, t.hintByUser ? t.whenHint.map { "你说：\($0)" } : nil]
+                            .compactMap { $0 }.joined(separator: "\n"))
+                    Spacer()
+                    RetimeButton { model.retimeTodo(t.id, when: $0) }
+                    Button("不做") { model.dropTodo(t.id, text: t.text) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
         case .reminders:
             ForEach(snap.upcoming) { r in
                 row {
                     Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
                         .foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4")).fixedSize()
-                    Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    Text(r.condition ?? Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    if let h = r.held { Text(h == "focus" ? "专注中，稍后" : "等你回来").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
                     Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
                     Spacer()
                     Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
@@ -976,6 +996,7 @@ struct ShelfBar: View {
         case .shelved: snap.shelved.count
         case .completed: snap.completedCount
         case .inbox: isToday ? snap.inbox.count : 0
+        case .todos: isToday ? snap.todos.count : 0
         case .reminders: isToday ? snap.upcoming.count : 0
         case .none: 1
         }
@@ -1215,4 +1236,45 @@ struct ResizeGrip: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> NSView { GripView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// An AI focus block is on now but the user hasn't said yes to it: offer it instead of collapsing the widget.
+struct PendingFocusBar: View {
+    let focus: FocusBlockState
+    let start: () -> Void
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            Text("计划专注：\(focus.sphereName)\(focus.title.map { " · \($0)" } ?? "") \(Fmt.hm(focus.start))–\(Fmt.hm(focus.end))")
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("开始专注", action: start).buttonStyle(.borderless).foregroundStyle(Theme.ink)
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+        .padding(.horizontal, Space.margin)
+        .frame(height: WidgetGrid.band)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+/// 改时间: say when in your own words ("下午出门前", "等回复后"); the secretary re-plans with it.
+struct RetimeButton: View {
+    let submit: (String) -> Void
+    @State private var open = false
+    @State private var text = ""
+    var body: some View {
+        Button("改时间") { open = true }.buttonStyle(MiniButton(color: Theme.dim))
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                HStack(spacing: Space.s2) {
+                    TextField("什么时候做？", text: $text).textFieldStyle(.roundedBorder).frame(width: 180)
+                        .onSubmit { send() }
+                    Button("好", action: send).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .padding(Space.s3)
+            }
+    }
+    private func send() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        submit(t); text = ""; open = false
+    }
 }

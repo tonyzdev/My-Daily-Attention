@@ -302,6 +302,7 @@ func claimEcho(_ r: LLMRequest) throws -> String {
     /// Just after Beijing midnight the lookback stops at the day's start: yesterday evening isn't today's to claim.
     @Test func lookbackStopsAtBeijingMidnight() async throws {
         let db = try AppDatabase.inMemory()
+        try SettingsStore(db).set(DayKeys.boundary, DayBoundaryMode.calendar)
         let s = try ClaimFixture.seed(db)
         try SphereStore(db).confirm(s.line, now: s.now)
         let midnight = s.d0.unix + 86_400
@@ -311,6 +312,10 @@ func claimEcho(_ r: LLMRequest) throws -> String {
         let c = try #require(try await db.writer.read { try LineClaims.candidates($0, sphereID: s.line, now: now) })
         #expect(c.from == midnight)
         #expect(!c.items.isEmpty && c.items.allSatisfy { $0.line.start >= midnight })
+        // Waking days: the evening before midnight is the same day, so the lookback reaches back past midnight.
+        try SettingsStore(db).set(DayKeys.boundary, DayBoundaryMode.waking)
+        let w = try #require(try await db.writer.read { try LineClaims.candidates($0, sphereID: s.line, now: now) })
+        #expect(w.from < midnight)
     }
 
     /// Toggling a line while its check runs doesn't start a second check (or a second model call).

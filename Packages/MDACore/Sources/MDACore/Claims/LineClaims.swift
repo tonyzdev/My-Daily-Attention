@@ -74,7 +74,7 @@ public enum LineClaims {
     public static func candidates(_ db: Database, sphereID: String, now: Date) throws -> Candidates? {
         guard let sphere = try Sphere.fetchOne(db, key: sphereID), sphere.status == .active else { return nil }
         let to = now.unix
-        let from = max(TodayReader.dayStart(for: now).unix, to - lookback)
+        let from = max(try TodayReader.period(db, for: now).start.unix, to - lookback)
         let others = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE id != ?", arguments: [sphereID])
         let chores = Set(others.filter { $0.status != .archived && isChores($0.name) }.map(\.id))
         var names = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0.name) })
@@ -295,7 +295,7 @@ public struct ClaimSuggestion: Sendable, Equatable, Identifiable {
 /// One fast-tier call per check: every candidate stretch in one request, a belongs / doesn't verdict each.
 public struct LineClaim: LLMTask {
     public static let name = "LineClaim"
-    public static let promptVersion = "line_claim.v1"
+    public static let promptVersion = "line_claim.v3"
     public static let tier = LLMTier.fast
 
     public struct Input: Codable, Sendable {
@@ -307,6 +307,8 @@ public struct LineClaim: LLMTask {
         /// "line → where it is filed now" for every candidate.
         public var currentlyIn: [String]
         public var lineCount: Int
+        /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
+        public var secretary: String? = nil
     }
     public struct Verdict: Codable, Sendable {
         public var line: Int
@@ -328,7 +330,7 @@ public struct LineClaim: LLMTask {
             "properties": {
               "line": {"type": "integer"},
               "belongs": {"type": "boolean"},
-              "place": {"type": "string", "description": "≤14 字，在哪里，如 飞书「增长组」、Chrome · 投放后台"},
+              "place": {"type": "string", "description": "≤14 字，在哪里：App 加群名、窗口或网站"},
               "reason": {"type": "string", "description": "≤20 字，依据"}
             }
           }
@@ -351,11 +353,12 @@ public struct LineClaim: LLMTask {
 
         判定原则（固定）：
         1. belongs=true 只在这段的具体内容明显就是这件事时：窗口标题、lark.chat 群名、网页、screen.main 里的正文在讨论或处理这件事本身。
-        2. 同一个群、同一个 App、同一个网站里与这件事无关的内容（别的话题、闲聊、订餐、别的项目）belongs=false。只是 App 或群相同不算。
+        2. 同一个群、同一个 App、同一个网站里与这件事无关的内容（别的话题、闲聊、生活琐事、别的项目）belongs=false。只是 App 或群相同不算。
         3. 群名或标题和这条线同名、但 screen 显示在聊别的事时，以 screen 内容为准；screen 没有时才看群名/标题。
         4. 拿不准就 false。用户会逐段确认，宁可漏掉，不要多认。
-        5. 每个 line 恰好输出一项，line 原样返回。place 不超过 14 字（例如 飞书「增长组」），reason 不超过 20 字，只写客观依据。
+        5. 每个 line 恰好输出一项，line 原样返回。place 不超过 14 字（App 加群名、窗口或网站），reason 不超过 20 字，只写客观依据。
 
+        \(input.secretary ?? "秘书的当前认知：（无）")
         每段现在记在哪：
         \(input.currentlyIn.joined(separator: "\n"))
 
@@ -391,7 +394,8 @@ public struct LineClaimJob: JobHandler {
         let input = LineClaim.Input(
             lineName: c.sphere.name, context: c.context, otherLines: others.filter { !LineClaims.isChores($0) },
             subtitles: SubtitleBatcher.llmJSON(c.items.map(\.line)),
-            currentlyIn: c.items.map { "\($0.line.i) → \($0.currentlyIn)" }, lineCount: c.items.count)
+            currentlyIn: c.items.map { "\($0.line.i) → \($0.currentlyIn)" }, lineCount: c.items.count,
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: now).promptBlock(.brief) })
         let result = try await runner.run(LineClaim(), input, jobID: jobID)
         let verdicts = Dictionary(result.output.verdicts.map { ($0.line, $0) }, uniquingKeysWith: { a, _ in a })
         let items = c.items.map { cand -> ClaimItem in

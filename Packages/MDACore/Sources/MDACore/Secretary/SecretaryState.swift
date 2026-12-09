@@ -1,0 +1,315 @@
+import Foundation
+import GRDB
+
+/// What the user said about their own state ("要去睡了", "出门一下，6 点回来", "在做 X"), kept with an expiry.
+public struct StatedStatus: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable, CaseIterable { case sleep, away, busy, doing, back, other }
+    public var id: String
+    public var entryId: String?
+    public var kind: Kind
+    public var text: String
+    public var sphereId: String?
+    public var saidAt: Date
+    /// When the user said it ends ("6 点回来"), if they did.
+    public var until: Date?
+    public var expiresAt: Date
+
+    /// Expiry set here, not by the model: the stated end (plus grace), else a default by kind; never beyond 24 h.
+    public static func expiry(kind: Kind, saidAt: Date, until: Date?) -> Date {
+        let cap = saidAt.addingTimeInterval(24 * 3600)
+        if let u = until, u > saidAt { return min(u.addingTimeInterval(kind == .back || kind == .away ? 3 * 3600 : 3600), cap) }
+        let h: Double = switch kind { case .sleep: 14; case .away: 6; case .back: 6; case .busy, .doing, .other: 3 }
+        return min(saidAt.addingTimeInterval(h * 3600), cap)
+    }
+}
+
+/// The secretary's picture of "now", computed on this Mac from the record (no model call): where the user is, the
+/// day so far and what is expected, what they said about themselves (and whether the record agrees), the plan,
+/// free time and every open to-do. Each LLM step gets `promptBlock`. When what the user said and what the record
+/// shows disagree, the record wins.
+public struct SecretaryState: Codable, Sendable, Equatable {
+    public enum Presence: String, Codable, Sendable { case atComputer = "at_computer", away, asleep }
+    public struct Block: Codable, Sendable, Equatable {
+        public var start: Date; public var end: Date; public var sphereId: String?; public var line: String?; public var title: String?
+        public var isFocus: Bool; public var source: String?
+    }
+    public struct Todo: Codable, Sendable, Equatable {
+        public var id: String; public var text: String; public var sphereId: String?; public var line: String?; public var createdAt: Date
+    }
+    public struct Said: Codable, Sendable, Equatable {
+        public var status: StatedStatus
+        /// Why the record contradicts it; nil = it stands.
+        public var conflict: String?
+        public var fulfilled: Bool
+    }
+    public struct Span: Codable, Sendable, Equatable { public var start: Date; public var end: Date }
+
+    public var now: Date
+    public var presence: Presence
+    /// Away / asleep since.
+    public var since: Date?
+    public var period: DayPeriod
+    public var expectedSleep: Date?
+    public var expectedWake: Date?
+    /// How many closed periods the expectations come from.
+    public var basis: Int
+    /// Median awake / asleep length of those periods (seconds).
+    public var medianAwake: Double? = nil
+    public var medianSleep: Double? = nil
+    public var lastLongAbsence: Span?
+    public var currentLine: String?
+    public var currentLineId: String?
+    public var currentStreakMin: Int
+    public var said: [Said]
+    public var currentBlock: Block?
+    public var remaining: [Block]
+    public var missed: [Block]
+    public var freeGaps: [Span]
+    public var todos: [Todo]
+    /// Longest focus block that fits this user (P5 fills it).
+    public var focusBaselineMin: Int?
+
+    public var conflicts: [String] { said.compactMap(\.conflict) }
+    /// What the user said that still stands (not contradicted, not over).
+    public var standing: [StatedStatus] { said.filter { $0.conflict == nil && !$0.fulfilled }.map(\.status) }
+
+    // MARK: Rules
+
+    public static let presentWithin: TimeInterval = 150
+    public static let longAbsence: TimeInterval = 45 * 60
+    static let sayAwayButHere: TimeInterval = 30 * 60
+    static let sayDoingButOther: TimeInterval = 20 * 60
+    static let backLate: TimeInterval = 30 * 60
+
+    static func merge(_ p: [(Double, Double)]) -> [(Double, Double)] { WakingPeriods.merge(p) }
+    static func overlap(_ p: [(Double, Double)], _ a: Double, _ b: Double) -> Double {
+        p.reduce(0) { $0 + max(0, min($1.1, b) - max($1.0, a)) }
+    }
+
+    /// Conflict checks for one statement against the record (pure).
+    static func judge(_ s: StatedStatus, presence: [(Double, Double)], runs: [TodayReader.RunRow], names: [String: String],
+                      now: Double) -> (conflict: String?, fulfilled: Bool) {
+        let t = s.saidAt.unix
+        let gaps = WakingPeriods.gaps(presence.filter { $0.1 > t }.map { (max($0.0, t), $0.1) }, now: now)
+        let left = gaps.first { $0.length >= longAbsence && $0.start >= t }
+        switch s.kind {
+        case .sleep, .away:
+            // "Out, back at 6": past 6 + 30 min and not back since.
+            if s.kind == .away, let u = s.until?.unix, now >= u + backLate, overlap(presence, u, now) < 60,
+               !(presence.last.map { $0.1 >= now - presentWithin } ?? false) {
+                return ("说了 \(BeijingTime.hm(s.until!)) 回来，已过 \(Int((now - u) / 60)) 分钟仍不在电脑前", false)
+            }
+            if let g = left {
+                // They did leave. Still away, or back (the statement is over).
+                return (nil, !g.open)
+            }
+            let here = overlap(presence, t, now)
+            if here >= sayAwayButHere {
+                return ("说了「\(s.text)」，但之后在电脑前 \(Int(here / 60)) 分钟，一直没有长时间离开", false)
+            }
+            return (nil, false)
+        case .back:
+            guard let u = s.until?.unix else { return (nil, false) }
+            let backSince = presence.last.map { $0.1 >= now - presentWithin } ?? false
+            if now >= u + backLate, !backSince, overlap(presence, u, now) < 60 {
+                return ("说了 \(BeijingTime.hm(s.until!)) 回来，已过 \(Int((now - u) / 60)) 分钟仍不在电脑前", false)
+            }
+            return (nil, backSince && now >= u)
+        case .doing:
+            guard let x = s.sphereId else { return (nil, false) }
+            var other: [String: Double] = [:]
+            for r in runs where r.end > t && TodayReader.isWork(r.sphereId) && r.sphereId != x {
+                other[r.sphereId!, default: 0] += min(r.end, now) - max(r.start, t)
+            }
+            let onX = runs.filter { $0.sphereId == x && $0.end > t }.reduce(0) { $0 + min($1.end, now) - max($1.start, t) }
+            if let (y, secs) = other.max(by: { $0.value < $1.value }), secs >= sayDoingButOther, secs > onX {
+                return ("说了在做「\(names[x] ?? "?")」，但之后 \(Int(secs / 60)) 分钟记在「\(names[y] ?? "?")」", false)
+            }
+            return (nil, false)
+        case .busy, .other:
+            return (nil, false)
+        }
+    }
+
+    static func median(_ xs: [Double]) -> Double? {
+        guard !xs.isEmpty else { return nil }
+        let s = xs.sorted()
+        return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+    }
+
+    // MARK: Compute
+
+    public static func compute(_ db: Database, now: Date) throws -> SecretaryState {
+        let n = now.unix
+        let period = try TodayReader.period(db, for: now, now: now)
+        let snap = try TodayReader.snapshot(db, now: now, period: period)
+        let all = try Sphere.fetchAll(db)
+        var names = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
+        names[Leisure.id] = Leisure.name
+        let pres = merge(try WakingPeriods.presence(db, from: n - 48 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+
+        // Where the user is.
+        let lastEnd = pres.last?.1
+        let atComputer = lastEnd.map { $0 >= n - presentWithin } ?? false
+        var presence: Presence = atComputer ? .atComputer : .away
+        var since: Date? = atComputer ? nil : lastEnd.map(Date.init(timeIntervalSince1970:))
+
+        // What the user said (last 24 h, not expired), judged against the record.
+        // Per entry only the row of its newest tidy (a re-tidy restates or drops the status).
+        let statuses = try Row.fetchAll(db, sql: """
+            SELECT s.* FROM stated_status s WHERE s.said_at <= ? AND s.said_at >= ? AND s.expires_at > ?
+              AND (s.entry_id IS NULL OR s.derivation_id IS NULL OR s.derivation_id = (
+                   SELECT d.id FROM entry_tidies t JOIN derivations d ON d.id = t.derivation_id WHERE t.entry_id = s.entry_id
+                   ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1))
+            ORDER BY s.said_at
+            """, arguments: [n, n - 24 * 3600, n]).map { r in
+            StatedStatus(id: r["id"], entryId: r["entry_id"], kind: StatedStatus.Kind(rawValue: r["kind"]) ?? .other, text: r["text"],
+                         sphereId: r["sphere_id"], saidAt: Date(timeIntervalSince1970: r["said_at"]),
+                         until: (r["until_at"] as Double?).map(Date.init(timeIntervalSince1970:)), expiresAt: Date(timeIntervalSince1970: r["expires_at"]))
+        }
+        // A newer statement of the same kind replaces an older one.
+        var latest: [StatedStatus.Kind: StatedStatus] = [:]
+        for s in statuses { latest[s.kind] = s }
+        let said = latest.values.sorted { $0.saidAt < $1.saidAt }.map { s -> Said in
+            let j = judge(s, presence: pres, runs: snap.runs, names: names, now: n)
+            return Said(status: s, conflict: j.conflict, fulfilled: j.fulfilled)
+        }
+
+        // Asleep: the detector says so, or they said so (uncontradicted) and have been away a while.
+        if period.sleepStart != nil, period.end == nil, !atComputer {
+            presence = .asleep; since = period.sleepStart
+        } else if !atComputer, let s = since, n - s.unix >= longAbsence,
+                  said.contains(where: { $0.status.kind == .sleep && $0.conflict == nil && !$0.fulfilled }) {
+            presence = .asleep
+        }
+
+        // Expectations from recent closed periods (median, at most 7).
+        // The first period starts at the first record, not at a wake: left out.
+        let ps = try WakingPeriods.all(db, now: n).dropFirst()
+        let closed = ps.filter { $0.end != nil && $0.sleepStart != nil && !$0.fallback && !$0.isCalendar }.suffix(7)
+        let awake = median(closed.map { $0.sleepStart!.unix - $0.start.unix })
+        let slept = median(closed.map { $0.end!.unix - $0.sleepStart!.unix })
+        var expectedSleep: Date? = nil, expectedWake: Date? = nil
+        if presence == .asleep, let s = since ?? period.sleepStart {
+            expectedWake = slept.map { s.addingTimeInterval($0) }
+        } else if let a = awake {
+            expectedSleep = period.start.addingTimeInterval(a)
+            if let sl = slept { expectedWake = expectedSleep!.addingTimeInterval(sl) }
+        }
+
+        // Last long absence in the past 24 h.
+        let gaps = WakingPeriods.gaps(pres.filter { $0.1 > n - 24 * 3600 }, now: n).filter { $0.length >= longAbsence }
+        let lastLong = gaps.last.map { Span(start: Date(timeIntervalSince1970: $0.start), end: Date(timeIntervalSince1970: $0.end)) }
+
+        // Current line and how long.
+        let current = snap.active.first(where: \.isCurrent)
+        let streak = snap.streaks.last.flatMap { s -> Int? in s.end.unix >= n - 300 ? Int(s.end.timeIntervalSince(s.start) / 60) : nil } ?? 0
+
+        // Plan: current, rest of the period, missed (mostly not done in its time).
+        func block(_ b: TimelineBlock) -> Block {
+            Block(start: b.start, end: b.end, sphereId: b.sphereId, line: b.sphereId.flatMap { names[$0] }, title: b.title, isFocus: b.isFocus, source: b.source)
+        }
+        let currentBlock = snap.plan.first { $0.start <= now && now < $0.end }.map(block)
+        let remaining = snap.plan.filter { $0.start > now }.map(block)
+        // A block whose to-do got done (then or since) wasn't missed.
+        let missed = snap.plan.filter { $0.end <= now && !$0.doneEarly && !$0.stepDone }.filter { b in
+            let len = b.end.timeIntervalSince(b.start)
+            let did = snap.runs.filter { $0.sphereId == b.sphereId }.reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
+            return did < 0.5 * len
+        }.map(block)
+
+        // Free time from now to the expected sleep (or 16 h after waking), outside plan blocks, ≥ 15 min.
+        // Up later than usual: the expected sleep is past, so look 2 h ahead at least.
+        let horizon = expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(period.start.unix + 16 * 3600, n + 2 * 3600)
+        var free: [Span] = []
+        if presence != .asleep, horizon > n {
+            free = TodayReader.subtract(TodayReader.Interval(n, horizon), snap.plan.map { TodayReader.Interval($0.start.unix, $0.end.unix) })
+                .filter { $0.end - $0.start >= 15 * 60 }
+                .map { Span(start: Date(timeIntervalSince1970: $0.start), end: Date(timeIntervalSince1970: $0.end)) }
+        }
+
+        // Every open to-do, with or without a line (lines that are archived or finished left out).
+        let todos = try Row.fetchAll(db, sql: """
+            SELECT n.id, n.text, n.sphere_id, n.created_at FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
+            WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
+            ORDER BY n.created_at
+            """).map { r in
+            Todo(id: r["id"], text: r["text"], sphereId: r["sphere_id"], line: (r["sphere_id"] as String?).flatMap { names[$0] },
+                 createdAt: Date(timeIntervalSince1970: r["created_at"]))
+        }
+
+        return SecretaryState(now: now, presence: presence, since: since, period: period, expectedSleep: expectedSleep,
+                              expectedWake: expectedWake, basis: closed.count, medianAwake: awake, medianSleep: slept, lastLongAbsence: lastLong,
+                              currentLine: current?.name, currentLineId: current?.id, currentStreakMin: current == nil ? 0 : streak,
+                              said: said, currentBlock: currentBlock, remaining: remaining, missed: missed, freeGaps: free,
+                              todos: todos, focusBaselineMin: try? FocusBaseline.compute(db, now: now))
+    }
+
+    // MARK: Prompt
+
+    public enum Detail: Sendable { case full, brief }
+    public static let principle = "用户自述的状态和实际活动记录不一致时，以实际活动为准；已标明冲突的自述不要采用。"
+
+    func hm(_ d: Date) -> String {
+        Calendar.beijing.isDate(d, inSameDayAs: now) ? BeijingTime.hm(d) : BeijingTime.mdhm(d)
+    }
+    func blockLine(_ b: Block) -> String {
+        "\(hm(b.start))–\(hm(b.end)) \(b.line ?? "未归线")\(b.title.map { "·\($0)" } ?? "")\(b.isFocus ? "（专注）" : "")\(b.source == "user" ? "（用户排的）" : "")"
+    }
+
+    public var presenceText: String {
+        switch presence {
+        case .atComputer: return "在电脑前"
+        case .away: return since.map { "离开（自 \(hm($0))，约 \(Int(now.timeIntervalSince($0) / 60)) 分钟）" } ?? "离开"
+        case .asleep: return since.map { "可能在睡觉（自 \(hm($0)) 没有活动）" } ?? "可能在睡觉"
+        }
+    }
+
+    /// One line for the menu: "在电脑前 · 醒了 5.2h · 预计 02:30 睡 · 当前：线A 25 分钟".
+    public var summary: String {
+        var parts = [presenceText]
+        if presence != .asleep { parts.append("醒了 \(String(format: "%.1f", now.timeIntervalSince(period.start) / 3600))h") }
+        if let s = expectedSleep, presence != .asleep { parts.append("预计 \(hm(s)) 睡") }
+        if let w = expectedWake, presence == .asleep { parts.append("预计 \(hm(w)) 醒") }
+        if let l = currentLine { parts.append("当前：\(l) \(currentStreakMin) 分钟") }
+        if !conflicts.isEmpty { parts.append("自述与记录不符 \(conflicts.count) 条") }
+        return parts.joined(separator: " · ")
+    }
+
+    public func promptBlock(_ detail: Detail) -> String {
+        var out = ["秘书的当前认知（本机根据活动记录算出，不是猜测）：", "- 现在：\(BeijingTime.iso(now))；状态：\(presenceText)"]
+        out.append("- 这一天（按睡眠切分）：\(hm(period.start)) 醒来，已醒 \(String(format: "%.1f", now.timeIntervalSince(period.start) / 3600)) 小时"
+                   + (expectedSleep.map { "；预计 \(hm($0)) 入睡" } ?? "") + (expectedWake.map { "，\(hm($0)) 醒来" } ?? "")
+                   + (basis > 0 ? "（近 \(basis) 天的中位数）" : "（作息记录还不够，无法预计）"))
+        if let l = lastLongAbsence { out.append("- 最近一次长时间离开：\(hm(l.start))–\(hm(l.end))") }
+        if let c = currentLine { out.append("- 正在做：\(c)（连续 \(currentStreakMin) 分钟）") }
+        for s in said {
+            let tail = s.conflict.map { "——与记录冲突：\($0)，不采用" } ?? (s.fulfilled ? "（已过去）" : "")
+            out.append("- 用户自述 \(hm(s.status.saidAt))：「\(s.status.text)」" + (s.status.until.map { "（说到 \(hm($0))）" } ?? "") + tail)
+        }
+        if detail == .full {
+            if let b = currentBlock { out.append("- 当前计划块：\(blockLine(b))") }
+            if !remaining.isEmpty { out.append("- 这一天剩下的计划：" + remaining.prefix(8).map(blockLine).joined(separator: "；")) }
+            if !missed.isEmpty { out.append("- 错过的计划块：" + missed.prefix(6).map(blockLine).joined(separator: "；")) }
+            if !freeGaps.isEmpty { out.append("- 空档：" + freeGaps.prefix(6).map { "\(hm($0.start))–\(hm($0.end))" }.joined(separator: "、")) }
+            if let f = focusBaselineMin { out.append("- 专注块上限（个人基线）：\(f) 分钟") }
+            out.append("- 未完成的待办（\(todos.count)）：" + (todos.isEmpty ? "无" : ""))
+            for t in todos.prefix(30) { out.append("  - \(t.text)（\(t.line ?? "未归线")）") }
+        }
+        out.append(Self.principle)
+        return out.joined(separator: "\n")
+    }
+}
+
+extension Calendar {
+    static var beijing: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = DayKey.timeZone; return c }
+}
+
+public extension BeijingTime {
+    static func hm(_ d: Date) -> String { fmt(d, "HH:mm") }
+    static func mdhm(_ d: Date) -> String { fmt(d, "MM-dd HH:mm") }
+    static func fmt(_ d: Date, _ f: String) -> String {
+        let x = DateFormatter(); x.locale = Locale(identifier: "en_US_POSIX"); x.timeZone = DayKey.timeZone; x.dateFormat = f
+        return x.string(from: d)
+    }
+}

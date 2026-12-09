@@ -25,6 +25,9 @@ struct MyDailyAttentionApp: App {
 ///   --smoke-quicktidy     M0 smoke: one QuickTidy through the real queue, then exit
 ///   --daydream-now        start a manual daydream right after launch (same as the menu button)
 ///   --open-report         open the latest morning report after launch
+///   --secretary-dump      headless: print the secretary state block (--at "yyyy-MM-dd HH:mm" for another moment), then exit
+///   --recompute-days      headless: append daily_stats.v2 per waking period after a VACUUM INTO backup, then exit
+///                         (--dry-run: print old calendar-day vs waking-period totals, write nothing)
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var widget: WidgetController!
@@ -42,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
+        if args.contains("--recompute-days") { RecomputeCLI.run(args) }
+        if args.contains("--secretary-dump") { RecomputeCLI.secretaryDump(args) }
         let model = AppModel.shared
         model.configure(args: args)
         widget = WidgetController(model: model)
@@ -232,9 +237,29 @@ final class AppModel {
     /// Direction of the last switch (-1 came from the top, +1 from the bottom) for the slide-in.
     private(set) var lastShift = 0
 
-    var viewedDayStart: Date { TodayReader.dayStart(for: now()).addingTimeInterval(Double(viewOffset) * 86_400) }
-    var canGoPrevDay: Bool { earliestDayStart.map { viewedDayStart > $0 } ?? false }
+    /// Noon of the viewed day's label (a day is a waking period; its label is the wake's date). For date captions.
+    var viewedDayStart: Date {
+        let s = viewOffset == 0 ? snapshot : viewSnapshot
+        return s.flatMap { WakingPeriods.noon(of: $0.day) } ?? now()
+    }
+    var canGoPrevDay: Bool {
+        guard let first = earliestDayStart, let s = viewOffset == 0 ? snapshot : viewSnapshot else { return false }
+        return s.dayStart > first
+    }
     var canGoNextDay: Bool { viewOffset < 1 }
+    /// Labels (yyyy-MM-dd) of the periods before and after the viewed one, for the pull hints.
+    private(set) var neighborDays: (prev: String?, next: String?) = (nil, nil)
+    private var neighborKey = ""
+    func refreshNeighborDays() async {
+        guard let core else { return }
+        let off = viewOffset, n = now()
+        let key = "\(off)|\((viewOffset == 0 ? snapshot : viewSnapshot)?.day ?? "")"
+        guard key != neighborKey else { return }
+        neighborKey = key
+        neighborDays = (try? await core.db.writer.read { db -> (String?, String?) in
+            (try WakingPeriods.period(db, offset: off - 1, from: n)?.day, try WakingPeriods.period(db, offset: off + 1, from: n)?.day)
+        }) ?? (nil, nil)
+    }
     func timelineSnapshot(today: TodaySnapshot) -> TodaySnapshot { viewOffset == 0 ? today : (viewSnapshot ?? today) }
 
     func shiftDay(_ d: Int) async {
@@ -246,6 +271,7 @@ final class AppModel {
         viewSnapshot = s
         viewOffset = n
         timelineScroll = TimelineScroll(token: timelineScroll.token + 1, kind: n == 0 ? .now : d < 0 ? .bottom : .top)
+        await refreshNeighborDays()
         SelfTest.log("timeline day=\(DayKey.string(for: viewedDayStart)) offset=\(n) plan=\(s?.plan.count ?? -1) actual=\(s?.actual.count ?? -1)")
     }
 
@@ -258,10 +284,13 @@ final class AppModel {
 
     private func loadDay(_ off: Int) async -> TodaySnapshot? {
         guard let core else { return nil }
-        let d0 = TodayReader.dayStart(for: now()).addingTimeInterval(Double(off) * 86_400)
-        // Past day: as of its last second. Future day: its first second (plan only, no actual yet).
-        let t = off < 0 ? d0.addingTimeInterval(86_399) : d0.addingTimeInterval(1)
-        return try? await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
+        let n = now()
+        // Past day: as of its end. Future day: its first second (plan only, no actual yet).
+        return try? await core.db.writer.read { db -> TodaySnapshot? in
+            guard let p = try WakingPeriods.period(db, offset: off, from: n) else { return nil }
+            let t = off < 0 ? min(p.upper, n).addingTimeInterval(-1) : p.start.addingTimeInterval(1)
+            return try TodayReader.snapshot(db, now: t, period: p)
+        }
     }
 
     // MARK: M5 daydream
@@ -279,6 +308,19 @@ final class AppModel {
     var ddEnabled = true { didSet { if oldValue != ddEnabled { try? core?.settings.set(DaydreamKey.enabled, ddEnabled) } } }
     var ddAfterHour = 22 { didSet { if oldValue != ddAfterHour { try? core?.settings.set(DaydreamKey.afterHour, ddAfterHour) } } }
     var ddAwayMinutes = 45 { didSet { if oldValue != ddAwayMinutes { try? core?.settings.set(DaydreamKey.awayMinutes, ddAwayMinutes) } } }
+    var ddSleepAwayMinutes = 90 { didSet { if oldValue != ddSleepAwayMinutes { try? core?.settings.set(DaydreamKey.sleepAwayMinutes, ddSleepAwayMinutes) } } }
+    /// How long an absence must be to split the day (minutes).
+    var minSleepMinutes = 180 {
+        didSet { if oldValue != minSleepMinutes { try? core?.settings.set(DayKeys.minSleepMinutes, minSleepMinutes); Task { await refresh() } } }
+    }
+    /// 睡醒后提醒: minutes at the computer after waking before it goes out (15–60).
+    var afterWakeMinutes = ReminderPolicy.defaultAfterWakeMin {
+        didSet { if oldValue != afterWakeMinutes { try? core?.settings.set(ReminderKeys.afterWakeMinutes, afterWakeMinutes); Task { await refresh() } } }
+    }
+    /// A day = a waking period, or the calendar day (rollback).
+    var dayBoundary = DayBoundaryMode.waking {
+        didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); Task { await refresh() } } }
+    }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
     /// The one AI backend for every task (takes effect for the next job).
     var backend = BackendChoice.codex {
@@ -333,7 +375,10 @@ final class AppModel {
 
     func refreshDaydream() async {
         guard let core else { return }
-        let (run, rep) = (try? await core.db.writer.read { db in (try Daydream.latestRun(db), try Daydream.latestReport(db)) }) ?? (nil, nil)
+        let t = now()
+        let (run, rep, period) = (try? await core.db.writer.read { db in
+            (try Daydream.latestRun(db), try Daydream.latestReport(db), try TodayReader.period(db, for: t, now: t))
+        }) ?? (nil, nil, nil)
         if run != daydream {
             if let r = run, r.status != daydream?.status || r.step != daydream?.step {
                 SelfTest.log("daydream \(r.day) \(r.status) step=\(r.step ?? "-") err=\(r.error ?? "-")")
@@ -346,10 +391,18 @@ final class AppModel {
             awaitingManualRun = nil
             if run?.status == "done" { presentReport?() }
             _ = rep
-        } else if let rep, Daydream.shouldShow(reportDay: rep.day, shownAt: rep.shownAt, now: now()),
+        } else if let rep, let period, Daydream.shouldShow(createdAt: rep.createdAt, shownAt: rep.shownAt, period: period, reportDay: rep.day, now: t),
                   CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 30 {
             presentReport?()
         }
+    }
+
+    /// The user said yes to an AI focus block running now: from here on it collapses the widget like their own blocks.
+    func startFocus(_ blockID: String) {
+        guard let core else { return }
+        do { try core.db.writer.write { try PlanAcks.ackBlock($0, blockID: blockID, at: self.now()) } } catch { lastError = "\(error)" }
+        focusExpandedOverride = nil
+        Task { await refresh() }
     }
 
     func markReportShown() {
@@ -392,6 +445,23 @@ final class AppModel {
     func fileEntry(_ id: String, to sphere: String?) {
         guard let core else { return }
         do { try InboxStore(core.db).file(id, to: sphere, now: now()) } catch { lastError = "\(error)" }
+        Task { await refresh() }
+    }
+    /// 不做: off the to-do list (undo puts it back).
+    func dropTodo(_ id: String, text: String) {
+        guard let core else { return }
+        do { try InboxStore(core.db).dropTodo(id, now: now()) } catch { lastError = "\(error)" }
+        offerUndo("不做了「\(text)」", at: .step(id)) { [weak self] in
+            guard let self, let core = self.core else { return }
+            try? InboxStore(core.db).restoreTodo(id)
+            Task { await self.refresh() }
+        }
+        Task { await refresh() }
+    }
+    /// 改时间: the user's words about when; the next re-plan (within a minute) places it accordingly.
+    func retimeTodo(_ id: String, when: String) {
+        guard let core else { return }
+        do { try InboxStore(core.db).retimeTodo(id, when: when, now: now()) } catch { lastError = "\(error)" }
         Task { await refresh() }
     }
     func cancelReminder(_ id: String) {
@@ -450,7 +520,7 @@ final class AppModel {
     /// Due reminder → again in an hour.
     func snoozeReminder(_ id: String) {
         guard let core else { return }
-        try? core.db.writer.write { try $0.execute(sql: "UPDATE reminders SET due_at = ? WHERE id = ? AND notified_at IS NULL", arguments: [now().addingTimeInterval(3600).timeIntervalSince1970, id]) }
+        try? core.db.writer.write { try $0.execute(sql: "UPDATE reminders SET due_at = ?, trigger = 'at', not_before = NULL WHERE id = ? AND notified_at IS NULL", arguments: [now().addingTimeInterval(3600).timeIntervalSince1970, id]) }
         Task { await refresh() }
     }
     func openNotificationSettings() {
@@ -591,7 +661,11 @@ final class AppModel {
             if isDemo { recording = true; recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention") }
             if let st = core?.settings {
                 let d = DaydreamSettings.load(st)
-                ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes
+                ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes; ddSleepAwayMinutes = d.sleepAwayMinutes
+                minSleepMinutes = st.get(DayKeys.minSleepMinutes, default: 180)
+                afterWakeMinutes = min(max(st.get(ReminderKeys.afterWakeMinutes, default: ReminderPolicy.defaultAfterWakeMin),
+                                           ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound)
+                dayBoundary = st.get(DayKeys.boundary, default: DayBoundaryMode.waking)
                 fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
                 deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
                 let g = BackendGate(st)
@@ -639,18 +713,34 @@ final class AppModel {
             lastError = "\(error)"
         }
         if earliestDayStart == nil || viewOffset != 0 {
-            let first = try? await core.db.writer.read { try Double.fetchOne($0, sql: "SELECT min(start_at) FROM activity_segments") }
-            earliestDayStart = (first ?? nil).map { TodayReader.dayStart(for: Date(timeIntervalSince1970: $0)) } ?? TodayReader.dayStart(for: t)
+            earliestDayStart = try? await core.db.writer.read { db -> Date in
+                guard let first = try Double.fetchOne(db, sql: "SELECT min(start_at) FROM activity_segments") else { return try TodayReader.period(db, for: t).start }
+                return try TodayReader.period(db, for: Date(timeIntervalSince1970: first)).start
+            }
             if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
         }
-        if !isDemo { await notifier.sync(InboxStore(core.db), now: t) }
+        await refreshNeighborDays()
+        if !isDemo {
+            await notifier.sync(InboxStore(core.db), now: t)
+            // Notifications off: the widget shows what the policy lets out now.
+            let due = notifier.authorized == true ? [] : ((try? InboxStore(core.db).dueReminders(now: t)) ?? []).map(\.id)
+            if due != dueReminderIDs { dueReminderIDs = due }
+        }
         await refreshDaydream()
     }
 
+    /// Reminders ReminderPolicy lets out now, shown in the widget when system notifications are off.
+    var dueReminderIDs: [String] = []
+
+    /// One line from SecretaryState (menu header).
+    var secretarySummary: String?
+
     func refreshCounts() async {
         guard let core else { return }
-        let d0 = TodayReader.dayStart(for: now()).timeIntervalSince1970
+        let t = now()
+        secretarySummary = try? await core.db.writer.read { try SecretaryState.compute($0, now: t).summary }
         counts = (try? await core.db.writer.read { db in
+            let d0 = try TodayReader.period(db, for: t).start.timeIntervalSince1970
             var c: [String: Int] = [:]
             c["llm_calls_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
             c["llm_codex_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ? AND backend = 'codex-cli'", arguments: [d0]) ?? 0

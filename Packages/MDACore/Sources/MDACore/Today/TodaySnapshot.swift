@@ -26,6 +26,45 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public var isFocus: Bool
     /// Plan only: the block's step was ticked off before the block started.
     public var doneEarly: Bool = false
+    /// Its to-do is done (at any time): such a block is never "missed".
+    public var stepDone: Bool = false
+    /// Plan only: the secretary suggested this time (not the user, not the nightly plan) and why.
+    public var suggested: Bool = false
+    public var reason: String? = nil
+    public var nextStepID: String? = nil
+}
+
+/// An open to-do (with or without a line) and when it is planned, if it is.
+/// A reminder on the timeline's plan lane: at its clock time (`at`), or — for one that waits for a state or event
+/// (睡醒后 / 回到电脑前 / 这段计划结束后) — when its condition was met, else when it is expected (`estimated`).
+/// A marker, never a block: it is not focus and never collapses the widget.
+public struct TimelineMarker: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var at: Date
+    public var text: String
+    public var trigger: String
+    /// The time is a guess (the condition hasn't been met yet).
+    public var estimated: Bool
+    /// Already sent (notification, or shown as due).
+    public var sent: Bool
+    public var condition: String? { ReminderTrigger(rawValue: trigger)?.label }
+}
+
+public struct TodoItem: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var text: String
+    public var sphereId: String?
+    public var sphereName: String?
+    public var colorToken: String?
+    public var createdAt: Date
+    /// A plan block in this period for it (start, end, suggested?, reason).
+    public var scheduledStart: Date?
+    public var scheduledEnd: Date?
+    public var suggested: Bool = false
+    public var reason: String?
+    /// Rough "when" kept for the next re-plan (AI's guess or what the user said).
+    public var whenHint: String?
+    public var hintByUser: Bool = false
 }
 
 public struct SphereCard: Sendable, Equatable, Identifiable {
@@ -108,6 +147,12 @@ public struct ReminderItem: Sendable, Equatable, Identifiable {
     public var kind: String        // remind / deadline
     public var text: String
     public var due: Date
+    /// ReminderTrigger raw value; not `at` = waits for a state/event, and `due` is only when it was made.
+    public var trigger: String = "at"
+    /// Why it is held right now (focus / away / asleep), if it is.
+    public var held: String? = nil
+    /// "睡醒后" etc. for a conditional reminder.
+    public var condition: String? { ReminderTrigger(rawValue: trigger)?.label }
 }
 
 /// A finished line (archived with completed_at): history, can be reopened.
@@ -151,12 +196,16 @@ public struct FocusBlockState: Sendable, Equatable {
     public var nextStep: String?
     public var start: Date
     public var end: Date
+    /// plan_blocks.id (to say yes to it).
+    public var blockID: String? = nil
 }
 
 public struct TodaySnapshot: Sendable, Equatable {
     public var day: String
     public var now: Date
     public var dayStart: Date
+    /// When the waking period ended (the next wake); nil while it goes on. Calendar day: midnight.
+    public var dayEnd: Date? = nil
     public var plan: [TimelineBlock]
     public var actual: [TimelineBlock]
     public var streaks: [Streak]
@@ -188,8 +237,14 @@ public struct TodaySnapshot: Sendable, Equatable {
     public static let completedShown = 10
     public var inbox: [InboxRow] = []
     public var upcoming: [ReminderItem] = []
+    /// Every open to-do, with or without a line (oldest first).
+    public var todos: [TodoItem] = []
     /// Today's open "this earlier time may belong to the new line" suggestions (active lines only).
     public var claims: [ClaimSuggestion] = []
+    /// An AI focus block running now that the user hasn't agreed to: offered (开始专注), doesn't collapse the widget.
+    public var pendingFocus: FocusBlockState? = nil
+    /// Reminders placed on the timeline (in this day's plan range).
+    public var markers: [TimelineMarker] = []
 }
 
 public enum TodayReader {
@@ -198,10 +253,175 @@ public enum TodayReader {
     /// A real work line (not away, not unattributed, not 休息/娱乐).
     public static func isWork(_ sid: String?) -> Bool { sid != nil && sid != Leisure.id }
 
+    /// Beijing midnight. Only for calendar-day things (the calendar rollback, labels); "the day" is `period(_:for:)`.
     public static func dayStart(for now: Date) -> Date {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = DayKey.timeZone
         return cal.startOfDay(for: now)
+    }
+
+    /// The day holding `t`: a waking period, or the calendar day when `day.boundary = calendar`.
+    public static func period(_ db: Database, for t: Date, now: Date? = nil) throws -> DayPeriod {
+        try WakingPeriods.period(db, for: t, now: now)
+    }
+
+    // MARK: Reminders on the timeline
+
+    /// Reminders that fall in [from, to]: clock reminders at their time; condition reminders when the condition was
+    /// met (ReminderPolicy.moment), else at their expected time, marked estimated. One with no basis for a guess
+    /// (回到电脑前 while the user is here) isn't placed — it stays in the 提醒 list.
+    static func markers(_ db: Database, period p: DayPeriod, from: Date, to: Date, now: Date, plan: [TimelineBlock]) throws -> [TimelineMarker] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, text, trigger, due_at, created_at, delay_min, not_before, block_id, notified_at FROM reminders
+            WHERE kind = 'remind' AND cancelled_at IS NULL AND (notified_at IS NULL OR notified_at >= ?) AND created_at < ?
+            ORDER BY due_at
+            """, arguments: [from.unix - 86_400, to.unix])
+        guard !rows.isEmpty else { return [] }
+        let n = now.unix
+        let rs = rows.map { r in
+            (ReminderPolicy.Reminder(id: r["id"], text: r["text"], trigger: ReminderTrigger(rawValue: r["trigger"]) ?? .at,
+                                     due: Date(timeIntervalSince1970: r["due_at"]), createdAt: Date(timeIntervalSince1970: r["created_at"]),
+                                     delayMin: r["delay_min"], notBefore: (r["not_before"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                                     blockID: r["block_id"]),
+             (r["notified_at"] as Double?).map(Date.init(timeIntervalSince1970:)))
+        }
+        // What the policy needs to place condition reminders (built here: ReminderPolicy.context reads this snapshot).
+        let needsContext = rs.contains { $0.0.trigger != .at && $0.1 == nil }
+        var ctx: ReminderPolicy.Context? = nil
+        var periods: [DayPeriod] = []
+        if needsContext {
+            let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+            let ids = rs.compactMap(\.0.blockID)
+            var ends: [String: Date] = [:]
+            if !ids.isEmpty {
+                for r in try Row.fetchAll(db, sql: "SELECT id, end_at FROM plan_blocks WHERE id IN (\(databaseQuestionMarks(count: ids.count)))",
+                                          arguments: StatementArguments(ids)) {
+                    ends[r["id"]] = Date(timeIntervalSince1970: r["end_at"])
+                }
+            }
+            let m = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [ReminderKeys.afterWakeMinutes])
+                .flatMap { try? JSON.decode(Int.self, $0) } ?? ReminderPolicy.defaultAfterWakeMin
+            let cur = try WakingPeriods.period(db, for: now, now: now)
+            ctx = ReminderPolicy.Context(now: now, presence: (present.last?.1 ?? 0) >= n - SecretaryState.presentWithin ? .atComputer : .away,
+                                         present: present, periodStart: cur.start, focusEnd: nil, blockEnds: ends,
+                                         blocks: plan.map { (start: $0.start, end: $0.end) },
+                                         afterWakeMin: min(max(m, ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound),
+                                         minSleep: try WakingPeriods.config(db).minSleep)
+            if try WakingPeriods.mode(db) == .waking { periods = try WakingPeriods.all(db, now: max(n, try WakingPeriods.horizon(db) ?? 0)) }
+        }
+        func guess(_ r: ReminderPolicy.Reminder, _ c: ReminderPolicy.Context) throws -> Date? {
+            let delay = TimeInterval(r.delayMin ?? 0) * 60
+            switch r.trigger {
+            case .at, .afterBlock:
+                return nil   // `at` has its time; after_block without any block has no basis
+            case .onReturn:
+                // Away now: it goes out on return; the record can't say when. A stated return time is the guess.
+                let st = try Row.fetchOne(db, sql: """
+                    SELECT until_at FROM stated_status WHERE kind IN ('away','back') AND until_at IS NOT NULL AND said_at >= ? AND until_at > ?
+                    ORDER BY said_at DESC LIMIT 1
+                    """, arguments: [r.createdAt.unix, n])
+                if let u = st?["until_at"] as Double? { return Date(timeIntervalSince1970: u + delay) }
+                return c.presence == .away ? now : nil
+            case .afterWake:
+                let need = TimeInterval(r.delayMin ?? c.afterWakeMin) * 60
+                // Already woke since it was made: needs a little more time at the computer.
+                if c.periodStart > r.createdAt { return max(now, c.periodStart.addingTimeInterval(need)) }
+                // The next wake: sleep onset (known or expected) + usual sleep.
+                let cur = periods.last { $0.start <= now } ?? p
+                let awake = WakingPeriods.medianAwake(periods) ?? 16 * 3600
+                let slept = WakingPeriods.medianSleep(periods) ?? 8 * 3600
+                let onset = cur.sleepStart ?? max(now, cur.start.addingTimeInterval(awake))
+                return onset.addingTimeInterval(slept + need)
+            }
+        }
+        var out: [TimelineMarker] = []
+        for (r, sent) in rs {
+            var at: Date, estimated = false
+            if r.trigger == .at {
+                at = max(r.due, r.notBefore ?? r.due)
+            } else if let s = sent {
+                at = s
+            } else if let c = ctx, let m = ReminderPolicy.moment(r, c) {
+                at = m; estimated = m > now   // e.g. a block's planned end: it may still move
+            } else if let c = ctx, var g = try guess(r, c) {
+                if let nb = r.notBefore, nb > g { g = nb }
+                at = g; estimated = true
+            } else { continue }
+            guard at >= from, at <= to else { continue }
+            out.append(TimelineMarker(id: r.id, at: at, text: r.text, trigger: r.trigger.rawValue, estimated: estimated,
+                                      sent: sent != nil))
+        }
+        return out.sorted { $0.at < $1.at }
+    }
+
+    // MARK: Plan resolution (pure)
+
+    public struct PlanDeriv: Sendable, Equatable {
+        public var id: String; public var producer: String; public var createdAt: Double
+        public var scopeStart: Double; public var scopeEnd: Double
+        public init(id: String, producer: String, createdAt: Double, scopeStart: Double, scopeEnd: Double) {
+            self.id = id; self.producer = producer; self.createdAt = createdAt; self.scopeStart = scopeStart; self.scopeEnd = scopeEnd
+        }
+    }
+    public struct PlanRow: Sendable, Equatable {
+        public var id: String; public var derivationId: String; public var start: Double; public var end: Double
+        public init(id: String, derivationId: String, start: Double, end: Double) {
+            self.id = id; self.derivationId = derivationId; self.start = start; self.end = end
+        }
+    }
+
+    /// Effective plan by time span. The user's blocks always stand, and an AI block overlapping one of them is
+    /// dropped. AI plans then go newest first, each owning its scope: a re-plan scoped `[now, end)` replaces only the
+    /// rest of the period, so the past plan stays as it was planned ("计划 vs 实际" keeps its meaning); an older block
+    /// running across the new scope's start keeps its part before it.
+    public static func resolvePlan(_ derivs: [PlanDeriv], _ blocks: [PlanRow]) -> [PlanRow] {
+        let byDeriv = Dictionary(grouping: blocks, by: \.derivationId)
+        let users = derivs.filter { $0.producer == "user" }
+        // Newer user edits win among themselves.
+        var out: [PlanRow] = []
+        var userCovered: [Interval] = []
+        for d in users.sorted(by: { $0.createdAt > $1.createdAt }) {
+            for b in (byDeriv[d.id] ?? []) where !userCovered.contains(where: { $0.start < b.end && b.start < $0.end }) { out.append(b) }
+            userCovered += (byDeriv[d.id] ?? []).map { Interval($0.start, $0.end) }
+        }
+        var covered: [Interval] = []
+        for d in derivs.filter({ $0.producer != "user" }).sorted(by: { $0.createdAt > $1.createdAt }) {
+            for b in (byDeriv[d.id] ?? []).sorted(by: { $0.start < $1.start })
+            where !userCovered.contains(where: { $0.start < b.end && b.start < $0.end }) {
+                for piece in subtract(Interval(b.start, b.end), covered) where piece.end - piece.start >= 60 {
+                    var c = b; c.start = piece.start; c.end = piece.end; out.append(c)
+                }
+            }
+            covered.append(Interval(d.scopeStart, d.scopeEnd))
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    /// Plan blocks in effect over [from, to), with their stored columns (start/end clipped).
+    public static func planRows(_ db: Database, from: Double, to: Double) throws -> [Row] {
+        let derivs = try Row.fetchAll(db, sql: """
+            SELECT d.id, d.producer, d.created_at, COALESCE(d.scope_start, min(p.start_at)) AS s, COALESCE(d.scope_end, max(p.end_at)) AS e
+            FROM derivations d JOIN plan_blocks p ON p.derivation_id = d.id
+            WHERE d.kind = 'plan' GROUP BY d.id HAVING s < ? AND e > ?
+            """, arguments: [to, from]).map {
+                PlanDeriv(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"], scopeStart: $0["s"], scopeEnd: $0["e"])
+            }
+        guard !derivs.isEmpty else { return [] }
+        let marks = databaseQuestionMarks(count: derivs.count)
+        // Every block of every plan touching the range: a newer plan's scope decides what older blocks keep.
+        let all = try Row.fetchAll(db, sql: """
+            SELECT p.*, s.done_at AS step_done_at FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
+            WHERE p.derivation_id IN (\(marks))
+            """, arguments: StatementArguments(derivs.map(\.id)))
+        let byID = Dictionary(all.map { ($0["id"] as String, $0) }, uniquingKeysWith: { a, _ in a })
+        let resolved = resolvePlan(derivs, all.map { PlanRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"]) })
+        return resolved.compactMap { r -> Row? in
+            let s = max(r.start, from), e = min(r.end, to)
+            guard e - s >= 60, let src = byID[r.id] else { return nil }
+            var dict = Dictionary(uniqueKeysWithValues: src.columnNames.map { ($0, src[$0] as DatabaseValue) })
+            dict["start_at"] = s.databaseValue; dict["end_at"] = e.databaseValue
+            return Row(dict)
+        }
     }
 
     // MARK: Derivation resolution (pure)
@@ -332,10 +552,12 @@ public enum TodayReader {
 
     // MARK: Snapshot
 
-    public static func snapshot(_ db: Database, now: Date) throws -> TodaySnapshot {
-        let d0 = dayStart(for: now)
-        let d1 = d0.addingTimeInterval(86_400)
-        let day = DayKey.string(for: now)
+    /// The day holding `now` (or `period`, for a day not yet started), as of `now`.
+    public static func snapshot(_ db: Database, now: Date, period given: DayPeriod? = nil) throws -> TodaySnapshot {
+        let p = try given ?? period(db, for: now)
+        let d0 = p.start
+        let d1 = p.upper
+        let day = p.day
         let nowU = now.unix
 
         let allSpheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres ORDER BY slot, created_at")
@@ -349,41 +571,28 @@ public enum TodayReader {
         }
         color[Leisure.id] = Leisure.colorToken
 
-        // Plan: latest AI plan derivation for the day; user-edited blocks override overlapping AI blocks.
-        func planRows(producerSQL: String) throws -> [Row] {
-            guard let did = try String.fetchOne(db, sql: """
-                SELECT d.id FROM derivations d WHERE d.kind = 'plan' AND \(producerSQL)
-                  AND EXISTS (SELECT 1 FROM plan_blocks p WHERE p.derivation_id = d.id AND p.day = ?)
-                ORDER BY d.created_at DESC LIMIT 1
-                """, arguments: [day]) else { return [] }
-            return try Row.fetchAll(db, sql: """
-                SELECT p.*, s.done_at AS step_done_at FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
-                WHERE p.derivation_id = ? AND p.day = ? ORDER BY p.start_at
-                """, arguments: [did, day])
-        }
-        let userRows = try planRows(producerSQL: "d.producer = 'user'")
-        let aiRows = try planRows(producerSQL: "d.producer IN ('ai_quick','daydream')")
-        let userIv = userRows.map { Interval($0["start_at"], $0["end_at"]) }
+        // Plan: resolved by time span over the period (user > newest AI; a re-plan replaces only what it covers).
         func block(_ r: Row) -> TimelineBlock {
             let sid: String? = r["sphere_id"]
             return TimelineBlock(id: r["id"], lane: .plan, start: Date(timeIntervalSince1970: r["start_at"]),
                                  end: Date(timeIntervalSince1970: r["end_at"]), sphereId: sid,
                                  colorToken: sid.flatMap { color[$0] }, title: r["title"], isAway: false,
                                  source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
-                                 doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false)
+                                 doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false,
+                                 stepDone: (r["step_done_at"] as Double?) != nil,
+                                 suggested: (r["suggested"] as Int? ?? 0) != 0, reason: r["reason"], nextStepID: r["next_step_id"])
         }
-        let plan = (userRows.map(block) + aiRows.filter { r in
-            let iv = Interval(r["start_at"], r["end_at"])
-            return !userIv.contains { $0.start < iv.end && iv.start < $0.end }
-        }.map(block)).sorted { $0.start < $1.start }
+        // An open period's plan stops at its (expected) sleep: the next period's plan isn't today's.
+        let planTo = try WakingPeriods.planEnd(db, p, now: now)
+        let plan = try planRows(db, from: d0.unix, to: planTo.unix).map(block)
 
         // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
-        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: nowU)
+        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix))
         var resolved = storedRuns
         // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
         let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
-        if tailFrom < nowU {
-            resolved += try RuleAttribution.runs(db, from: tailFrom, to: nowU).map { ($0, "rule_live") }
+        if tailFrom < min(nowU, d1.unix) {
+            resolved += try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix)).map { ($0, "rule_live") }
         }
         let effective = resolved.map(\.0)
         let actual = resolved.map { r, p in
@@ -411,7 +620,7 @@ public enum TodayReader {
         let current: String? = work.last.flatMap { nowU - $0.end < 300 ? $0.sphereId : nil }
 
         let steps = try Row.fetchAll(db, sql: """
-            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
+            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
             """)
         var nextStep: [String: String] = [:]
         var nextStepID: [String: String] = [:]
@@ -454,11 +663,17 @@ public enum TodayReader {
             }
         let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
 
-        let focus: FocusBlockState? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
+        // A focus block collapses the widget only when it is the user's own, or the user said yes to it (开始专注, or
+        // saw the morning report with it). An AI block nobody agreed to is offered instead (pendingFocus).
+        let nowFocus: (TimelineBlock, FocusBlockState)? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
             let s = spheres.first { $0.id == b.sphereId }
-            return FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
-                              nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end)
+            return (b, FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
+                                       nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end, blockID: b.id))
         }
+        var agreed = false
+        if let (b, _) = nowFocus { agreed = b.source == "user" ? true : try PlanAcks.isAcked(db, blockID: b.id) }
+        let focus = agreed ? nowFocus?.1 : nil
+        let pendingFocus = agreed ? nil : nowFocus?.1
 
         // Latest tidy per entry (a later derivation supersedes an earlier one for the same entry).
         let latestTidy = """
@@ -496,10 +711,11 @@ public enum TodayReader {
         }
         // Reminders not yet notified, deadlines from yesterday on (an overdue one stays visible for a day).
         let upcoming = try Row.fetchAll(db, sql: """
-            SELECT id, kind, text, due_at FROM reminders WHERE cancelled_at IS NULL
+            SELECT id, kind, text, due_at, trigger, held_reason FROM reminders WHERE cancelled_at IS NULL
               AND ((kind = 'remind' AND notified_at IS NULL) OR (kind = 'deadline' AND due_at >= ?)) ORDER BY due_at LIMIT 20
             """, arguments: [nowU - 86_400]).map {
-            ReminderItem(id: $0["id"], kind: $0["kind"], text: $0["text"], due: Date(timeIntervalSince1970: $0["due_at"]))
+            ReminderItem(id: $0["id"], kind: $0["kind"], text: $0["text"], due: Date(timeIntervalSince1970: $0["due_at"]),
+                         trigger: $0["trigger"], held: $0["held_reason"])
         }
         var evidence: [String: [String]] = [:]
         for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {
@@ -527,8 +743,24 @@ public enum TodayReader {
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: focus, band: nil)
         snap.perSphere = perSphere
+        snap.pendingFocus = pendingFocus
+        snap.dayEnd = p.end
+        // Every open to-do (lines archived or finished left out), with its block in this period if it has one.
+        let blockFor = Dictionary(plan.filter { $0.nextStepID != nil && $0.end.unix > nowU }.map { ($0.nextStepID!, $0) }, uniquingKeysWith: { a, _ in a })
+        snap.todos = try Row.fetchAll(db, sql: """
+            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
+            WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
+            ORDER BY n.created_at
+            """).map { r in
+            let sid: String? = r["sphere_id"]
+            let b = blockFor[r["id"]]
+            return TodoItem(id: r["id"], text: r["text"], sphereId: sid, sphereName: sid.flatMap { names[$0] }, colorToken: sid.flatMap { color[$0] },
+                            createdAt: Date(timeIntervalSince1970: r["created_at"]), scheduledStart: b?.start, scheduledEnd: b?.end,
+                            suggested: b?.suggested ?? false, reason: b?.reason, whenHint: r["when_hint"], hintByUser: (r["hint_by"] as String?) == "user")
+        }
         snap.inbox = inbox
         snap.upcoming = upcoming
+        snap.markers = try markers(db, period: p, from: d0, to: planTo, now: now, plan: plan)
         snap.runs = effective
         snap.dayLines = dayLines
         snap.checks = checks

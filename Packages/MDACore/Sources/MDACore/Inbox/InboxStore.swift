@@ -43,6 +43,44 @@ public struct InboxStore: Sendable {
         }
     }
 
+    // MARK: To-dos
+
+    /// 不做: off the list (kept in the record; undo restores it).
+    public func dropTodo(_ id: String, now: Date = Date()) throws {
+        try db.writer.write { try $0.execute(sql: "UPDATE next_steps SET dropped_at = ? WHERE id = ? AND dropped_at IS NULL", arguments: [now.unix, id]) }
+    }
+    public func restoreTodo(_ id: String) throws {
+        try db.writer.write { try $0.execute(sql: "UPDATE next_steps SET dropped_at = NULL WHERE id = ?", arguments: [id]) }
+    }
+    /// 改时间: what the user said about when ("明天下午", "等 X 回复后"). The next re-plan follows it.
+    public func retimeTodo(_ id: String, when: String, now: Date = Date()) throws {
+        let w = when.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !w.isEmpty else { return }
+        try db.writer.write {
+            try $0.execute(sql: "UPDATE next_steps SET when_hint = ?, hint_by = 'user', hint_at = ? WHERE id = ?", arguments: [w, now.unix, id])
+        }
+    }
+
+    public struct Due: Sendable, Equatable { public var id: String; public var text: String; public var missed: Bool }
+
+    /// Reminders that should reach the user now (ReminderPolicy). Records why the others are held; none is dropped
+    /// for being old. Nothing is marked sent here: the caller does that once the user has seen it.
+    public func dueReminders(now: Date) throws -> [Due] {
+        try db.writer.write { db in
+            var out: [Due] = []
+            for (r, d) in try ReminderPolicy.evaluate(db, now: now) {
+                var held: String? = nil
+                switch d {
+                case .wait: break
+                case .hold(let why): held = why
+                case .fire(let missed): out.append(Due(id: r.id, text: r.text, missed: missed))
+                }
+                try db.execute(sql: "UPDATE reminders SET held_reason = ? WHERE id = ? AND held_reason IS NOT ?", arguments: [held, r.id, held])
+            }
+            return out
+        }
+    }
+
     public func cancelledReminderIDs(since: Date) throws -> [String] {
         try db.writer.read { try String.fetchAll($0, sql: "SELECT id FROM reminders WHERE cancelled_at >= ?", arguments: [since.unix]) }
     }

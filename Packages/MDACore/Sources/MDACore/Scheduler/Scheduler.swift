@@ -141,4 +141,6 @@ public enum TriggerID {
     public static let screenshotCleanup = "screenshot_cleanup"
     public static let llmResume = "llm_resume"
     public static let daydreamBackfill = "daydream_backfill"
+    public static let wakingPeriods = "waking_periods"
+    public static let replan = "replan"
 }

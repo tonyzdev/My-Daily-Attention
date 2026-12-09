@@ -102,7 +102,7 @@ import Testing
         let now = TodayReader.dayStart(for: Date()).addingTimeInterval(21.5 * 3600)
         try DemoFragmentedDay.seed(db, now: now)
         let s = try db.writer.read { try TodayReader.snapshot($0, now: now) }
-        #expect(s.active.count == 6 && s.plan.count == 7)
+        #expect(s.active.count == 6 && s.plan.count == 8)   // 7 nightly blocks + one 建议 slot for a to-do
         #expect(s.stats.switches > 30)
         #expect(s.stats.longestRunSeconds < 45 * 60)
         #expect(s.actual.contains { $0.sphereId == Leisure.id } && s.actual.contains(where: \.isAway))
