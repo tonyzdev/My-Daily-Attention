@@ -108,6 +108,12 @@ public struct ReminderItem: Sendable, Equatable, Identifiable {
     public var kind: String        // remind / deadline
     public var text: String
     public var due: Date
+    /// ReminderTrigger raw value; not `at` = waits for a state/event, and `due` is only when it was made.
+    public var trigger: String = "at"
+    /// Why it is held right now (focus / away / asleep), if it is.
+    public var held: String? = nil
+    /// "睡醒后" etc. for a conditional reminder.
+    public var condition: String? { ReminderTrigger(rawValue: trigger)?.label }
 }
 
 /// A finished line (archived with completed_at): history, can be reopened.
@@ -567,10 +573,11 @@ public enum TodayReader {
         }
         // Reminders not yet notified, deadlines from yesterday on (an overdue one stays visible for a day).
         let upcoming = try Row.fetchAll(db, sql: """
-            SELECT id, kind, text, due_at FROM reminders WHERE cancelled_at IS NULL
+            SELECT id, kind, text, due_at, trigger, held_reason FROM reminders WHERE cancelled_at IS NULL
               AND ((kind = 'remind' AND notified_at IS NULL) OR (kind = 'deadline' AND due_at >= ?)) ORDER BY due_at LIMIT 20
             """, arguments: [nowU - 86_400]).map {
-            ReminderItem(id: $0["id"], kind: $0["kind"], text: $0["text"], due: Date(timeIntervalSince1970: $0["due_at"]))
+            ReminderItem(id: $0["id"], kind: $0["kind"], text: $0["text"], due: Date(timeIntervalSince1970: $0["due_at"]),
+                         trigger: $0["trigger"], held: $0["held_reason"])
         }
         var evidence: [String: [String]] = [:]
         for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {

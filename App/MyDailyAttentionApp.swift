@@ -473,7 +473,7 @@ final class AppModel {
     /// Due reminder → again in an hour.
     func snoozeReminder(_ id: String) {
         guard let core else { return }
-        try? core.db.writer.write { try $0.execute(sql: "UPDATE reminders SET due_at = ? WHERE id = ? AND notified_at IS NULL", arguments: [now().addingTimeInterval(3600).timeIntervalSince1970, id]) }
+        try? core.db.writer.write { try $0.execute(sql: "UPDATE reminders SET due_at = ?, trigger = 'at', not_before = NULL WHERE id = ? AND notified_at IS NULL", arguments: [now().addingTimeInterval(3600).timeIntervalSince1970, id]) }
         Task { await refresh() }
     }
     func openNotificationSettings() {
@@ -668,9 +668,17 @@ final class AppModel {
             }
             if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
         }
-        if !isDemo { await notifier.sync(InboxStore(core.db), now: t) }
+        if !isDemo {
+            await notifier.sync(InboxStore(core.db), now: t)
+            // Notifications off: the widget shows what the policy lets out now.
+            let due = notifier.authorized == true ? [] : ((try? InboxStore(core.db).dueReminders(now: t)) ?? []).map(\.id)
+            if due != dueReminderIDs { dueReminderIDs = due }
+        }
         await refreshDaydream()
     }
+
+    /// Reminders ReminderPolicy lets out now, shown in the widget when system notifications are off.
+    var dueReminderIDs: [String] = []
 
     /// One line from SecretaryState (menu header).
     var secretarySummary: String?

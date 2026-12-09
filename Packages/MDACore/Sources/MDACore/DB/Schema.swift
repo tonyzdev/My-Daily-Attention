@@ -459,6 +459,18 @@ public enum Schema {
                 CREATE UNIQUE INDEX plan_block_acks_plan ON plan_block_acks(derivation_id, kind) WHERE derivation_id IS NOT NULL;
                 """)
         }
+        m.registerMigration("v13_reminder_triggers") { db in
+            // A reminder can hang on a state or event instead of a clock time. Old rows are clock reminders ('at').
+            // due_at stays NOT NULL: for conditional triggers it is when the reminder was made (display/order only).
+            try db.execute(sql: """
+                ALTER TABLE reminders ADD COLUMN trigger TEXT NOT NULL DEFAULT 'at'
+                    CHECK (trigger IN ('at','on_return','after_wake','after_block'));
+                ALTER TABLE reminders ADD COLUMN delay_min INTEGER;
+                ALTER TABLE reminders ADD COLUMN not_before REAL;
+                ALTER TABLE reminders ADD COLUMN block_id TEXT;
+                ALTER TABLE reminders ADD COLUMN held_reason TEXT;
+                """)
+        }
         return m
     }
 }

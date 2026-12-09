@@ -254,7 +254,7 @@ struct RightColumn: View {
             Spacer(minLength: 0)   // the only blank area in the column
             // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
             // has given up rows) so the paste box is never cut.
-            let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && $0.due <= snap.now } : []
+            let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && (model.isDemo ? $0.due <= snap.now : model.dueReminderIDs.contains($0.id)) } : []
             if !due.isEmpty || !snap.checks.isEmpty || !snap.proposed.isEmpty {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: Space.s3) {
@@ -353,7 +353,7 @@ struct DueReminderRow: View {
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("该提醒了（定在 \(Fmt.when(reminder.due, now: now))）" + (model.notificationsAllowed ? "" : " · 系统通知没开，所以显示在这里"))
+                Text("该提醒了（\(reminder.condition ?? "定在 \(Fmt.when(reminder.due, now: now))")）" + (model.notificationsAllowed ? "" : " · 系统通知没开，所以显示在这里"))
                     .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
                 HStack(spacing: Space.s1) {
                     Button("1 小时后") { model.snoozeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.dim))
@@ -890,7 +890,7 @@ struct ShelfBar: View {
                 segment(.completed, "已完成", snap.completedCount)
                 segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
                 segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0,
-                        detail: isToday ? snap.upcoming.first.map { Fmt.when($0.due, now: snap.now) } : nil)
+                        detail: isToday ? snap.upcoming.first.map { $0.condition ?? Fmt.when($0.due, now: snap.now) } : nil)
             }
             .lineLimit(1)
         }
@@ -961,7 +961,8 @@ struct ShelfBar: View {
                 row {
                     Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
                         .foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4")).fixedSize()
-                    Text(Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    Text(r.condition ?? Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    if let h = r.held { Text(h == "focus" ? "专注中，稍后" : "等你回来").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
                     Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
                     Spacer()
                     Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))

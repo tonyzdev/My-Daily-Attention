@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v7"
+    public static let promptVersion = "quick_tidy.v8"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -89,6 +89,9 @@ public struct QuickTidy: LLMTask {
         public var answer: String? = nil
         // v7
         public var status: StatusOut? = nil
+        // v8: a reminder can wait for a state/event instead of a clock time.
+        public var remind_trigger: String? = nil
+        public var remind_delay_min: Int? = nil
     }
     public struct Output: Codable, Sendable { public var items: [OutItem] }
 
@@ -103,12 +106,15 @@ public struct QuickTidy: LLMTask {
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status"],
+            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min"],
             "properties": {
               "entry_id": {"type": "string"},
               "intents": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["done","todo","remind","deadline","note","draft","log","preference","question"]}},
               "remind_at": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，到点发通知"},
               "remind_text": {"type": ["string","null"], "description": "通知里显示的一句话"},
+              "remind_trigger": {"type": ["string","null"], "enum": ["at","on_return","after_wake","after_block",null],
+                "description": "提醒挂在什么上：at 到 remind_at 的时刻；on_return 用户离开后回到电脑前；after_wake 下次睡醒后；after_block 当前这段计划结束后。不提醒时为 null"},
+              "remind_delay_min": {"type": ["integer","null"], "description": "条件满足后再等多少分钟，用户说了才填"},
               "due_at": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，截止时间"},
               "preference": {"type": ["string","null"], "description": "写进偏好档案的一句话"},
               "answer": {"type": ["string","null"], "description": "对提问的回答"},
@@ -155,13 +161,14 @@ public struct QuickTidy: LLMTask {
         3. material_type 只是标签（arXiv 等论文链接用 paper）。\(input.localInputs == true ? Self.localNote : Self.mediaNote)
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。
         5. next_step：intents 含 todo 时，写这件要做的事（用用户的原话，简短）；其余情况为 null。不要替用户编下一步。
-        6. remind_at / remind_text：用户要求提醒、或说了"X 点要做 Y"时，填提醒时间和一句提醒语。
-           提醒是为了让用户在能处理的时候看到，所以时间要落在用户醒着、有空、合适做这件事的时刻：
-           - 用户给了明确时刻，就用它。相对说法（"明天下午""晚上""过一会儿"）按"现在"推算，落到用户自己作息里这个说法对应的时段：
-             作息看偏好档案、用户最近说过的话和最近的记录，不要套用固定钟点。
-           - 用户把提醒挂在某件事上（某个状态结束后、某件事之后），或没说时间，就从"用户最近说过的话"和偏好档案里
-             推断那件事大概何时发生、用户何时能处理，取那之后的一个合理时刻；推断不出且用户没给时间时宁可晚一点，也不要提醒在用户说过自己不在的时段。
-           有截止时间而用户没说何时提醒时，若截止在 3 天内，选一个离截止还留得出时间做完、且用户大概醒着在电脑前的时刻提醒；否则 null。不在过去的时间提醒。
+        6. 提醒（remind_trigger / remind_at / remind_text / remind_delay_min）：用户要求提醒、或说了要在某个时刻做某事时填，否则全为 null。
+           - 提醒挂在用户的状态或事件上（睡醒后、回来后、这段做完后）时，用对应的 remind_trigger（after_wake / on_return / after_block），
+             remind_at 为 null，不要换算成钟点：本机会在条件真正满足时发出（醒来会先等用户缓一会儿）。用户说了"之后多久"才填 remind_delay_min。
+           - 只有用户给了时刻或相对时长（"X 点""半小时后""明天下午"）才用 at，并填 remind_at：相对说法按"现在"推算，
+             落到用户自己作息里这个说法对应的时段（看秘书的当前认知、偏好档案和最近说过的话，不套用固定钟点）。
+           - 本机会在用户专注、离开或睡着时暂缓提醒，回来再发，所以不必为了避开这些时段挪动时间。
+           - remind_text 是通知里的一句话。
+           有截止时间而用户没说何时提醒时，若截止在 3 天内，选一个离截止还留得出时间做完、且用户大概醒着在电脑前的时刻提醒（at）；否则 null。不在过去的时间提醒。
         7. due_at：intents 含 deadline 时填截止时间（外部截止只说了日期时，算到那一天的最后一分钟），否则 null。
         8. preference：intents 含 preference 时，用一句话写成偏好档案里的条目（沿用用户自己的说法，写成长期适用的规则），否则 null。
         9. answer：intents 含 question 时直接回答（2–4 句，用下面给出的记录和工作线信息；数据里没有的就如实说没有记录，不要编数字），否则 null。
@@ -367,11 +374,27 @@ public struct QuickTidyJob: JobHandler {
                               intents: item.intents == nil ? nil : try JSON.string(intents.map(\.rawValue)),
                               answer: answer?.isEmpty == false ? answer : nil).insert(db)
                 // Reminder / deadline (one of each per entry; a re-tidy of the same entry doesn't duplicate).
-                if let at = parseTime(item.remind_at), at.timeIntervalSince(now) > -60 {
-                    let text = item.remind_text?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? item.title
+                let remindText = item.remind_text?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? item.title
+                let trigger = item.remind_trigger.flatMap(ReminderTrigger.init(rawValue:)) ?? .at
+                let delay = item.remind_delay_min.map { min(max($0, 0), 24 * 60) }
+                if trigger == .at, let at = parseTime(item.remind_at), at.timeIntervalSince(now) > -60 {
                     try db.execute(sql: """
-                        INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at) VALUES (?, ?, 'remind', ?, ?, ?, ?)
-                        """, arguments: [IDs.new(), item.entry_id, text, at.unix, sphereID, now.unix])
+                        INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at, trigger, delay_min)
+                        VALUES (?, ?, 'remind', ?, ?, ?, ?, 'at', NULL)
+                        """, arguments: [IDs.new(), item.entry_id, remindText, at.unix, sphereID, now.unix])
+                } else if trigger != .at {
+                    // after_block: the block running now, else the next one. No block at all: it goes out after the delay.
+                    // A remind_at given with a condition is a "not before".
+                    var blockID: String? = nil
+                    if trigger == .afterBlock {
+                        let plan = try TodayReader.snapshot(db, now: now).plan
+                        blockID = (plan.first { $0.start <= now && now < $0.end } ?? plan.first { $0.start > now })?.id
+                    }
+                    try db.execute(sql: """
+                        INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at, trigger, delay_min, not_before, block_id)
+                        VALUES (?, ?, 'remind', ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, arguments: [IDs.new(), item.entry_id, remindText, now.unix, sphereID, now.unix, trigger.rawValue, delay,
+                                         parseTime(item.remind_at).map(\.unix), blockID])
                 }
                 if intents.contains(.deadline), let due = parseTime(item.due_at) {
                     try db.execute(sql: """
