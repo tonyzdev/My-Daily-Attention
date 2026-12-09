@@ -631,20 +631,26 @@ struct ClaimRow: View {
                 Button("认领") { model.claim(suggestion, lineName: lineName) }.buttonStyle(MiniButton(color: Theme.ink))
             }
             if open {
-                ForEach(suggestion.items, id: \.start) { it in
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                        Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
-                            .font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
-                        Text(it.place).foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                        Text(it.reason).foregroundStyle(Theme.faint).lineLimit(1).help("现记在 \(it.currentlyIn)")
-                        Spacer(minLength: Space.s1)
-                        // Where it sits now, when the stretches don't all sit in the same place.
-                        if Set(suggestion.items.map(\.currentlyIn)).count > 1 {
-                            Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint).lineLimit(1).fixedSize()
+                // Every stretch on one full line, in aligned columns; a row wider than the card scrolls sideways.
+                let mixed = Set(suggestion.items.map(\.currentlyIn)).count > 1
+                ScrollView(.horizontal) {
+                    Grid(alignment: .leading, horizontalSpacing: Space.s2, verticalSpacing: Space.s1) {
+                        ForEach(suggestion.items, id: \.start) { it in
+                            GridRow {
+                                Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
+                                    .font(Theme.num(.caption)).foregroundStyle(Theme.dim)
+                                Text(it.place).foregroundStyle(Theme.dim)
+                                Text(it.reason).foregroundStyle(Theme.faint).help("现记在 \(it.currentlyIn)")
+                                // Where it sits now, when the stretches don't all sit in the same place.
+                                if mixed { Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint) }
+                            }
+                            .lineLimit(1).fixedSize()
                         }
                     }
-                    .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+                    .padding(.trailing, Space.s2)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
             }
         }
         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
