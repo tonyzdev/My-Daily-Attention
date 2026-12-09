@@ -26,6 +26,8 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public var isFocus: Bool
     /// Plan only: the block's step was ticked off before the block started.
     public var doneEarly: Bool = false
+    /// Its to-do is done (at any time): such a block is never "missed".
+    public var stepDone: Bool = false
     /// Plan only: the secretary suggested this time (not the user, not the nightly plan) and why.
     public var suggested: Bool = false
     public var reason: String? = nil
@@ -471,6 +473,7 @@ public enum TodayReader {
                                  colorToken: sid.flatMap { color[$0] }, title: r["title"], isAway: false,
                                  source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
                                  doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false,
+                                 stepDone: (r["step_done_at"] as Double?) != nil,
                                  suggested: (r["suggested"] as Int? ?? 0) != 0, reason: r["reason"], nextStepID: r["next_step_id"])
         }
         let plan = try planRows(db, from: d0.unix, to: d1.unix).map(block)

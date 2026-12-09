@@ -10,7 +10,12 @@ public struct Replan: LLMTask {
     public static let promptVersion = "replan.v1"
     public static let tier = LLMTier.fast
 
-    public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
+    public struct StepRef: Codable, Sendable {
+        public var id: String; public var text: String
+        public var estimate_min: Int? = nil; public var when_hint: String? = nil
+        /// The user said when (改时间): follow it.
+        public var user_said: Bool = false
+    }
     public struct LineRef: Codable, Sendable { public var id: String; public var name: String; public var open_steps: [StepRef] }
     public struct TodoRef: Codable, Sendable {
         public var id: String; public var text: String; public var line_id: String?
@@ -29,7 +34,8 @@ public struct Replan: LLMTask {
         public var lines: [LineRef]
         /// To-dos without a line.
         public var todos: [TodoRef]
-        /// The user's own blocks (fixed) and blocks already under way.
+        /// The user's own blocks (fixed) and blocks already under way. (What the user said about a to-do's time is on
+        /// the to-do itself: when_hint with user_said.)
         public var fixedBlocks: [String]
         /// The current plan for the rest of the period (keep what still makes sense).
         public var currentPlan: [String]
@@ -165,14 +171,25 @@ public struct Replan: LLMTask {
 
     // MARK: Writing a single suggested slot (from a paste)
 
-    /// One suggested block for a to-do, if it is in the future, within a day, 15 min–4 h, and clear of the plan in
-    /// effect. Its own derivation covers only its span, so nothing else in the plan changes. Returns whether written.
+    /// One suggested block for a to-do, if it is at most 4 h and passes the same local check as a re-plan
+    /// (PlanCheck: inside [now, expected sleep), at least 15 min, clear of the plan in effect). Its own derivation
+    /// covers only its span, so nothing else in the plan changes. Returns whether written.
     @discardableResult
     public static func suggest(_ db: Database, stepID: String, sphereID: String?, title: String, start: Date, end: Date,
                                reason: String, version: String, callID: String?, now: Date) throws -> Bool {
         let a = start.unix, e = end.unix, len = e - a
-        guard a >= now.unix - 60, a <= now.unix + 24 * 3600, len >= 15 * 60, len <= 4 * 3600 else { return false }
-        guard try TodayReader.planRows(db, from: a, to: e).isEmpty else { return false }
+        guard len <= 4 * 3600 else { return false }
+        let state = try SecretaryState.compute(db, now: now)
+        let n = now.unix
+        let horizon = state.expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(state.period.start.unix + 16 * 3600, n + 2 * 3600)
+        let t0 = TodayReader.dayStart(for: now).unix
+        let rules = PlanCheck.Rules(t0: t0, windowStart: n - 60, windowEnd: min(horizon, t0 + 47 * 3600), maxFocusBlock: 0)
+        let fixed = try TodayReader.planRows(db, from: n - 60, to: rules.windowEnd + 4 * 3600)
+            .map { TodayReader.Interval(($0["start_at"] as Double) - t0, ($0["end_at"] as Double) - t0) }
+        let block = DaydreamPlan.Block(start: PlanCheck.hhmm(a - t0), end: PlanCheck.hhmm(e - t0), sphere_id: sphereID ?? "", title: title,
+                                       is_focus: false, next_step_id: stepID)
+        guard a >= t0, e - t0 < 48 * 3600,
+              PlanCheck.validate([block], active: [sphereID ?? ""], fixed: fixed, rules: rules).isEmpty else { return false }
         let period = try TodayReader.period(db, for: start, now: now)
         let d = Derivation(kind: "plan", producer: .aiQuick, promptVersion: version, llmCallId: callID, scopeStart: a, scopeEnd: e,
                            createdAt: now, note: "suggest:\(stepID)")
@@ -213,15 +230,15 @@ public struct Replan: LLMTask {
             """)
         let activeIDs = Set(spheres.map(\.id))
         let lines = spheres.map { s in
-            LineRef(id: s.id, name: s.name, open_steps: stepRows.filter { ($0["sphere_id"] as String?) == s.id }.map { StepRef(id: $0["id"], text: $0["text"]) })
+            LineRef(id: s.id, name: s.name, open_steps: stepRows.filter { ($0["sphere_id"] as String?) == s.id }.map {
+                StepRef(id: $0["id"], text: $0["text"], estimate_min: $0["estimate_min"], when_hint: $0["when_hint"],
+                        user_said: ($0["hint_by"] as String?) == "user")
+            })
         }
         let todos = stepRows.filter { r in (r["sphere_id"] as String?).map { !activeIDs.contains($0) } ?? true }.map {
             TodoRef(id: $0["id"], text: $0["text"], line_id: $0["sphere_id"], estimate_min: $0["estimate_min"], when_hint: $0["when_hint"],
                     user_said: ($0["hint_by"] as String?) == "user")
         }
-        // Lines' to-dos also carry the user's word on time.
-        let saidTimes = stepRows.filter { ($0["hint_by"] as String?) == "user" && ($0["sphere_id"] as String?).map(activeIDs.contains) == true }
-            .map { "待办「\($0["text"] as String)」：用户说 \($0["when_hint"] as String? ?? "")" }
         // Fixed: the user's own blocks, and whatever is under way now.
         let fixedBlocks = snap.plan.filter { $0.end.unix > n && ($0.source == "user" || $0.start.unix <= n) }
         let fixed = fixedBlocks.map { TodayReader.Interval(max($0.start.unix, n) - t0, $0.end.unix - t0) }
@@ -232,7 +249,7 @@ public struct Replan: LLMTask {
         }
         let input = Input(now: BeijingTime.iso(now), date: BeijingTime.fmt(now, "yyyy-MM-dd"), window: rules.windowText, focusMaxMin: baseline,
                           deepLeftMin: Int(rules.maxDeep / 60), reason: reason, lines: lines, todos: todos,
-                          fixedBlocks: fixedBlocks.map(line) + saidTimes, currentPlan: current.map(line),
+                          fixedBlocks: fixedBlocks.map(line), currentPlan: current.map(line),
                           secretary: state.promptBlock(.full), problems: [], previousAttempt: nil)
         return Prepared(input: input, rules: rules, active: activeIDs, steps: Set(stepRows.map { $0["id"] as String }),
                         fixed: fixed, period: state.period, current: current)

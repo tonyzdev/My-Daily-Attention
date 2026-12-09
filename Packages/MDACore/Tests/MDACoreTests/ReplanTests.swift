@@ -57,6 +57,52 @@ import Testing
         #expect(s.todos[0].scheduledStart == bj("2026-12-09 11:00") && s.todos[0].suggested)
     }
 
+    /// A pasted slot goes through the same check as a re-plan: past the expected sleep (here no rhythm yet: 16 h
+    /// after waking) it is refused.
+    @Test func suggestionIsCheckedLikeAPlan() throws {
+        let (db, _) = try fixture()
+        let now = bj("2026-12-09 08:30")
+        func put(_ a: String, _ b: String) throws -> Bool {
+            try db.writer.write { db in
+                try Replan.suggest(db, stepID: "t1", sphereID: nil, title: "买票", start: bj(a), end: bj(b), reason: "r", version: "t", callID: nil, now: now)
+            }
+        }
+        #expect(try !put("2026-12-10 01:00", "2026-12-10 01:30"))
+        #expect(try !put("2026-12-09 09:00", "2026-12-09 09:10"))      // under 15 min
+        #expect(try put("2026-12-09 23:00", "2026-12-09 23:30"))
+    }
+
+    /// The re-plan sees a lined to-do's estimate and the user's word on its time on the to-do itself; the user's word
+    /// is not passed off as a fixed block.
+    @Test func lineTodosCarryTheirTimeHints() async throws {
+        let (db, a) = try fixture()
+        try await db.writer.write { db in
+            try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, estimate_min) VALUES ('t2', ?, '写第 3 节', ?, 50)",
+                           arguments: [a.id, bj("2026-12-09 08:06").unix])
+        }
+        try InboxStore(db).retimeTodo("t2", when: "下午 3 点后", now: bj("2026-12-09 08:10"))
+        let p = try await db.writer.read { try Replan.prepare($0, now: bj("2026-12-09 08:30"), reason: "r") }
+        let step = try #require(p.input.lines.first?.open_steps.first { $0.id == "t2" })
+        #expect(step.estimate_min == 50 && step.when_hint == "下午 3 点后" && step.user_said)
+        #expect(!p.input.fixedBlocks.contains { $0.contains("下午 3 点后") })
+    }
+
+    /// A block whose to-do got done (even after the block) is not "missed".
+    @Test func doneTodoBlockIsNotMissed() throws {
+        let (db, a) = try fixture()
+        try present(db, "2026-12-09 08:30", "2026-12-09 10:00")
+        try db.writer.write { db in
+            let d = Derivation(kind: "plan", producer: .aiQuick, promptVersion: Replan.promptVersion, scopeStart: bj("2026-12-09 08:20").unix,
+                               scopeEnd: bj("2026-12-09 23:00").unix, createdAt: bj("2026-12-09 08:20"))
+            try d.insert(db)
+            try db.execute(sql: "INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id) VALUES ('m',?,?,?,?,?,'ai_quick','买票',0,'t1')",
+                           arguments: [d.id, "2026-12-09", bj("2026-12-09 09:00").unix, bj("2026-12-09 09:30").unix, a.id])
+            try db.execute(sql: "UPDATE next_steps SET done_at = ? WHERE id = 't1'", arguments: [bj("2026-12-09 09:45").unix])
+        }
+        let s = try db.writer.read { try SecretaryState.compute($0, now: bj("2026-12-09 09:59")) }
+        #expect(s.missed.isEmpty)
+    }
+
     @Test func whenToReplan() throws {
         let (db, a) = try fixture()
         func why(_ t: String) throws -> String? { try db.writer.read { try Replan.reason($0, now: bj(t)) } }

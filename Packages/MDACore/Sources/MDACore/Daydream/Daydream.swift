@@ -339,7 +339,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v5"
+    public static let promptVersion = "daydream_review.v6"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -364,6 +364,8 @@ public struct DaydreamReview: LLMTask {
         public var imagePaths: [String]
         /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
         public var secretary: String? = nil
+        /// Open to-dos without a line (optional: older inputs decode).
+        public var todos: [String]? = nil
     }
     public struct Pattern: Codable, Sendable, Equatable { public var statement: String; public var occurrences: Int; public var evidence: [String] }
     public struct ProfileUpdate: Codable, Sendable, Equatable {
@@ -450,6 +452,8 @@ public struct DaydreamReview: LLMTask {
         \(input.pasted.isEmpty ? "（无）" : input.pasted.joined(separator: "\n"))
         截图（S 编号，附 OCR 片段）：
         \((try? JSON.string(input.shots)) ?? "[]")
+        还没归线的待办：
+        \((input.todos ?? []).isEmpty ? "（无）" : (input.todos ?? []).joined(separator: "\n"))
         已有偏好档案：
         \((try? JSON.string(input.facts)) ?? "[]")
         过去 14 天对账（日梦写下的记录值）：
@@ -464,10 +468,14 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v7"
+    public static let promptVersion = "daydream_plan.v8"
     public static let tier = LLMTier.deep
 
-    public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
+    public struct StepRef: Codable, Sendable {
+        public var id: String; public var text: String
+        /// Minutes it takes, and when (the user's word when user_said). Optional: older inputs decode.
+        public var estimate_min: Int? = nil; public var when_hint: String? = nil; public var user_said: Bool? = nil
+    }
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var open_steps: [StepRef] }
     public struct Input: Codable, Sendable {
         public var today: String
@@ -489,6 +497,8 @@ public struct DaydreamPlan: LLMTask {
         public var focusMaxMin: Int? = nil
         /// SecretaryState.promptBlock: where the user is and what they said about themselves (optional: older inputs decode).
         public var secretary: String? = nil
+        /// Open to-dos without a line (sphere_id "" when planned). Optional: older inputs decode.
+        public var todos: [StepRef]? = nil
     }
     public struct Block: Codable, Sendable, Equatable {
         public var start: String; public var end: String; public var sphere_id: String; public var title: String; public var is_focus: Bool
@@ -506,7 +516,7 @@ public struct DaydreamPlan: LLMTask {
           "properties": {
             "start": {"type": "string", "description": "HH:MM，北京时间"},
             "end": {"type": "string", "description": "HH:MM；小时数可以超过 24，表示次日凌晨"},
-            "sphere_id": {"type": "string"},
+            "sphere_id": {"type": "string", "description": "工作线 id；做没归线的待办时为空字符串"},
             "title": {"type": "string", "description": "≤15 字"},
             "is_focus": {"type": "boolean"},
             "next_step_id": {"type": ["string","null"], "description": "这块要做的那一步（open_steps 里的 id）；集中回消息之类的时间盒填 null"}
@@ -523,18 +533,21 @@ public struct DaydreamPlan: LLMTask {
         """
         你在为用户排下一个清醒期（醒来到入睡，按北京时间 \(input.tomorrow) 的钟点）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
-        - 只用下面列出的活跃工作线（sphere_id 必须是其中之一）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
+        - 只用下面列出的活跃工作线（sphere_id 必须是其中之一；做"还没归线的待办"时 sphere_id 为空字符串 ""，next_step_id 填它的 id）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
         - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：这是从"现在或预计醒来"到"预计入睡"的窗口，按用户自己的作息算出，不要排到窗口外。
           每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
         - 专注块（is_focus=true）留给最难、最重要的事，放在复盘认为状态最好的时段；单块不超过 \(input.focusMaxMin.map { "\($0)" } ?? "用户能保持的") 分钟（用户自己的基线），
           深度专注全天合计不超过 4 小时（超过后收益很小）。其余块是浅层工作（is_focus=false）。块之间留出余量。
-        - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
+        - 待办带 estimate_min（大概多少分钟）和 when_hint（大概何时；user_said=true 是用户亲口说的，按用户说的放）。
+        - 一块只做一件事：要推进某一步就填它的 next_step_id（必须是这条线 open_steps 里的，或还没归线的待办），标题写那一步；不要把几件事塞进同一块。没有具体事项的时间盒（例如"集中回消息"）填 null。这一步提前做完时，对应的块会显示为已完成。
         - adjustments：相对这一天的做法，下一天要做的最多 3 处调整，每条一句，具体可执行（说清哪一块、挪到什么时段或改成什么），依据来自记录。
         - rationale：2–3 句说明依据，只引用给出的记录值。
         \(input.problems.isEmpty ? "" : "\n上一版没有通过自检，问题如下，请修正后重新给出完整计划：\n" + input.problems.map { "- \($0)" }.joined(separator: "\n") + "\n上一版：\((try? JSON.string(input.previousAttempt ?? [])) ?? "[]")\n")
         \(input.secretary ?? "秘书的当前认知：（无）")
         活跃工作线（open_steps 是还没做完的步骤）：
         \((try? JSON.string(input.spheres)) ?? "[]")
+        还没归线的待办：
+        \((try? JSON.string(input.todos ?? [])) ?? "[]")
         今天（\(input.today)）的对账：
         \((try? JSON.string(input.reconciliation)) ?? "[]")
         今天每小时的投入（分钟）：
@@ -1037,7 +1050,7 @@ public struct DaydreamStepJob: JobHandler {
         let d0 = run.d0
         struct Gathered: Sendable {
             var spheres: [DaydreamReview.SphereRef]; var keyframes: [String]; var pasted: [String]; var facts: [DaydreamReview.FactRef]
-            var history: [String]; var answers: [String]; var shots: [(ShotRow, String)]
+            var history: [String]; var answers: [String]; var shots: [(ShotRow, String)]; var todos: [String]
         }
         let g = try await db.writer.read { db -> Gathered in
             let all = try Sphere.fetchAll(db)
@@ -1072,6 +1085,7 @@ public struct DaydreamStepJob: JobHandler {
                                        evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count)
             }
             let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names)
+            let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
             let answers = try Row.fetchAll(db, sql: """
                 SELECT a.question, a.answer, r.day FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id ORDER BY a.created_at DESC LIMIT 10
                 """).map { "\($0["day"] as String? ?? "")「\($0["question"] as String? ?? "")」→ \($0["answer"] as String? ?? "")" }
@@ -1088,7 +1102,7 @@ public struct DaydreamStepJob: JobHandler {
                 if shots.count >= Self.maxShots { break }
             }
             return Gathered(spheres: spheres, keyframes: keyframes, pasted: pasted, facts: facts, history: history, answers: answers,
-                            shots: Array(shots.prefix(Self.maxShots)))
+                            shots: Array(shots.prefix(Self.maxShots)), todos: todos)
         }
         var shotRefs: [DaydreamReview.ShotRef] = [], paths: [String] = [], shotIDs: [String] = []
         for (s, sphere) in g.shots {
@@ -1102,7 +1116,8 @@ public struct DaydreamStepJob: JobHandler {
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
                                          facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs,
                                          imagePaths: runner.textOnly ? [] : paths,   // text-only: the S refs keep their OCR
-                                         secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: run.end)).promptBlock(.full) })
+                                         secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: run.end)).promptBlock(.full) },
+                                         todos: g.todos)
         let result = try await runner.run(DaydreamReview(), input, jobID: jobID)
         let out = result.output
         let refs = Dictionary(uniqueKeysWithValues: recon.timeline.map { ($0.ref, $0.run_id) })
@@ -1173,13 +1188,19 @@ public struct DaydreamStepJob: JobHandler {
         let target = PlanCheck.target(now: planNow, state: state, runPeriodStart: run.period.start, baselineMin: baseline,
                                       waking: waking, next: run.nextDate)
         let (tomorrow, t0, rules) = (target.day, target.t0, target.rules)
-        let (spheres, facts, fixed, deadlines) = try await db.writer.read { db in
+        let (spheres, todos, facts, fixed, deadlines) = try await db.writer.read { db in
+            // Every open to-do: on an active line, or without a line ("" below). A to-do of a line that isn't active
+            // waits with its line.
             var open: [String: [DaydreamPlan.StepRef]] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
-                open[r["sphere_id"], default: []].append(.init(id: r["id"], text: r["text"]))
+            for r in try Row.fetchAll(db, sql: """
+                SELECT id, sphere_id, text, estimate_min, when_hint, hint_by FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL ORDER BY created_at
+                """) {
+                open[(r["sphere_id"] as String?) ?? "", default: []].append(.init(id: r["id"], text: r["text"], estimate_min: r["estimate_min"],
+                                                                                  when_hint: r["when_hint"], user_said: (r["hint_by"] as String?) == "user"))
             }
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
                 .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, open_steps: open[$0.id] ?? []) }
+            let todos = Array((open[""] ?? []).prefix(30))
             let facts = try String.fetchAll(db, sql: "SELECT statement || '（置信度 ' || printf('%.2f', confidence) || '）' FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
             var fixed: [(Double, Double, String)] = []
             // The user's own blocks in that window (by time, not by day label).
@@ -1195,20 +1216,22 @@ public struct DaydreamStepJob: JobHandler {
                 let line = (r["sphere_id"] as String?).flatMap { names[$0] }.map { "（线：\($0)）" } ?? ""
                 return "\(f.string(from: Date(timeIntervalSince1970: r["due_at"]))) \((r["kind"] as String) == "deadline" ? "截止" : "提醒")：\(r["text"] as String)\(line)"
             }
-            return (spheres, facts, fixed, deadlines)
+            return (spheres, todos, facts, fixed, deadlines)
         }
-        guard !spheres.isEmpty else {
-            let o = PlanStepOutput(skipped: "没有活跃工作线", versions: 0, problems: [], output: nil, final: [], trace: "下一天的计划：没有活跃工作线，跳过")
+        guard !spheres.isEmpty || !todos.isEmpty else {
+            let o = PlanStepOutput(skipped: "没有活跃工作线和待办", versions: 0, problems: [], output: nil, final: [], trace: "下一天的计划：没有活跃工作线和待办，跳过")
             return (try JSON.string(o), [], "skipped")
         }
-        let active = Set(spheres.map(\.id))
-        let stepsOf = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, Set($0.open_steps.map(\.id))) })
+        // "" is "no line": only for a block that does a lineless to-do.
+        let active = Set(spheres.map(\.id)).union(todos.isEmpty ? [] : [""])
+        var stepsOf = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, Set($0.open_steps.map(\.id))) })
+        stepsOf[""] = Set(todos.map(\.id))
         let fixedIv = fixed.map { TodayReader.Interval($0.0 - t0, $0.1 - t0) }
         var input = DaydreamPlan.Input(
             today: run.day, tomorrow: tomorrow, spheres: spheres, reconciliation: recon.rows, hourly: recon.hourly,
             notes: rev.review.notes_for_planner, patterns: rev.review.patterns.map(\.statement), facts: facts,
             fixedBlocks: fixed.map { "\(Daydream.hm($0.0))–\(Daydream.hm($0.1)) \($0.2)" }, deadlines: deadlines, problems: [], previousAttempt: nil,
-            window: rules.windowText, focusMaxMin: baseline, secretary: state?.promptBlock(.full))
+            window: rules.windowText, focusMaxMin: baseline, secretary: state?.promptBlock(.full), todos: todos)
         var calls: [String] = [], problemsLog: [[String]] = []
         var result = try await runner.run(DaydreamPlan(), input, jobID: jobID)
         calls.append(result.callID)
@@ -1224,10 +1247,11 @@ public struct DaydreamStepJob: JobHandler {
             trace += " → v2" + (problems.isEmpty ? " 自检通过" : "（仍有问题，丢弃不合格的块）")
         }
         // A step id the model made up (or from another line) just unlinks the block; it stays a plain time box.
-        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv, rules: rules)).map { b in
+        let final = (problems.isEmpty ? result.output.blocks : PlanCheck.sanitize(result.output.blocks, active: active, fixed: fixedIv, rules: rules)).compactMap { b -> DaydreamPlan.Block? in
             var b = b
             if let s = b.next_step_id, stepsOf[b.sphere_id]?.contains(s) != true { b.next_step_id = nil }
-            return b
+            // A block with no line is only for a lineless to-do.
+            return b.sphere_id.isEmpty && b.next_step_id == nil ? nil : b
         }
         let callID = result.callID
         try await db.writer.write { db in
@@ -1239,7 +1263,7 @@ public struct DaydreamStepJob: JobHandler {
                     INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
                     VALUES (?,?,?,?,?,?,'daydream',?,?,?)
                     """, arguments: [IDs.new(), d.id, tomorrow, t0 + PlanCheck.seconds(b.start)!, t0 + PlanCheck.seconds(b.end)!,
-                                     b.sphere_id, b.title, b.is_focus, b.next_step_id])
+                                     b.sphere_id.isEmpty ? nil : b.sphere_id, b.title, b.is_focus, b.next_step_id])
             }
         }
         var o = PlanStepOutput(skipped: nil, versions: calls.count, problems: problemsLog, output: result.output, final: final, trace: trace)
@@ -1288,7 +1312,7 @@ public struct DaydreamStepJob: JobHandler {
                 atComputerMin: recon.at_computer_min, longestMin: recon.longest_min, switches: recon.switches,
                 unattributedMin: recon.unattributed_min, mismatch: rev.review.mismatch, patterns: rev.review.patterns,
                 adjustments: plan.output?.adjustments ?? [],
-                plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: names[$0.sphere_id] ?? "?", title: $0.title, is_focus: $0.is_focus) },
+                plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: $0.sphere_id.isEmpty ? "未归线" : names[$0.sphere_id] ?? "?", title: $0.title, is_focus: $0.is_focus) },
                 suggestions: rev.review.suggestions.map(\.text), question: rev.review.question, trace: trace, calls: calls,
                 wallSeconds: Date().unix - run.startedAt, archiveDir: archive,
                 lineChecks: try Row.fetchAll(db, sql: """

@@ -211,7 +211,8 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         }
         let currentBlock = snap.plan.first { $0.start <= now && now < $0.end }.map(block)
         let remaining = snap.plan.filter { $0.start > now }.map(block)
-        let missed = snap.plan.filter { $0.end <= now && !$0.doneEarly }.filter { b in
+        // A block whose to-do got done (then or since) wasn't missed.
+        let missed = snap.plan.filter { $0.end <= now && !$0.doneEarly && !$0.stepDone }.filter { b in
             let len = b.end.timeIntervalSince(b.start)
             let did = snap.runs.filter { $0.sphereId == b.sphereId }.reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
             return did < 0.5 * len

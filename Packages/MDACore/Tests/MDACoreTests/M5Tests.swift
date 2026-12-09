@@ -112,7 +112,11 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         let db = try AppDatabase.inMemory()
         let paper = Sphere(name: "论文", status: .active, slot: 0), app = Sphere(name: "App", status: .active, slot: 1)
         let oldFact = ProfileFact(id: "f-old", statement: "下午专注更好", confidence: 0.62, evidence: "[]", derivationId: nil, createdAt: 0, supersededBy: nil)
-        try await db.writer.write { db in try paper.insert(db); try app.insert(db); try oldFact.insert(db) }
+        try await db.writer.write { db in
+            try paper.insert(db); try app.insert(db); try oldFact.insert(db)
+            // A to-do without a line: the plan may place it too.
+            try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at) VALUES ('tx', NULL, '买火车票', 0)")
+        }
         // A day: paper 09:00–10:00, app 10:00–11:30, away, paper 14:00–15:00.
         try addSegment(db, "2026-12-07 09:00", "2026-12-07 10:00", app: "Word", title: "论文 第3节")
         try addSegment(db, "2026-12-07 10:00", "2026-12-07 11:30", app: "Xcode", title: "MDA")
@@ -141,7 +145,8 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
                 let overlap = planCalls.items.count == 1
                 return """
                 {"blocks":[{"start":"14:30","end":"14:50","sphere_id":"\(paper.id)","title":"写第4节","is_focus":true},
-                           {"start":"\(overlap ? "14:40" : "16:45")","end":"17:30","sphere_id":"\(app.id)","title":"App","is_focus":false}],
+                           {"start":"\(overlap ? "14:40" : "16:45")","end":"17:30","sphere_id":"\(app.id)","title":"App","is_focus":false},
+                           {"start":"18:00","end":"18:30","sphere_id":"","title":"买火车票","is_focus":false,"next_step_id":"tx"}],
                  "adjustments":["论文块挪到 14:30"],"rationale":"下午最长连续段在论文上"}
                 """
             }
@@ -168,20 +173,24 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         #expect(rep.day == "2026-12-07" && rep.report.tomorrow == "2026-12-08")
         #expect(rep.report.rows.map(\.name) == ["论文", "App"])
         #expect(rep.report.rows.first?.actual_min == 120)
-        #expect(rep.report.plan.count == 2 && rep.report.question != nil)
+        #expect(rep.report.plan.count == 3 && rep.report.question != nil)
+        #expect(rep.report.plan.last?.sphere == "未归线")
+        #expect(planCalls.items[0].contains("买火车票"))           // lineless to-dos are in the plan's input
         #expect(rep.report.trace.contains { $0.contains("置信度 0.62 → 0.71") })
         #expect(rep.report.trace.contains { $0.contains("v1 → 自检") && $0.contains("v2 自检通过") })
         #expect(rep.report.calls.count == 4)    // attribution, review, plan v1, plan v2
         #expect(planCalls.items.count == 2 && planCalls.items[1].contains("重叠"))
 
         let (blocks, steps, superseded, evidence, sources) = try await db.writer.read { db in
-            (try Row.fetchAll(db, sql: "SELECT source, day FROM plan_blocks").map { "\($0["source"] as String)@\($0["day"] as String)" },
+            (try Row.fetchAll(db, sql: "SELECT source, day, sphere_id, next_step_id FROM plan_blocks ORDER BY start_at").map {
+                "\($0["source"] as String)@\($0["day"] as String)" + (($0["sphere_id"] as String?) == nil ? ":\($0["next_step_id"] as String? ?? "")" : "")
+            },
              try String.fetchAll(db, sql: "SELECT step FROM daydream_steps ORDER BY created_at"),
              try String.fetchOne(db, sql: "SELECT superseded_by FROM profile_facts WHERE id = 'f-old'"),
              try String.fetchOne(db, sql: "SELECT evidence FROM profile_facts WHERE superseded_by IS NULL AND statement = '下午专注更好'"),
              Set(try TodayReader.snapshot(db, now: bj("2026-12-07 23:00")).actual.map(\.source)))
         }
-        #expect(blocks == ["daydream@2026-12-08", "daydream@2026-12-08"])
+        #expect(blocks == ["daydream@2026-12-08", "daydream@2026-12-08", "daydream@2026-12-08:tx"])
         #expect(steps == ["attribution#0", "reconcile", "review", "plan", "report"])
         #expect(superseded != nil)
         #expect(evidence?.contains("activity_segments") == true && evidence?.contains("screenshots") == true)
