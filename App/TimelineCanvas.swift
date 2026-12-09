@@ -1,7 +1,7 @@
 import MDACore
 import SwiftUI
 
-/// Vertical timeline 00:00–24:00 Beijing (scrolls inside DayTimeline): plan lane, actual lane, blue band (M6), white line,
+/// Vertical timeline over one waking period, Beijing time (scrolls inside DayTimeline): plan lane, actual lane, blue band (M6), white line,
 /// red "now" arrow. Geometry follows merged.html (176 px wide column).
 struct TimelineCanvas: View {
     let snap: TodaySnapshot
@@ -10,14 +10,24 @@ struct TimelineCanvas: View {
     /// Only today has a "now" arrow; past days draw the white line to the end of the day.
     var isToday = true
 
-    static let startHour = 0.0, endHour = 24.0, bandStart = 6.0
+    static let startHour = 0.0, bandStart = 6.0, bandEnd = 24.0
     static let hourHeight: CGFloat = 40
-    /// Space above 00:00 and below 24:00 so the first/last tick and its label aren't clipped by the edges.
+    /// Space above the first tick and below the last so they and their labels aren't clipped by the edges.
     static let inset: CGFloat = 12
-    static var height: CGFloat { CGFloat(endHour - startHour) * hourHeight + 2 * inset }
+    /// Axis length in hours: the period as long as it was (a closed one), at least 24 h while it goes on, and
+    /// always past the last block; even, 12–36.
+    static func hours(_ snap: TodaySnapshot) -> Double {
+        let o = origin(snap)
+        var end = snap.dayEnd ?? o.addingTimeInterval(24 * 3600)
+        for b in snap.plan + snap.actual where b.end > end { end = b.end }
+        if snap.dayEnd == nil, snap.now > end { end = snap.now }
+        let h = (end.timeIntervalSince(o) / 3600).rounded(.up)
+        return min(max((h / 2).rounded(.up) * 2, 12), 36)
+    }
+    static func height(_ snap: TodaySnapshot) -> CGFloat { CGFloat(hours(snap) - startHour) * hourHeight + 2 * inset }
     static func y(hour: Double) -> CGFloat { inset + CGFloat(hour - startHour) * hourHeight }
     /// Top of the axis: the day's start rounded down to the hour (midnight for a calendar day; the wake hour for a
-    /// waking period, so a period that crosses midnight stays on one 24 h axis). P7 makes the length follow the period.
+    /// waking period, so a period that crosses midnight stays on one axis).
     static func origin(_ snap: TodaySnapshot) -> Date {
         let t = snap.dayStart.timeIntervalSince1970
         return Date(timeIntervalSince1970: (t / 3600).rounded(.down) * 3600)
@@ -41,27 +51,31 @@ struct TimelineCanvas: View {
             func y(_ hour: Double) -> CGFloat { Self.y(hour: hour) }
             let origin = Self.origin(snap)
             func yd(_ d: Date) -> CGFloat { y(d.timeIntervalSince(origin) / 3600) }
+            let endHour = Self.hours(snap)
 
             // Blue band (historical, M6).
             if showBand, let band = snap.band, band.count > 1 {
                 var p = Path()
                 p.move(to: CGPoint(x: W, y: y(Self.bandStart)))
                 for (i, v) in band.enumerated() {
-                    p.addLine(to: CGPoint(x: W - CGFloat(v) * Self.curveW, y: y(Self.bandStart + Double(i) * (Self.endHour - Self.bandStart) / Double(band.count - 1))))
+                    p.addLine(to: CGPoint(x: W - CGFloat(v) * Self.curveW, y: y(Self.bandStart + Double(i) * (Self.bandEnd - Self.bandStart) / Double(band.count - 1))))
                 }
                 p.addLine(to: CGPoint(x: W, y: H)); p.closeSubpath()
                 ctx.fill(p, with: .color(Color(hex: 0x7AA2FF, alpha: 0.14)))
             }
 
             // Ticks every 2 h. An hour label the now arrow/line would cross is left out (the arrow says the time).
-            let nowYForLabels: CGFloat? = isToday ? y(min(max(snap.now.timeIntervalSince(origin) / 3600, Self.startHour), Self.endHour)) : nil
-            for h in stride(from: Self.startHour, through: Self.endHour, by: 2) {
+            let nowYForLabels: CGFloat? = isToday ? y(min(max(snap.now.timeIntervalSince(origin) / 3600, Self.startHour), endHour)) : nil
+            for h in stride(from: Self.startHour, through: endHour, by: 2) {
                 let yy = y(h)
                 var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
                 ctx.stroke(line, with: .color(.white.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 if let ny = nowYForLabels, ny > yy - 8, ny < yy + 32 { continue }   // arrow line or the time label above it
-                if h < Self.endHour {
-                    ctx.draw(Text(String(format: "%02d:00", Self.clockHour(snap, h))).font(Theme.num(.caption)).foregroundStyle(Theme.faint),
+                if h < endHour {
+                    // Crossing midnight: the 00:00 tick carries the new date.
+                    let clock = Self.clockHour(snap, h)
+                    let label = clock == 0 && h > 0 ? Fmt.md(origin.addingTimeInterval(h * 3600)) : String(format: "%02d:00", clock)
+                    ctx.draw(Text(label).font(Theme.num(.caption, clock == 0 && h > 0 ? .semibold : .regular)).foregroundStyle(Theme.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
                 }
             }
@@ -135,7 +149,7 @@ struct TimelineCanvas: View {
             // Now arrow (Beijing time), today only.
             guard isToday else { return }
             let nh = snap.now.timeIntervalSince(origin) / 3600
-            let ny = y(min(max(nh, Self.startHour), Self.endHour))
+            let ny = y(min(max(nh, Self.startHour), endHour))
             var nowLine = Path(); nowLine.move(to: CGPoint(x: 0, y: ny)); nowLine.addLine(to: CGPoint(x: W, y: ny))
             ctx.stroke(nowLine, with: .color(Theme.now), lineWidth: 1.5)
             var tri = Path()

@@ -2,7 +2,7 @@ import AppKit
 import MDACore
 import SwiftUI
 
-/// Left column: the 00:00–24:00 timeline in a vertical scroll view. Scrolling past the top/bottom edge pulls
+/// Left column: one waking period's timeline in a vertical scroll view. Scrolling past the top/bottom edge pulls
 /// against the native rubber band; past a threshold the hint flips to "松手切换", and releasing switches to the
 /// previous/next day (mouse wheels: keep rolling at the edge). The new day slides in from the edge it came from.
 struct DayTimeline: View {
@@ -17,7 +17,7 @@ struct DayTimeline: View {
         let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(TimelineCanvas.origin(today)) / 3600)
         VStack(spacing: 0) {
             // The lane names live in the widget's shared header band (HeaderBand), so both columns' first rows align.
-            DayScroller(contentHeight: TimelineCanvas.height, scroll: model.timelineScroll, nowY: nowY,
+            DayScroller(contentHeight: TimelineCanvas.height(snap), scroll: model.timelineScroll, nowY: nowY,
                         canPrev: model.canGoPrevDay, canNext: model.canGoNextDay,
                         onPull: { p in if p != pull { pull = p } },
                         onSwitch: { d in Task { await model.shiftDay(d) } }) {
@@ -28,10 +28,10 @@ struct DayTimeline: View {
             }
         }
         .overlay(alignment: .top) {
-            if pull.edge < 0 { PullHint(pull: pull, target: Fmt.dateBar(model.viewedDayStart.addingTimeInterval(-86_400))).padding(.top, 12) }
+            if pull.edge < 0 { PullHint(pull: pull, target: "上一天").padding(.top, 12) }
         }
         .overlay(alignment: .bottom) {
-            if pull.edge > 0 { PullHint(pull: pull, target: Fmt.dateBar(model.viewedDayStart.addingTimeInterval(86_400))).padding(.bottom, 12) }
+            if pull.edge > 0 { PullHint(pull: pull, target: "下一天").padding(.bottom, 12) }
         }
         .overlay {
             if let flash {

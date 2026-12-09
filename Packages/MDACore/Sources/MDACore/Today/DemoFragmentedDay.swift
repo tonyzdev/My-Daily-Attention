@@ -94,6 +94,10 @@ public enum DemoFragmentedDay {
 
             // What actually happened: phases with weighted lines, short runs, message glances, idle blips.
             let phases: [(Double, Double, [(String, Double)])] = [
+                // The previous waking period runs past midnight (yesterday 14:00 → today 01:30), then sleep until 08:36.
+                (-10, -6, [("s2", 0.4), ("s1", 0.3), ("s3", 0.3)]),
+                (-6, -5.2, [("away", 1)]),
+                (-5.2, 1.5, [("s7", 0.4), ("s1", 0.3), ("fun", 0.15), ("s3", 0.15)]),
                 (8.6, 9.4, [("s3", 0.5), ("fun", 0.3), ("s1", 0.2)]),
                 (9.4, 12.3, [("s1", 0.42), ("s2", 0.2), ("s3", 0.2), ("s7", 0.18)]),
                 (12.3, 13.3, [("away", 1)]),

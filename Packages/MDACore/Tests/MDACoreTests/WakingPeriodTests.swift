@@ -243,3 +243,22 @@ import Testing
         #expect(throws: (any Error).self) { try DayRecompute.apply(db, now: bj("2026-12-10 13:00"), backup: dir.appendingPathComponent("backup.sqlite")) }
     }
 }
+
+/// P7: the demo has a waking period that runs past midnight; its snapshot knows where it ended.
+@Suite struct CrossMidnightDemoTests {
+    @Test func previousDemoPeriodCrossesMidnight() throws {
+        let db = try AppDatabase.inMemory()
+        let now = bj("2026-12-09 16:00")
+        try DemoFragmentedDay.seed(db, now: now)
+        let (today, prev) = try db.writer.read { db in
+            (try TodayReader.period(db, for: now, now: now), try TodayReader.period(db, for: bj("2026-12-09 01:00"), now: now))
+        }
+        #expect(BeijingTime.mdhm(today.start) == "12-09 08:36")
+        #expect(BeijingTime.mdhm(prev.start) == "12-08 14:00" && prev.end == today.start)
+        let s = try db.writer.read { try TodayReader.snapshot($0, now: prev.end!.addingTimeInterval(-1), period: prev) }
+        #expect(s.dayEnd == today.start)
+        #expect(s.actual.contains { $0.end > bj("2026-12-09 00:30") })   // runs past midnight are in that day
+        let t = try db.writer.read { try TodayReader.snapshot($0, now: now) }
+        #expect(t.dayEnd == nil && t.dayStart == today.start)
+    }
+}

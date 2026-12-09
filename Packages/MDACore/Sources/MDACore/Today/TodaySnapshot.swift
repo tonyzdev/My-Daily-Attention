@@ -187,6 +187,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var day: String
     public var now: Date
     public var dayStart: Date
+    /// When the waking period ended (the next wake); nil while it goes on. Calendar day: midnight.
+    public var dayEnd: Date? = nil
     public var plan: [TimelineBlock]
     public var actual: [TimelineBlock]
     public var streaks: [Streak]
@@ -631,6 +633,7 @@ public enum TodayReader {
             focus: focus, band: nil)
         snap.perSphere = perSphere
         snap.pendingFocus = pendingFocus
+        snap.dayEnd = p.end
         // Every open to-do (lines archived or finished left out), with its block in this period if it has one.
         let blockFor = Dictionary(plan.filter { $0.nextStepID != nil && $0.end.unix > nowU }.map { ($0.nextStepID!, $0) }, uniquingKeysWith: { a, _ in a })
         snap.todos = try Row.fetchAll(db, sql: """

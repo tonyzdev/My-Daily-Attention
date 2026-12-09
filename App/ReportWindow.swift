@@ -131,6 +131,12 @@ struct ReportView: View {
         }
     }
 
+    /// "25:30" (the plan's clock past midnight) → "次日 01:30".
+    static func clock(_ s: String) -> String {
+        guard let sec = PlanCheck.seconds(s), sec >= 86_400 else { return s }
+        return "次日 " + PlanCheck.hhmm(sec - 86_400)
+    }
+
     private func tomorrow(_ r: MorningReport) -> some View {
         Block("\(Self.md(r.tomorrow)) 的计划", note: "已写进时间轴；你改过的块不会被覆盖") {
             VStack(alignment: .leading, spacing: Space.s3) {
@@ -138,7 +144,7 @@ struct ReportView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(r.plan.enumerated()), id: \.offset) { i, b in
                             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-                                Text("\(b.start)–\(b.end)").font(Theme.num(.body)).foregroundStyle(Theme.dim).frame(width: 92, alignment: .leading)
+                                Text("\(Self.clock(b.start))–\(Self.clock(b.end))").font(Theme.num(.body)).foregroundStyle(Theme.dim).frame(width: 92, alignment: .leading)
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     HStack(spacing: Space.s2) {
                                         Text(b.sphere).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink)
