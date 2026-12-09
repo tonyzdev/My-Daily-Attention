@@ -44,6 +44,7 @@ struct WidgetRoot: View {
         .clipShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Space.window, style: .continuous).strokeBorder(Theme.line))
         .environment(\.colorScheme, .dark)
+        .scrollIndicators(.never)   // no scroll bars anywhere in the widget; trackpad / wheel still scroll
         .onChange(of: model.isCollapsed, initial: true) { _, v in onCollapseChange(v) }
     }
 }
@@ -237,8 +238,7 @@ struct RightColumn: View {
                     .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
                     .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
                 }
-                .scrollIndicators(.automatic)
-                .scrollBounceBehavior(.basedOnSize)
+                                .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
                 // Natural height, growing into all the free space above the bottom group; scrolls only when the
@@ -842,8 +842,7 @@ struct ShelfBar: View {
         VStack(alignment: .leading, spacing: Space.s1) {
             if open != .none {
                 ScrollView(.vertical) { VStack(alignment: .leading, spacing: 0) { list } }
-                    .scrollIndicators(.automatic)
-                    .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
+                                        .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
                     .transition(.opacity)
             }
             HStack(spacing: Space.s2) {
