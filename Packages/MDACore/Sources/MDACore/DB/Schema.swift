@@ -485,6 +485,14 @@ public enum Schema {
                 ALTER TABLE plan_blocks ADD COLUMN reason TEXT;
                 """)
         }
+        m.registerMigration("v15_stated_status_retidy") { db in
+            // A re-tidy of an entry states its status again: rows stay append-only, the newest tidy's row is the one
+            // that counts (SecretaryState reads it), so one entry may now have several rows.
+            try db.execute(sql: """
+                DROP INDEX stated_status_entry;
+                CREATE INDEX stated_status_entry ON stated_status(entry_id);
+                """)
+        }
         return m
     }
 }

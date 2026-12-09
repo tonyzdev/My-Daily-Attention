@@ -99,6 +99,47 @@ import Testing
         #expect(SecretaryState.judge(s, presence: pres, runs: [], names: [:], now: bj("2026-12-09 18:40").unix).conflict != nil)
     }
 
+    /// "出门，6 点回来" (away with a return time): past 18:30 and not back is a contradiction too.
+    @Test func saidAwayUntilButStillAway() throws {
+        let s = StatedStatus(id: "x", entryId: nil, kind: .away, text: "出门，6 点回来", sphereId: nil, saidAt: bj("2026-12-09 15:00"),
+                             until: bj("2026-12-09 18:00"), expiresAt: bj("2026-12-09 21:00"))
+        let pres = [(bj("2026-12-09 12:00").unix, bj("2026-12-09 15:05").unix)]
+        #expect(SecretaryState.judge(s, presence: pres, runs: [], names: [:], now: bj("2026-12-09 18:20").unix).conflict == nil)
+        let late = SecretaryState.judge(s, presence: pres, runs: [], names: [:], now: bj("2026-12-09 18:40").unix)
+        #expect(late.conflict?.contains("18:00 回来") == true)
+        // Back at 18:10: no contradiction, and the statement is over.
+        let back = pres + [(bj("2026-12-09 18:10").unix, bj("2026-12-09 18:40").unix)]
+        let j = SecretaryState.judge(s, presence: back, runs: [], names: [:], now: bj("2026-12-09 18:40").unix)
+        #expect(j.conflict == nil && j.fulfilled)
+    }
+
+    /// A re-tidy of the same paste states its status again: the newest tidy's statement is the one read.
+    @Test func reTidyReplacesTheStatement() async throws {
+        let db = try await fixture()
+        let entry = try #require(try await db.writer.read { try Entry.fetchOne($0) })
+        try await QuickTidyJob.apply(QuickTidy.Output(items: [item(entry, intents: ["log"], status: .init(kind: "away", until: nil, text: "出门一下"))]),
+                                     callID: "c", entries: [entry], spheres: [], db: db)
+        var s = try state(db, "2026-12-09 09:30")
+        #expect(s.said.map(\.status.kind) == [.away])
+        #expect(s.said.first?.status.text == "出门一下")
+        // Re-tidied as plain notes: no statement stands.
+        try await QuickTidyJob.apply(QuickTidy.Output(items: [item(entry, intents: ["note"])]), callID: "c", entries: [entry], spheres: [], db: db)
+        s = try state(db, "2026-12-09 09:30")
+        #expect(s.said.isEmpty)
+    }
+
+    /// A subtitle batch attributed late sees the state as of the batch's end, not of when the job ran.
+    @Test func attributionSeesTheStateAtTheBatchEnd() async throws {
+        let db = try await fixture()
+        let batch = try #require(try await db.writer.write { try SubtitleBatcher.cut($0, until: bj("2026-12-09 05:00"), now: bj("2026-12-09 05:00")) })
+        let backend = FakeBackend { _ in throw LLMError.processFailed(code: 1, stderr: "stop") }
+        let job = SubtitleAttributionJob(db: db, runner: LLMRunner(db: db, backend: backend, archiveRoot: nil))
+        _ = try? await job.handle(Job(id: 1, kind: SubtitleAttributionJob.kind, priority: 0, payload: try JSON.string(["batchID": batch.id]), attempts: 0))
+        let p = try #require(backend.requests.first?.prompt)
+        let end = try #require(try await db.writer.read { try Double.fetchOne($0, sql: "SELECT range_end FROM subtitle_batches WHERE id = ?", arguments: [batch.id]) })
+        #expect(p.contains("现在：\(BeijingTime.iso(Date(timeIntervalSince1970: end)))"))
+    }
+
     @Test func saidDoingXButRecordSaysY() throws {
         let s = StatedStatus(id: "x", entryId: nil, kind: .doing, text: "在写 A", sphereId: "A", saidAt: bj("2026-12-09 15:00"),
                              until: nil, expiresAt: bj("2026-12-09 18:00"))

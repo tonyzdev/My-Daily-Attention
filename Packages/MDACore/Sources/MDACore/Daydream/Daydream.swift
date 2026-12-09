@@ -911,7 +911,7 @@ public struct DaydreamStepJob: JobHandler {
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
             previous: previous, hints: hints, profile: facts,
-            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.brief) })
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: lines.map(\.end).max()!)).promptBlock(.brief) })
         let result = try await runner.run(DaydreamAttribution(part: p.chunk + 1, parts: parts), input, jobID: jobID)
         let n = try await SubtitleAttributionJob.apply(result.output, callID: result.callID, batchID: batchID, lines: lines,
                                                        range: (lines[0].start, lines.map(\.end).max()!), spheres: spheres,
@@ -1102,7 +1102,7 @@ public struct DaydreamStepJob: JobHandler {
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
                                          facts: g.facts, history: g.history, answers: g.answers, shots: shotRefs,
                                          imagePaths: runner.textOnly ? [] : paths,   // text-only: the S refs keep their OCR
-                                         secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
+                                         secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: run.end)).promptBlock(.full) })
         let result = try await runner.run(DaydreamReview(), input, jobID: jobID)
         let out = result.output
         let refs = Dictionary(uniqueKeysWithValues: recon.timeline.map { ($0.ref, $0.run_id) })

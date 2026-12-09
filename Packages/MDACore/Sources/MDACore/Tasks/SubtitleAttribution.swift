@@ -131,7 +131,8 @@ public struct SubtitleAttributionJob: JobHandler {
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
             previous: previous, hints: hints, profile: facts,
-            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.brief) })
+            // The state as of the batch's end (a batch run late must not see what happened after it).
+            secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: range.1)).promptBlock(.brief) })
         let result = try await runner.run(SubtitleAttribution(), input, jobID: job.id)
         let n = try await Self.apply(result.output, callID: result.callID, batchID: batchID, lines: lines, range: range,
                                      spheres: spheres, producer: .aiQuick, promptVersion: SubtitleAttribution.promptVersion, db: db)

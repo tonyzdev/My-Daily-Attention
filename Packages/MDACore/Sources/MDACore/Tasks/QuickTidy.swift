@@ -439,13 +439,14 @@ public struct QuickTidyJob: JobHandler {
                    spheres.first(where: { $0.id == lid }).map({ $0.status == .active || $0.status == .shelved }) == true {
                     try SphereStore.addCheck(db, sphere: lid, kind: "said_done", evidence: item.title, source: "entry:\(item.entry_id)", now: now)
                 }
-                // The user's own state ("要去睡了"): kept with an expiry set here; whether it stands is judged on read.
+                // The user's own state ("要去睡了"): kept with an expiry set here; whether it stands is judged on read. A
+                // re-tidy writes a new row; the newest tidy of the entry is the one read.
                 if intents.contains(.log), let st = item.status, let kind = StatedStatus.Kind(rawValue: st.kind),
                    let entry = entries.first(where: { $0.id == item.entry_id }) {
                     let said = Date(timeIntervalSince1970: entry.createdAt)
                     let until = parseTime(st.until).flatMap { $0 > said ? $0 : nil }
                     try db.execute(sql: """
-                        INSERT OR IGNORE INTO stated_status (id, entry_id, derivation_id, kind, text, sphere_id, said_at, until_at, expires_at)
+                        INSERT INTO stated_status (id, entry_id, derivation_id, kind, text, sphere_id, said_at, until_at, expires_at)
                         VALUES (?,?,?,?,?,?,?,?,?)
                         """, arguments: [IDs.new(), item.entry_id, d.id, kind.rawValue, st.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? item.title,
                                          sphereID, said.unix, until?.unix, StatedStatus.expiry(kind: kind, saidAt: said, until: until).unix])

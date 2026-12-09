@@ -94,6 +94,11 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         let left = gaps.first { $0.length >= longAbsence && $0.start >= t }
         switch s.kind {
         case .sleep, .away:
+            // "Out, back at 6": past 6 + 30 min and not back since.
+            if s.kind == .away, let u = s.until?.unix, now >= u + backLate, overlap(presence, u, now) < 60,
+               !(presence.last.map { $0.1 >= now - presentWithin } ?? false) {
+                return ("说了 \(BeijingTime.hm(s.until!)) 回来，已过 \(Int((now - u) / 60)) 分钟仍不在电脑前", false)
+            }
             if let g = left {
                 // They did leave. Still away, or back (the statement is over).
                 return (nil, !g.open)
@@ -150,8 +155,13 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         var since: Date? = atComputer ? nil : lastEnd.map(Date.init(timeIntervalSince1970:))
 
         // What the user said (last 24 h, not expired), judged against the record.
+        // Per entry only the row of its newest tidy (a re-tidy restates or drops the status).
         let statuses = try Row.fetchAll(db, sql: """
-            SELECT * FROM stated_status WHERE said_at <= ? AND said_at >= ? AND expires_at > ? ORDER BY said_at
+            SELECT s.* FROM stated_status s WHERE s.said_at <= ? AND s.said_at >= ? AND s.expires_at > ?
+              AND (s.entry_id IS NULL OR s.derivation_id IS NULL OR s.derivation_id = (
+                   SELECT d.id FROM entry_tidies t JOIN derivations d ON d.id = t.derivation_id WHERE t.entry_id = s.entry_id
+                   ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1))
+            ORDER BY s.said_at
             """, arguments: [n, n - 24 * 3600, n]).map { r in
             StatedStatus(id: r["id"], entryId: r["entry_id"], kind: StatedStatus.Kind(rawValue: r["kind"]) ?? .other, text: r["text"],
                          sphereId: r["sphere_id"], saidAt: Date(timeIntervalSince1970: r["said_at"]),
