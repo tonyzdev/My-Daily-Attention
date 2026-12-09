@@ -58,6 +58,29 @@ import Testing
         #expect(PlanCheck.sanitize([b], active: ["a"], fixed: [], rules: none).isEmpty)
     }
 
+    /// A review that runs after the user already woke into a newer period (catch-up, late or backfill run) plans the
+    /// rest of that period — state and plan built at the same `now` — not the period after the next sleep.
+    @Test func lateRunPlansThePeriodJustWokenInto() throws {
+        let db = try AppDatabase.inMemory()
+        for d in ["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"] { try present(db, "\(d) 08:00", "\(d) 23:59") }
+        try present(db, "2026-12-09 08:00", "2026-12-09 09:05")
+        let now = bj("2026-12-09 09:05")
+        let (state, prev) = try db.writer.read { db in
+            (try SecretaryState.compute(db, now: now), try TodayReader.period(db, for: bj("2026-12-08 20:00"), now: now))
+        }
+        #expect(state.presence == .atComputer && state.period.start == bj("2026-12-09 08:00"))
+        let t = PlanCheck.target(now: now, state: state, runPeriodStart: prev.start, baselineMin: 40, waking: true,
+                                 next: ("2026-12-09", bj("2026-12-09 00:00").unix))
+        #expect(t.current && t.day == state.period.day)
+        #expect(t.rules.windowStart == now.unix)
+        #expect(t.rules.windowEnd == bj("2026-12-09 23:59").unix)
+        #expect(t.rules.windowText == "09:05–23:59")
+        // The run of the current period itself (the user about to sleep) still plans the next one.
+        let own = PlanCheck.target(now: now, state: state, runPeriodStart: state.period.start, baselineMin: 40, waking: true,
+                                   next: ("2026-12-10", bj("2026-12-10 00:00").unix))
+        #expect(!own.current && own.rules.windowStart >= bj("2026-12-10 08:00").unix)
+    }
+
     /// An AI focus block collapses the widget only after the user agreed to it; the user's own blocks always do.
     @Test func onlyAgreedFocusBlocksCollapse() throws {
         let db = try AppDatabase.inMemory()

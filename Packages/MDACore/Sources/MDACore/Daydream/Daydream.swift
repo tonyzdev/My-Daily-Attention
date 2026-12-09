@@ -568,9 +568,44 @@ public enum PlanCheck {
         return Double(h * 3600 + m * 60)
     }
 
+    /// The user is already up in a newer period than the one a run reviewed (a catch-up, a late or backfill run): the
+    /// plan is for the rest of that period, not for the one after the next sleep.
+    public static func plansCurrent(state: SecretaryState?, runPeriodStart: Date?) -> Bool {
+        guard let s = state, let r = runPeriodStart, !s.period.isCalendar else { return false }
+        return s.presence != .asleep && s.period.start > r
+    }
+
+    /// Which period a review's plan is for (its label and the midnight its HH:MM count from) and its window.
+    public struct Target: Sendable, Equatable { public var day: String; public var t0: Double; public var rules: Rules; public var current: Bool }
+
+    /// `next`: the label/midnight to use when there is no rhythm to go by (the calendar date after the run's day).
+    public static func target(now: Date, state: SecretaryState?, runPeriodStart: Date, baselineMin: Int, waking: Bool,
+                              next: (day: String, t0: Double)) -> Target {
+        if waking, plansCurrent(state: state, runPeriodStart: runPeriodStart), let s = state {
+            let from = max(now, s.period.start)
+            let t0 = TodayReader.dayStart(for: from).unix
+            return Target(day: s.period.day, t0: t0, rules: rules(t0: t0, now: now, state: s, baselineMin: baselineMin, runPeriodStart: runPeriodStart),
+                          current: true)
+        }
+        let (day, t0): (String, Double) = {
+            if waking, let w = state?.expectedWake, w > now { return (DayKey.string(for: w), TodayReader.dayStart(for: w).unix) }
+            return next
+        }()
+        return Target(day: day, t0: t0, rules: rules(t0: t0, now: now, state: state, baselineMin: baselineMin, runPeriodStart: runPeriodStart),
+                      current: false)
+    }
+
     /// The window for planning the next day: from max(now, expected wake) to the expected sleep (medians of recent days).
-    /// Without enough history: from max(now, 06:00 of the plan date) for 18 h.
-    public static func rules(t0: Double, now: Date, state: SecretaryState?, baselineMin: Int) -> Rules {
+    /// Without enough history: from max(now, 06:00 of the plan date) for 18 h. When the user is already up in a newer
+    /// period than `runPeriodStart` (see `plansCurrent`): from max(now, that period's wake) to its expected sleep.
+    public static func rules(t0: Double, now: Date, state: SecretaryState?, baselineMin: Int, runPeriodStart: Date? = nil) -> Rules {
+        if let s = state, plansCurrent(state: s, runPeriodStart: runPeriodStart) {
+            let start = max(now.unix, s.period.start.unix)
+            var end = s.expectedSleep?.unix ?? s.medianAwake.map { s.period.start.unix + $0 } ?? s.period.start.unix + 16 * 3600
+            // Up later than usual: at least 2 h ahead.
+            end = min(max(end, start + 2 * 3600), t0 + 47 * 3600)
+            return Rules(t0: t0, windowStart: start, windowEnd: end, maxFocusBlock: Double(baselineMin) * 60)
+        }
         let fallbackStart = max(now.unix, t0 + 6 * 3600)
         var start = fallbackStart, end = t0 + 24 * 3600
         if let s = state, let awake = s.medianAwake {
@@ -1105,11 +1140,10 @@ public struct DaydreamStepJob: JobHandler {
             (try? SecretaryState.compute(db, now: planNow), (try? FocusBaseline.compute(db, now: planNow)) ?? FocusBaseline.defaultMinutes,
              try WakingPeriods.mode(db) == .waking)
         }
-        let (tomorrow, t0): (String, Double) = {
-            if waking, let w = state?.expectedWake, w > planNow { return (DayKey.string(for: w), TodayReader.dayStart(for: w).unix) }
-            return run.nextDate
-        }()
-        let rules = PlanCheck.rules(t0: t0, now: planNow, state: state, baselineMin: baseline)
+        // Already up in a newer period (catch-up after waking, a late or backfill run): the rest of that period.
+        let target = PlanCheck.target(now: planNow, state: state, runPeriodStart: run.period.start, baselineMin: baseline,
+                                      waking: waking, next: run.nextDate)
+        let (tomorrow, t0, rules) = (target.day, target.t0, target.rules)
         let (spheres, facts, fixed, deadlines) = try await db.writer.read { db in
             var open: [String: [DaydreamPlan.StepRef]] = [:]
             for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
