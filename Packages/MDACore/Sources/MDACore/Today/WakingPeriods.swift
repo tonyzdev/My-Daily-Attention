@@ -277,6 +277,14 @@ public enum WakingPeriods {
         return xs.count % 2 == 1 ? xs[xs.count / 2] : (xs[xs.count / 2 - 1] + xs[xs.count / 2]) / 2
     }
 
+    /// Median sleep length (onset → wake) of the same periods; nil without any.
+    public static func medianSleep(_ periods: [DayPeriod]) -> Double? {
+        let closed = periods.dropFirst().filter { $0.end != nil && $0.sleepStart != nil && !$0.fallback && !$0.isCalendar }.suffix(7)
+        let xs = closed.map { $0.end!.unix - $0.sleepStart!.unix }.sorted()
+        guard !xs.isEmpty else { return nil }
+        return xs.count % 2 == 1 ? xs[xs.count / 2] : (xs[xs.count / 2 - 1] + xs[xs.count / 2]) / 2
+    }
+
     /// Where an open period's plan is read up to: the sleep onset once known, else the expected sleep (median awake
     /// length), else 24 h after the wake — but never before `now`. Reading to `upper` (36 h) would pull the next
     /// period's plan into this one.

@@ -35,6 +35,21 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
 }
 
 /// An open to-do (with or without a line) and when it is planned, if it is.
+/// A reminder on the timeline's plan lane: at its clock time (`at`), or — for one that waits for a state or event
+/// (睡醒后 / 回到电脑前 / 这段计划结束后) — when its condition was met, else when it is expected (`estimated`).
+/// A marker, never a block: it is not focus and never collapses the widget.
+public struct TimelineMarker: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var at: Date
+    public var text: String
+    public var trigger: String
+    /// The time is a guess (the condition hasn't been met yet).
+    public var estimated: Bool
+    /// Already sent (notification, or shown as due).
+    public var sent: Bool
+    public var condition: String? { ReminderTrigger(rawValue: trigger)?.label }
+}
+
 public struct TodoItem: Sendable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -228,6 +243,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var claims: [ClaimSuggestion] = []
     /// An AI focus block running now that the user hasn't agreed to: offered (开始专注), doesn't collapse the widget.
     public var pendingFocus: FocusBlockState? = nil
+    /// Reminders placed on the timeline (in this day's plan range).
+    public var markers: [TimelineMarker] = []
 }
 
 public enum TodayReader {
@@ -246,6 +263,95 @@ public enum TodayReader {
     /// The day holding `t`: a waking period, or the calendar day when `day.boundary = calendar`.
     public static func period(_ db: Database, for t: Date, now: Date? = nil) throws -> DayPeriod {
         try WakingPeriods.period(db, for: t, now: now)
+    }
+
+    // MARK: Reminders on the timeline
+
+    /// Reminders that fall in [from, to]: clock reminders at their time; condition reminders when the condition was
+    /// met (ReminderPolicy.moment), else at their expected time, marked estimated. One with no basis for a guess
+    /// (回到电脑前 while the user is here) isn't placed — it stays in the 提醒 list.
+    static func markers(_ db: Database, period p: DayPeriod, from: Date, to: Date, now: Date, plan: [TimelineBlock]) throws -> [TimelineMarker] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, text, trigger, due_at, created_at, delay_min, not_before, block_id, notified_at FROM reminders
+            WHERE kind = 'remind' AND cancelled_at IS NULL AND (notified_at IS NULL OR notified_at >= ?) AND created_at < ?
+            ORDER BY due_at
+            """, arguments: [from.unix - 86_400, to.unix])
+        guard !rows.isEmpty else { return [] }
+        let n = now.unix
+        let rs = rows.map { r in
+            (ReminderPolicy.Reminder(id: r["id"], text: r["text"], trigger: ReminderTrigger(rawValue: r["trigger"]) ?? .at,
+                                     due: Date(timeIntervalSince1970: r["due_at"]), createdAt: Date(timeIntervalSince1970: r["created_at"]),
+                                     delayMin: r["delay_min"], notBefore: (r["not_before"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                                     blockID: r["block_id"]),
+             (r["notified_at"] as Double?).map(Date.init(timeIntervalSince1970:)))
+        }
+        // What the policy needs to place condition reminders (built here: ReminderPolicy.context reads this snapshot).
+        let needsContext = rs.contains { $0.0.trigger != .at && $0.1 == nil }
+        var ctx: ReminderPolicy.Context? = nil
+        var periods: [DayPeriod] = []
+        if needsContext {
+            let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+            let ids = rs.compactMap(\.0.blockID)
+            var ends: [String: Date] = [:]
+            if !ids.isEmpty {
+                for r in try Row.fetchAll(db, sql: "SELECT id, end_at FROM plan_blocks WHERE id IN (\(databaseQuestionMarks(count: ids.count)))",
+                                          arguments: StatementArguments(ids)) {
+                    ends[r["id"]] = Date(timeIntervalSince1970: r["end_at"])
+                }
+            }
+            let m = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [ReminderKeys.afterWakeMinutes])
+                .flatMap { try? JSON.decode(Int.self, $0) } ?? ReminderPolicy.defaultAfterWakeMin
+            let cur = try WakingPeriods.period(db, for: now, now: now)
+            ctx = ReminderPolicy.Context(now: now, presence: (present.last?.1 ?? 0) >= n - SecretaryState.presentWithin ? .atComputer : .away,
+                                         present: present, periodStart: cur.start, focusEnd: nil, blockEnds: ends,
+                                         blocks: plan.map { (start: $0.start, end: $0.end) },
+                                         afterWakeMin: min(max(m, ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound),
+                                         minSleep: try WakingPeriods.config(db).minSleep)
+            if try WakingPeriods.mode(db) == .waking { periods = try WakingPeriods.all(db, now: max(n, try WakingPeriods.horizon(db) ?? 0)) }
+        }
+        func guess(_ r: ReminderPolicy.Reminder, _ c: ReminderPolicy.Context) throws -> Date? {
+            let delay = TimeInterval(r.delayMin ?? 0) * 60
+            switch r.trigger {
+            case .at, .afterBlock:
+                return nil   // `at` has its time; after_block without any block has no basis
+            case .onReturn:
+                // Away now: it goes out on return; the record can't say when. A stated return time is the guess.
+                let st = try Row.fetchOne(db, sql: """
+                    SELECT until_at FROM stated_status WHERE kind IN ('away','back') AND until_at IS NOT NULL AND said_at >= ? AND until_at > ?
+                    ORDER BY said_at DESC LIMIT 1
+                    """, arguments: [r.createdAt.unix, n])
+                if let u = st?["until_at"] as Double? { return Date(timeIntervalSince1970: u + delay) }
+                return c.presence == .away ? now : nil
+            case .afterWake:
+                let need = TimeInterval(r.delayMin ?? c.afterWakeMin) * 60
+                // Already woke since it was made: needs a little more time at the computer.
+                if c.periodStart > r.createdAt { return max(now, c.periodStart.addingTimeInterval(need)) }
+                // The next wake: sleep onset (known or expected) + usual sleep.
+                let cur = periods.last { $0.start <= now } ?? p
+                let awake = WakingPeriods.medianAwake(periods) ?? 16 * 3600
+                let slept = WakingPeriods.medianSleep(periods) ?? 8 * 3600
+                let onset = cur.sleepStart ?? max(now, cur.start.addingTimeInterval(awake))
+                return onset.addingTimeInterval(slept + need)
+            }
+        }
+        var out: [TimelineMarker] = []
+        for (r, sent) in rs {
+            var at: Date, estimated = false
+            if r.trigger == .at {
+                at = max(r.due, r.notBefore ?? r.due)
+            } else if let s = sent {
+                at = s
+            } else if let c = ctx, let m = ReminderPolicy.moment(r, c) {
+                at = m; estimated = m > now   // e.g. a block's planned end: it may still move
+            } else if let c = ctx, var g = try guess(r, c) {
+                if let nb = r.notBefore, nb > g { g = nb }
+                at = g; estimated = true
+            } else { continue }
+            guard at >= from, at <= to else { continue }
+            out.append(TimelineMarker(id: r.id, at: at, text: r.text, trigger: r.trigger.rawValue, estimated: estimated,
+                                      sent: sent != nil))
+        }
+        return out.sorted { $0.at < $1.at }
     }
 
     // MARK: Plan resolution (pure)
@@ -654,6 +760,7 @@ public enum TodayReader {
         }
         snap.inbox = inbox
         snap.upcoming = upcoming
+        snap.markers = try markers(db, period: p, from: d0, to: planTo, now: now, plan: plan)
         snap.runs = effective
         snap.dayLines = dayLines
         snap.checks = checks

@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v9"
+    public static let promptVersion = "quick_tidy.v10"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -97,7 +97,14 @@ public struct QuickTidy: LLMTask {
         public var todo_slot: Slot? = nil
         public var todo_when_hint: String? = nil
     }
-    public struct Slot: Codable, Sendable, Equatable { public var start: String; public var end: String; public var reason: String }
+    public struct Slot: Codable, Sendable, Equatable {
+        public var start: String; public var end: String; public var reason: String
+        /// v10: the user gave this time themselves (it is theirs, kept even where the plan has something else).
+        public var by_user: Bool? = nil
+        public init(start: String, end: String, reason: String, by_user: Bool? = nil) {
+            self.start = start; self.end = end; self.reason = reason; self.by_user = by_user
+        }
+    }
     public struct Output: Codable, Sendable { public var items: [OutItem] }
 
     public static let outputSchema = """
@@ -121,12 +128,13 @@ public struct QuickTidy: LLMTask {
                 "description": "提醒挂在什么上：at 到 remind_at 的时刻；on_return 用户离开后回到电脑前；after_wake 下次睡醒后；after_block 当前这段计划结束后。不提醒时为 null"},
               "remind_delay_min": {"type": ["integer","null"], "description": "条件满足后再等多少分钟，用户说了才填"},
               "todo_estimate_min": {"type": ["integer","null"], "description": "todo 大概要多少分钟"},
-              "todo_slot": {"type": ["object","null"], "additionalProperties": false, "required": ["start","end","reason"],
+              "todo_slot": {"type": ["object","null"], "additionalProperties": false, "required": ["start","end","reason","by_user"],
                 "description": "为没给时间的 todo 选的时段；放不下为 null",
                 "properties": {
                   "start": {"type": "string", "description": "yyyy-MM-dd HH:mm 北京时间"},
                   "end": {"type": "string", "description": "yyyy-MM-dd HH:mm 北京时间"},
-                  "reason": {"type": "string", "description": "一句话：为什么放在这里"}}},
+                  "reason": {"type": "string", "description": "一句话：为什么放在这里"},
+                  "by_user": {"type": "boolean", "description": "时间是用户自己给的为 true，你替用户选的为 false"}}},
               "todo_when_hint": {"type": ["string","null"], "description": "放不下或时间不定时，大概何时做（用户的说法或你的判断）"},
               "due_at": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，截止时间"},
               "preference": {"type": ["string","null"], "description": "写进偏好档案的一句话"},
@@ -185,7 +193,7 @@ public struct QuickTidy: LLMTask {
         6b. 待办的时间（todo_estimate_min / todo_slot / todo_when_hint）：intents 含 todo 时，估计要多少分钟。
            用户没给时间时，作为秘书替用户在接下来的空档里选一个时段（todo_slot）：落在秘书的当前认知给出的空档内，
            不与已有计划块重叠，不早于现在，用户睡觉或离开时不排，长度按估计；写一句理由。
-           用户给了时间就按用户说的排进 todo_slot（若与计划冲突仍按用户说的，理由里说明）。
+           用户给了时间就按用户说的排进 todo_slot，by_user=true（若与计划冲突仍按用户说的，理由里说明）；你替用户选的 by_user=false。
            放不下、或时间要看以后的情况，todo_slot 为 null，在 todo_when_hint 写大概何时；不是 todo 时三项都为 null。
         7. due_at：intents 含 deadline 时填截止时间（外部截止只说了日期时，算到那一天的最后一分钟），否则 null。
         8. preference：intents 含 preference 时，用一句话写成偏好档案里的条目（沿用用户自己的说法，写成长期适用的规则），否则 null。
@@ -462,8 +470,14 @@ public struct QuickTidyJob: JobHandler {
                     // A time for it: written if it passes the local check; else the rough "when" waits for a re-plan.
                     var placed = false
                     if let slot = item.todo_slot, let a = parseTime(slot.start), let b = parseTime(slot.end) {
-                        placed = try Replan.suggest(db, stepID: stepID, sphereID: sphereID, title: step, start: a, end: b, reason: slot.reason,
-                                                    version: QuickTidy.promptVersion, callID: callID, now: now)
+                        if slot.by_user == true {
+                            // The user's own time: their block (it stands over AI blocks), not a suggestion.
+                            placed = try Replan.placeUserSlot(db, stepID: stepID, sphereID: sphereID, title: step, start: a, end: b,
+                                                              reason: slot.reason, now: now)
+                        } else {
+                            placed = try Replan.suggest(db, stepID: stepID, sphereID: sphereID, title: step, start: a, end: b, reason: slot.reason,
+                                                        version: QuickTidy.promptVersion, callID: callID, now: now)
+                        }
                     }
                     if !placed {
                         let hint = item.todo_when_hint?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty

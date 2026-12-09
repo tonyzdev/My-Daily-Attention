@@ -201,6 +201,27 @@ public struct Replan: LLMTask {
         return true
     }
 
+    /// A to-do the user gave a time for ("20:00 看资料"): their own block at that time, whatever else is planned there
+    /// (the user's blocks always stand). Not focus. The to-do records the user's word on its time. Refused only when
+    /// the span makes no sense (ends before it starts, over 8 h).
+    @discardableResult
+    public static func placeUserSlot(_ db: Database, stepID: String, sphereID: String?, title: String, start: Date, end: Date,
+                                     reason: String, now: Date) throws -> Bool {
+        let a = start.unix, e = end.unix
+        guard e > a, e - a <= 8 * 3600 else { return false }
+        let period = try TodayReader.period(db, for: start, now: now)
+        let d = Derivation(kind: "plan", producer: .user, promptVersion: nil, scopeStart: a, scopeEnd: e, createdAt: now, note: "todo:\(stepID)")
+        try d.insert(db)
+        try db.execute(sql: """
+            INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id, suggested, reason)
+            VALUES (?,?,?,?,?,?,'user',?,0,?,0,?)
+            """, arguments: [IDs.new(), d.id, period.day, a, e, sphereID, title, stepID, reason])
+        // Already placed: no hint_at, so it doesn't ask for a re-plan.
+        try db.execute(sql: "UPDATE next_steps SET when_hint = ?, hint_by = 'user', hint_at = NULL WHERE id = ?",
+                       arguments: ["\(BeijingTime.hm(start))–\(BeijingTime.hm(end))", stepID])
+        return true
+    }
+
     // MARK: Run
 
     struct Prepared: Sendable {

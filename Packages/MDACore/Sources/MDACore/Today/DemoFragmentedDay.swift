@@ -76,7 +76,8 @@ public enum DemoFragmentedDay {
             }
 
             // Last night's daydream plan for today.
-            let plan = Derivation(kind: "plan", producer: .daydream, promptVersion: "demo", scopeStart: d0.unix, scopeEnd: d0.unix + 86_400)
+            let plan = Derivation(kind: "plan", producer: .daydream, promptVersion: "demo", scopeStart: d0.unix, scopeEnd: d0.unix + 86_400,
+                                  createdAt: d0.addingTimeInterval(1.2 * 3600))
             try plan.insert(db)
             try PlanAcks.ackPlan(db, derivationID: plan.id, at: d0)   // the user saw and accepted this plan
             let earlyStep = IDs.new()   // done at 15:24, before its 16:00 block
@@ -85,12 +86,32 @@ public enum DemoFragmentedDay {
                 (14, 15.5, "s1", "写方法对比", true), (15.5, 16, "s3", "消息", false), (16, 17.5, "s6", "整理回测样本", false),
                 (20, 21, "s7", "时间轴", false),
             ]
+            var blockIDs: [String: String] = [:]
             for (a, b, k, title, focus) in blocks {
+                let id = IDs.new(); blockIDs[title] = id
                 try db.execute(sql: """
                     INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
                     VALUES (?,?,?,?,?,?,'daydream',?,?,?)
-                    """, arguments: [IDs.new(), plan.id, day, t(a), t(b), ids[k], title, focus, title == "整理回测样本" ? earlyStep : nil])
+                    """, arguments: [id, plan.id, day, t(a), t(b), ids[k], title, focus, title == "整理回测样本" ? earlyStep : nil])
             }
+
+            // Times on the timeline: a clock reminder (20:00), one that waits for the 20:00 block to end (estimated), and a
+            // to-do without a line that the secretary suggested a slot for (建议).
+            try db.execute(sql: "INSERT INTO reminders (id, entry_id, kind, text, due_at, created_at, trigger) VALUES (?, NULL, 'remind', '看资料', ?, ?, 'at')",
+                           arguments: [IDs.new(), t(20), t(8.7)])
+            try db.execute(sql: """
+                INSERT INTO reminders (id, entry_id, kind, text, due_at, created_at, trigger, block_id) VALUES (?, NULL, 'remind', '起来走走', ?, ?, 'after_block', ?)
+                """, arguments: [IDs.new(), t(21), t(8.7), blockIDs["时间轴"]])
+            let todo = IDs.new()
+            try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, estimate_min) VALUES (?, NULL, '买回家的火车票', ?, 30)",
+                           arguments: [todo, t(8.7)])
+            let suggest = Derivation(kind: "plan", producer: .aiQuick, promptVersion: "demo", scopeStart: t(18.5), scopeEnd: t(19), createdAt: Date(timeIntervalSince1970: t(8.7)),
+                                     note: "suggest:\(todo)")
+            try suggest.insert(db)
+            try db.execute(sql: """
+                INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id, suggested, reason)
+                VALUES (?,?,?,?,?,NULL,'ai_quick','买回家的火车票',0,?,1,'晚饭前的空档，30 分钟够')
+                """, arguments: [IDs.new(), suggest.id, day, t(18.5), t(19), todo])
 
             // What actually happened: phases with weighted lines, short runs, message glances, idle blips.
             let phases: [(Double, Double, [(String, Double)])] = [
