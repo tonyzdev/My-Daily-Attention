@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v8"
+    public static let promptVersion = "quick_tidy.v9"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -92,7 +92,12 @@ public struct QuickTidy: LLMTask {
         // v8: a reminder can wait for a state/event instead of a clock time.
         public var remind_trigger: String? = nil
         public var remind_delay_min: Int? = nil
+        // v9: the secretary places a to-do the user gave no time for.
+        public var todo_estimate_min: Int? = nil
+        public var todo_slot: Slot? = nil
+        public var todo_when_hint: String? = nil
     }
+    public struct Slot: Codable, Sendable, Equatable { public var start: String; public var end: String; public var reason: String }
     public struct Output: Codable, Sendable { public var items: [OutItem] }
 
     public static let outputSchema = """
@@ -106,7 +111,7 @@ public struct QuickTidy: LLMTask {
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min"],
+            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","material_type","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min","todo_estimate_min","todo_slot","todo_when_hint"],
             "properties": {
               "entry_id": {"type": "string"},
               "intents": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["done","todo","remind","deadline","note","draft","log","preference","question"]}},
@@ -115,6 +120,14 @@ public struct QuickTidy: LLMTask {
               "remind_trigger": {"type": ["string","null"], "enum": ["at","on_return","after_wake","after_block",null],
                 "description": "提醒挂在什么上：at 到 remind_at 的时刻；on_return 用户离开后回到电脑前；after_wake 下次睡醒后；after_block 当前这段计划结束后。不提醒时为 null"},
               "remind_delay_min": {"type": ["integer","null"], "description": "条件满足后再等多少分钟，用户说了才填"},
+              "todo_estimate_min": {"type": ["integer","null"], "description": "todo 大概要多少分钟"},
+              "todo_slot": {"type": ["object","null"], "additionalProperties": false, "required": ["start","end","reason"],
+                "description": "为没给时间的 todo 选的时段；放不下为 null",
+                "properties": {
+                  "start": {"type": "string", "description": "yyyy-MM-dd HH:mm 北京时间"},
+                  "end": {"type": "string", "description": "yyyy-MM-dd HH:mm 北京时间"},
+                  "reason": {"type": "string", "description": "一句话：为什么放在这里"}}},
+              "todo_when_hint": {"type": ["string","null"], "description": "放不下或时间不定时，大概何时做（用户的说法或你的判断）"},
               "due_at": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，截止时间"},
               "preference": {"type": ["string","null"], "description": "写进偏好档案的一句话"},
               "answer": {"type": ["string","null"], "description": "对提问的回答"},
@@ -169,6 +182,11 @@ public struct QuickTidy: LLMTask {
            - 本机会在用户专注、离开或睡着时暂缓提醒，回来再发，所以不必为了避开这些时段挪动时间。
            - remind_text 是通知里的一句话。
            有截止时间而用户没说何时提醒时，若截止在 3 天内，选一个离截止还留得出时间做完、且用户大概醒着在电脑前的时刻提醒（at）；否则 null。不在过去的时间提醒。
+        6b. 待办的时间（todo_estimate_min / todo_slot / todo_when_hint）：intents 含 todo 时，估计要多少分钟。
+           用户没给时间时，作为秘书替用户在接下来的空档里选一个时段（todo_slot）：落在秘书的当前认知给出的空档内，
+           不与已有计划块重叠，不早于现在，用户睡觉或离开时不排，长度按估计；写一句理由。
+           用户给了时间就按用户说的排进 todo_slot（若与计划冲突仍按用户说的，理由里说明）。
+           放不下、或时间要看以后的情况，todo_slot 为 null，在 todo_when_hint 写大概何时；不是 todo 时三项都为 null。
         7. due_at：intents 含 deadline 时填截止时间（外部截止只说了日期时，算到那一天的最后一分钟），否则 null。
         8. preference：intents 含 preference 时，用一句话写成偏好档案里的条目（沿用用户自己的说法，写成长期适用的规则），否则 null。
         9. answer：intents 含 question 时直接回答（2–4 句，用下面给出的记录和工作线信息；数据里没有的就如实说没有记录，不要编数字），否则 null。
@@ -236,7 +254,7 @@ public struct QuickTidyJob: JobHandler {
             let facts = try String.fetchAll(db, sql: "SELECT statement FROM profile_facts WHERE superseded_by IS NULL ORDER BY confidence DESC LIMIT 30")
             let steps = try Row.fetchAll(db, sql: """
                 SELECT n.id, n.sphere_id, n.text FROM next_steps n JOIN spheres s ON s.id = n.sphere_id
-                WHERE n.done_at IS NULL AND s.status IN ('active','shelved') ORDER BY n.created_at
+                WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND s.status IN ('active','shelved') ORDER BY n.created_at
                 """).map { QuickTidy.StepRef(id: $0["id"], sphere_id: $0["sphere_id"], text: $0["text"]) }
             return (entries, spheres, facts, steps, (try Self.recentTime(db, now: Date(), spheres: spheres), try Self.recentSaid(db, before: entries)))
         }
@@ -433,8 +451,27 @@ public struct QuickTidyJob: JobHandler {
                                          sphereID, said.unix, until?.unix, StatedStatus.expiry(kind: kind, saidAt: said, until: until).unix])
                 }
                 if let step = item.next_step?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
-                    try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, source_entry_id) VALUES (?, ?, ?, ?, ?)",
-                                   arguments: [IDs.new(), sphereID, step, now.unix, item.entry_id])
+                    let stepID = IDs.new()
+                    let est = item.todo_estimate_min.map { min(max($0, 5), 8 * 60) }
+                    try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, source_entry_id, estimate_min) VALUES (?, ?, ?, ?, ?, ?)",
+                                   arguments: [stepID, sphereID, step, now.unix, item.entry_id, est])
+                    // A time for it: written if it passes the local check; else the rough "when" waits for a re-plan.
+                    var placed = false
+                    if let slot = item.todo_slot, let a = parseTime(slot.start), let b = parseTime(slot.end) {
+                        placed = try Replan.suggest(db, stepID: stepID, sphereID: sphereID, title: step, start: a, end: b, reason: slot.reason,
+                                                    version: QuickTidy.promptVersion, callID: callID, now: now)
+                    }
+                    if !placed {
+                        let hint = item.todo_when_hint?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                            ?? item.todo_slot.map { "\($0.start)–\($0.end)（与计划冲突，待重排）" }
+                        if let hint {
+                            try db.execute(sql: "UPDATE next_steps SET when_hint = ?, hint_by = 'ai', hint_at = ? WHERE id = ?", arguments: [hint, now.unix, stepID])
+                        }
+                    }
+                    // A to-do is on the to-do list with or without a line: it doesn't wait in the inbox.
+                    if intents.allSatisfy({ !$0.keeps || [.todo, .remind, .deadline].contains($0) }) {
+                        try db.execute(sql: "INSERT OR IGNORE INTO entry_filings (entry_id, filed_at) VALUES (?, ?)", arguments: [item.entry_id, now.unix])
+                    }
                 }
             }
         }

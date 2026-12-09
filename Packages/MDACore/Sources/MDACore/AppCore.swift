@@ -31,6 +31,7 @@ public final class AppCore: Sendable {
         await queue.register(ScreenshotCleanupJob.kind, ScreenshotCleanupJob(db: db))
         await queue.register(LineClaimJob.kind, LineClaimJob(db: db, runner: runner))
         await queue.register(DaydreamStepJob.kind, DaydreamStepJob(db: db, runner: runner, queue: queue))
+        await queue.register(ReplanJob.kind, ReplanJob(db: db, runner: runner))
         self.screenshots = ScreenshotPipeline(db: db)
 
         let queue = self.queue
@@ -56,6 +57,15 @@ public final class AppCore: Sendable {
             let s = DaydreamSettings.load(settings)
             guard let p = try await db.writer.read({ try Daydream.shouldFirePeriod($0, now: now, settings: s) }) else { return }
             try await Daydream.start(db: db, queue: queue, period: p, trigger: "auto", now: now)
+        })
+        // Re-plan the rest of the period: woke without a plan, a block was missed, a to-do couldn't be placed or
+        // the user moved one. At most every 30 min (Replan.reason); one queued at a time.
+        await scheduler.register(.init(id: TriggerID.replan, rule: .condition({ now, _ in
+            (try? await db.writer.read { try Replan.reason($0, now: now) }) != nil
+        })) { now in
+            guard let why = try await db.writer.read({ try Replan.reason($0, now: now) }) else { return }
+            try await queue.enqueue(kind: ReplanJob.kind, priority: .paste, payload: try JSON.string(ReplanJob.Payload(reason: why)),
+                                    dedupeKey: ReplanJob.kind)
         })
         // Quota pause over (its reset time came): wake waiting jobs, queue what never got done.
         let runner = self.runner

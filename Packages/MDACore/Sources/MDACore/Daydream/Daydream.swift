@@ -915,7 +915,7 @@ public struct DaydreamStepJob: JobHandler {
             let all = try Sphere.fetchAll(db)
             let names = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
             var next: [String: String] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
+            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
                 next[r["sphere_id"]] = r["text"]
             }
             let seen = Set(recon.rows.map(\.sphere_id))
@@ -1052,7 +1052,7 @@ public struct DaydreamStepJob: JobHandler {
         let (tomorrow, t0) = run.nextDate
         let (spheres, facts, fixed, deadlines) = try await db.writer.read { db in
             var open: [String: [DaydreamPlan.StepRef]] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
+            for r in try Row.fetchAll(db, sql: "SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at") {
                 open[r["sphere_id"], default: []].append(.init(id: r["id"], text: r["text"]))
             }
             let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")

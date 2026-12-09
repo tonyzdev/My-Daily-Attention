@@ -94,7 +94,19 @@ struct TimelineCanvas: View {
                     }
                     return
                 }
-                ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
+                if b.suggested {
+                    // The secretary's suggestion (not agreed, not the nightly plan): lighter, dashed, marked 建议.
+                    let c = b.colorToken.map { Theme.sphere($0) } ?? Theme.dim
+                    ctx.fill(shape, with: .color(c.opacity(0.45)))
+                    ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: radius),
+                               with: .color(Theme.ink.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    if rect.height >= 14 {
+                        ctx.draw(Text("建议").font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.8)),
+                                 at: CGPoint(x: rect.maxX - 2, y: rect.maxY - 1), anchor: .bottomTrailing)
+                    }
+                } else {
+                    ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
+                }
                 if b.source == "user" { ctx.stroke(shape, with: .color(Theme.ink.opacity(0.7)), lineWidth: 1) }
                 // Plan blocks tall enough carry the line's first two characters (11pt); short ones rely on colour.
                 if b.lane == .plan, rect.height >= Self.labelMinHeight, let id = b.sphereId, let name = names[id] {

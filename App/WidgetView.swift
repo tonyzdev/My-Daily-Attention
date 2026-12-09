@@ -872,7 +872,7 @@ struct ShelfBar: View {
     let model: AppModel
     let snap: TodaySnapshot
     var isToday = true
-    enum Open: String { case none, shelved, completed, inbox, reminders }
+    enum Open: String { case none, shelved, completed, inbox, todos, reminders }
     @AppStorage("widget.shelf.open") private var open = Open.none
     var body: some View {
         // The fold row stays put just above the log; an open list sits on top of it, growing upward into the
@@ -889,6 +889,8 @@ struct ShelfBar: View {
                 }
                 segment(.completed, "已完成", snap.completedCount)
                 segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
+                segment(.todos, "待办", isToday ? snap.todos.count : 0,
+                        detail: isToday ? snap.todos.compactMap(\.scheduledStart).min().map { Fmt.when($0, now: snap.now) } : nil)
                 segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0,
                         detail: isToday ? snap.upcoming.first.map { $0.condition ?? Fmt.when($0.due, now: snap.now) } : nil)
             }
@@ -905,6 +907,7 @@ struct ShelfBar: View {
         case .shelved: snap.shelved.count
         case .completed: snap.completed.count + (snap.completedCount > snap.completed.count ? 1 : 0)
         case .inbox: isToday ? snap.inbox.count : 0
+        case .todos: isToday ? snap.todos.count : 0
         case .reminders: isToday ? snap.upcoming.count : 0
         case .none: 0
         }
@@ -956,6 +959,21 @@ struct ShelfBar: View {
                     Button("清掉") { model.fileEntry(e.id, to: nil) }.buttonStyle(MiniButton(color: Theme.faint))
                 }
             }
+        case .todos:
+            ForEach(snap.todos) { t in
+                row {
+                    Circle().fill(t.colorToken.map { Theme.sphere($0) } ?? Theme.faint).frame(width: 6, height: 6)
+                    Text(t.scheduledStart.map { Fmt.when($0, now: snap.now) } ?? t.whenHint ?? "未排")
+                        .font(Theme.num(.caption)).foregroundStyle(t.suggested ? Theme.dim : Theme.faint).lineLimit(1).fixedSize()
+                    if t.suggested { Text("建议").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
+                    Text(t.text).foregroundStyle(Theme.dim).lineLimit(1)
+                        .help([t.sphereName ?? "未归线", t.reason.map { "安排理由：\($0)" }, t.hintByUser ? t.whenHint.map { "你说：\($0)" } : nil]
+                            .compactMap { $0 }.joined(separator: "\n"))
+                    Spacer()
+                    RetimeButton { model.retimeTodo(t.id, when: $0) }
+                    Button("不做") { model.dropTodo(t.id, text: t.text) }.buttonStyle(MiniButton(color: Theme.faint))
+                }
+            }
         case .reminders:
             ForEach(snap.upcoming) { r in
                 row {
@@ -978,6 +996,7 @@ struct ShelfBar: View {
         case .shelved: snap.shelved.count
         case .completed: snap.completedCount
         case .inbox: isToday ? snap.inbox.count : 0
+        case .todos: isToday ? snap.todos.count : 0
         case .reminders: isToday ? snap.upcoming.count : 0
         case .none: 1
         }
@@ -1234,5 +1253,28 @@ struct PendingFocusBar: View {
         .padding(.horizontal, Space.margin)
         .frame(height: WidgetGrid.band)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+/// 改时间: say when in your own words ("下午出门前", "等回复后"); the secretary re-plans with it.
+struct RetimeButton: View {
+    let submit: (String) -> Void
+    @State private var open = false
+    @State private var text = ""
+    var body: some View {
+        Button("改时间") { open = true }.buttonStyle(MiniButton(color: Theme.dim))
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                HStack(spacing: Space.s2) {
+                    TextField("什么时候做？", text: $text).textFieldStyle(.roundedBorder).frame(width: 180)
+                        .onSubmit { send() }
+                    Button("好", action: send).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .padding(Space.s3)
+            }
+    }
+    private func send() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        submit(t); text = ""; open = false
     }
 }

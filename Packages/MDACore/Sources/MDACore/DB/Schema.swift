@@ -471,6 +471,20 @@ public enum Schema {
                 ALTER TABLE reminders ADD COLUMN held_reason TEXT;
                 """)
         }
+        m.registerMigration("v14_todo_schedule") { db in
+            // Every open to-do is on the list, with or without a line. The secretary may suggest a time for it
+            // (plan_blocks.suggested + reason); when it can't, when_hint keeps the rough "when" for the next re-plan.
+            // hint_by: 'ai' (from the paste) or 'user' (改时间). dropped_at: the user said 不做.
+            try db.execute(sql: """
+                ALTER TABLE next_steps ADD COLUMN estimate_min INTEGER;
+                ALTER TABLE next_steps ADD COLUMN when_hint TEXT;
+                ALTER TABLE next_steps ADD COLUMN hint_by TEXT;
+                ALTER TABLE next_steps ADD COLUMN hint_at REAL;
+                ALTER TABLE next_steps ADD COLUMN dropped_at REAL;
+                ALTER TABLE plan_blocks ADD COLUMN suggested INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE plan_blocks ADD COLUMN reason TEXT;
+                """)
+        }
         return m
     }
 }

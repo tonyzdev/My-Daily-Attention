@@ -220,7 +220,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         // Every open to-do, with or without a line (lines that are archived or finished left out).
         let todos = try Row.fetchAll(db, sql: """
             SELECT n.id, n.text, n.sphere_id, n.created_at FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
-            WHERE n.done_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
+            WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
             ORDER BY n.created_at
             """).map { r in
             Todo(id: r["id"], text: r["text"], sphereId: r["sphere_id"], line: (r["sphere_id"] as String?).flatMap { names[$0] },

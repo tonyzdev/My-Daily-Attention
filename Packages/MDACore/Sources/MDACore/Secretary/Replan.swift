@@ -1,0 +1,281 @@
+import Foundation
+import GRDB
+
+/// The secretary re-plans the rest of the waking period: when the user wakes without a plan, after a missed block,
+/// or when a to-do couldn't be placed (or the user asked to move one). The user's own blocks never move; what the
+/// user said about a to-do's time comes first. Checked locally (PlanCheck) before anything is written; the result
+/// is one plan derivation over [now, expected sleep), so the past plan stays for "计划 vs 实际".
+public struct Replan: LLMTask {
+    public static let name = "Replan"
+    public static let promptVersion = "replan.v1"
+    public static let tier = LLMTier.fast
+
+    public struct StepRef: Codable, Sendable { public var id: String; public var text: String }
+    public struct LineRef: Codable, Sendable { public var id: String; public var name: String; public var open_steps: [StepRef] }
+    public struct TodoRef: Codable, Sendable {
+        public var id: String; public var text: String; public var line_id: String?
+        public var estimate_min: Int?; public var when_hint: String?
+        /// The user said when (改时间): follow it.
+        public var user_said: Bool
+    }
+    public struct Input: Codable, Sendable {
+        public var now: String
+        /// Date the HH:MM times count from (hours may pass 24).
+        public var date: String
+        public var window: String
+        public var focusMaxMin: Int
+        public var deepLeftMin: Int
+        public var reason: String
+        public var lines: [LineRef]
+        /// To-dos without a line.
+        public var todos: [TodoRef]
+        /// The user's own blocks (fixed) and blocks already under way.
+        public var fixedBlocks: [String]
+        /// The current plan for the rest of the period (keep what still makes sense).
+        public var currentPlan: [String]
+        public var secretary: String?
+        public var problems: [String]
+        public var previousAttempt: [Block]?
+    }
+    public struct Block: Codable, Sendable, Equatable {
+        public var start: String; public var end: String
+        public var sphere_id: String?; public var next_step_id: String?
+        public var title: String; public var is_focus: Bool; public var reason: String
+    }
+    public struct Output: Codable, Sendable, Equatable { public var blocks: [Block]; public var rationale: String }
+
+    public static let outputSchema = """
+    {
+      "type": "object", "additionalProperties": false, "required": ["blocks","rationale"],
+      "properties": {
+        "blocks": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["start","end","sphere_id","next_step_id","title","is_focus","reason"],
+          "properties": {
+            "start": {"type": "string", "description": "HH:MM，从 date 当天 0 点算，过了午夜写 24 以上"},
+            "end": {"type": "string"},
+            "sphere_id": {"type": ["string","null"], "description": "工作线 id；没有归线的待办为 null"},
+            "next_step_id": {"type": ["string","null"], "description": "这个块做的待办 id，没有则 null"},
+            "title": {"type": "string"},
+            "is_focus": {"type": "boolean"},
+            "reason": {"type": "string", "description": "一句话：为什么排在这里"}}}},
+        "rationale": {"type": "string"}
+      }
+    }
+    """
+
+    public init() {}
+
+    public func prompt(for input: Input) -> String {
+        """
+        你是用户的私人秘书，现在为这一天（一个清醒期）剩下的时间重新安排计划。不要执行命令，不要读写文件。
+        触发原因：\(input.reason)
+        原则：
+        - 只排在可排的时段 \(input.window) 之内（从 \(input.date) 0 点算，超过 24 表示次日凌晨），不早于现在，不排进过去。
+        - 用户自己排的块（下面"固定"）不动，也不能与之重叠。用户亲自说过时间的待办（user_said=true），按用户说的放。
+        - 当前计划里仍然合理的块尽量保留原时间；错过的块不补回过去，需要就挪到之后的空档。
+        - 根据秘书的当前认知安排：用户在睡觉或离开时不排；预计入睡前留出收尾时间。
+        - 专注块（is_focus）单块不超过 \(input.focusMaxMin) 分钟，本期剩余深度专注合计不超过 \(input.deepLeftMin) 分钟；其余是浅层工作，不标专注。
+        - 每个待办最多一个块；next_step_id 填它的 id；没归线的待办 sphere_id 为 null。放不下的就不排，不要硬塞。
+        - 每个块写一句 reason，说明为什么放在这里（依据记录和用户说过的话，不编造）。
+        - 块不少于 15 分钟，互不重叠。
+        \(input.problems.isEmpty ? "" : "上一版没有通过本机检查，问题：\n" + input.problems.map { "- \($0)" }.joined(separator: "\n") + "\n改正这些问题。")
+        输入：
+        \((try? JSON.string(input)) ?? "{}")
+        """
+    }
+
+    // MARK: When to re-plan
+
+    public static let minGap: TimeInterval = 30 * 60
+
+    /// Why a re-plan is due now, or nil. Only while the user is at the computer; at most every 30 min except the
+    /// first one after waking.
+    public static func reason(_ db: Database, now: Date) throws -> String? {
+        let n = now.unix
+        let last = try Double.fetchOne(db, sql: "SELECT max(created_at) FROM derivations WHERE kind IN ('plan','plan_attempt') AND prompt_version = ?",
+                                       arguments: [promptVersion]) ?? 0
+        let state = try SecretaryState.compute(db, now: now)
+        guard state.presence == .atComputer else { return nil }
+        let hasWork = try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM spheres WHERE status = 'active') OR EXISTS (SELECT 1 FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL)
+            """) ?? false
+        guard hasWork else { return nil }
+        let p = state.period
+        // Woke up, been here 10 min, and nothing planned for the rest of the period.
+        if n - p.start.unix >= 600, n - p.start.unix < 3 * 3600, last < p.start.unix, state.remaining.isEmpty, state.currentBlock == nil {
+            return "醒来后这一天还没有计划"
+        }
+        guard n - last >= minGap else { return nil }
+        if let m = state.missed.last(where: { $0.end.unix > last && $0.end.unix >= n - 3 * 3600 }) {
+            return "错过了计划块「\(m.title ?? m.line ?? "")」"
+        }
+        if let h = try String.fetchOne(db, sql: """
+            SELECT hint_by FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND when_hint IS NOT NULL AND hint_at > ?
+            ORDER BY hint_by = 'user' DESC LIMIT 1
+            """, arguments: [last]) {
+            return h == "user" ? "用户改了待办的时间" : "有待办还没排进时间"
+        }
+        return nil
+    }
+
+    // MARK: Writing a single suggested slot (from a paste)
+
+    /// One suggested block for a to-do, if it is in the future, within a day, 15 min–4 h, and clear of the plan in
+    /// effect. Its own derivation covers only its span, so nothing else in the plan changes. Returns whether written.
+    @discardableResult
+    public static func suggest(_ db: Database, stepID: String, sphereID: String?, title: String, start: Date, end: Date,
+                               reason: String, version: String, callID: String?, now: Date) throws -> Bool {
+        let a = start.unix, e = end.unix, len = e - a
+        guard a >= now.unix - 60, a <= now.unix + 24 * 3600, len >= 15 * 60, len <= 4 * 3600 else { return false }
+        guard try TodayReader.planRows(db, from: a, to: e).isEmpty else { return false }
+        let period = try TodayReader.period(db, for: start, now: now)
+        let d = Derivation(kind: "plan", producer: .aiQuick, promptVersion: version, llmCallId: callID, scopeStart: a, scopeEnd: e,
+                           createdAt: now, note: "suggest:\(stepID)")
+        try d.insert(db)
+        try db.execute(sql: """
+            INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id, suggested, reason)
+            VALUES (?,?,?,?,?,?,'ai_quick',?,0,?,1,?)
+            """, arguments: [IDs.new(), d.id, period.day, a, e, sphereID, title, stepID, reason])
+        return true
+    }
+
+    // MARK: Run
+
+    struct Prepared: Sendable {
+        var input: Input; var rules: PlanCheck.Rules; var active: Set<String>; var steps: Set<String>
+        var fixed: [TodayReader.Interval]; var period: DayPeriod
+        var current: [TimelineBlock]
+    }
+
+    static func prepare(_ db: Database, now: Date, reason: String) throws -> Prepared {
+        let state = try SecretaryState.compute(db, now: now)
+        let snap = try TodayReader.snapshot(db, now: now, period: state.period)
+        let t0 = TodayReader.dayStart(for: now).unix
+        let n = now.unix
+        let horizon = state.expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(state.period.start.unix + 16 * 3600, n + 2 * 3600)
+        let end = min(horizon, t0 + 47 * 3600)
+        let baseline = state.focusBaselineMin ?? FocusBaseline.defaultMinutes
+        let deepDone = snap.plan.filter { $0.isFocus && $0.start.unix < n }.reduce(0.0) { $0 + min($1.end.unix, n) - $1.start.unix }
+        let rules = PlanCheck.Rules(t0: t0, windowStart: n, windowEnd: end, maxFocusBlock: Double(baseline) * 60,
+                                    maxDeep: max(0, FocusBaseline.maxDeepPerDay - deepDone))
+        let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
+        let stepRows = try Row.fetchAll(db, sql: """
+            SELECT id, sphere_id, text, estimate_min, when_hint, hint_by FROM next_steps
+            WHERE done_at IS NULL AND dropped_at IS NULL ORDER BY created_at
+            """)
+        let activeIDs = Set(spheres.map(\.id))
+        let lines = spheres.map { s in
+            LineRef(id: s.id, name: s.name, open_steps: stepRows.filter { ($0["sphere_id"] as String?) == s.id }.map { StepRef(id: $0["id"], text: $0["text"]) })
+        }
+        let todos = stepRows.filter { r in (r["sphere_id"] as String?).map { !activeIDs.contains($0) } ?? true }.map {
+            TodoRef(id: $0["id"], text: $0["text"], line_id: $0["sphere_id"], estimate_min: $0["estimate_min"], when_hint: $0["when_hint"],
+                    user_said: ($0["hint_by"] as String?) == "user")
+        }
+        // Lines' to-dos also carry the user's word on time.
+        let saidTimes = stepRows.filter { ($0["hint_by"] as String?) == "user" && ($0["sphere_id"] as String?).map(activeIDs.contains) == true }
+            .map { "待办「\($0["text"] as String)」：用户说 \($0["when_hint"] as String? ?? "")" }
+        // Fixed: the user's own blocks, and whatever is under way now.
+        let fixedBlocks = snap.plan.filter { $0.end.unix > n && ($0.source == "user" || $0.start.unix <= n) }
+        let fixed = fixedBlocks.map { TodayReader.Interval(max($0.start.unix, n) - t0, $0.end.unix - t0) }
+        let current = snap.plan.filter { $0.start.unix > n && $0.source != "user" }
+        func line(_ b: TimelineBlock) -> String {
+            "\(PlanCheck.hhmm(b.start.unix - t0))–\(PlanCheck.hhmm(b.end.unix - t0)) \(b.title ?? "")" + (b.isFocus ? "（专注）" : "")
+                + (b.nextStepID.map { "（待办 \($0)）" } ?? "")
+        }
+        let input = Input(now: BeijingTime.iso(now), date: BeijingTime.fmt(now, "yyyy-MM-dd"), window: rules.windowText, focusMaxMin: baseline,
+                          deepLeftMin: Int(rules.maxDeep / 60), reason: reason, lines: lines, todos: todos,
+                          fixedBlocks: fixedBlocks.map(line) + saidTimes, currentPlan: current.map(line),
+                          secretary: state.promptBlock(.full), problems: [], previousAttempt: nil)
+        return Prepared(input: input, rules: rules, active: activeIDs, steps: Set(stepRows.map { $0["id"] as String }),
+                        fixed: fixed, period: state.period, current: current)
+    }
+
+    /// The model's blocks in PlanCheck's terms (a block without a line checks as the "" line).
+    static func asPlan(_ b: Block) -> DaydreamPlan.Block {
+        DaydreamPlan.Block(start: b.start, end: b.end, sphere_id: b.sphere_id ?? "", title: b.title, is_focus: b.is_focus, next_step_id: b.next_step_id)
+    }
+
+    static func check(_ blocks: [Block], _ p: Prepared) -> [String] {
+        var problems = PlanCheck.validate(blocks.map(asPlan), active: p.active.union([""]), fixed: p.fixed, rules: p.rules)
+        for b in blocks {
+            if let s = b.next_step_id, !p.steps.contains(s) { problems.append("\(b.start)–\(b.end)「\(b.title)」的 next_step_id 不是未完成的待办") }
+        }
+        var seen = Set<String>()
+        for b in blocks { if let s = b.next_step_id, !seen.insert(s).inserted { problems.append("待办 \(s) 排了不止一次") } }
+        return problems
+    }
+
+    /// Run, check (one retry), sanitize, write. Returns a short trace.
+    public static func run(db: AppDatabase, runner: LLMRunner, now: Date, reason: String, jobID: Int64? = nil) async throws -> String {
+        var p = try await db.writer.read { try prepare($0, now: now, reason: reason) }
+        var result = try await runner.run(Replan(), p.input, jobID: jobID)
+        var problems = check(result.output.blocks, p)
+        var trace = "重排 v1 → 自检" + (problems.isEmpty ? "通过" : "：\(problems.joined(separator: "；"))")
+        if !problems.isEmpty {
+            p.input.problems = problems
+            p.input.previousAttempt = result.output.blocks
+            result = try await runner.run(Replan(), p.input, jobID: jobID)
+            problems = check(result.output.blocks, p)
+            trace += "；v2 自检" + (problems.isEmpty ? "通过" : "：\(problems.joined(separator: "；"))，去掉不合规的块")
+        }
+        let kept = Set(PlanCheck.sanitize(result.output.blocks.map(asPlan), active: p.active.union([""]), fixed: p.fixed, rules: p.rules)
+            .map { "\($0.start)|\($0.end)|\($0.title)|\($0.is_focus)" })
+        var used = Set<String>()
+        let blocks = result.output.blocks.compactMap { b -> Block? in
+            // sanitize may demote focus to shallow: match on either.
+            guard kept.contains("\(b.start)|\(b.end)|\(b.title)|\(b.is_focus)") || kept.contains("\(b.start)|\(b.end)|\(b.title)|false") else { return nil }
+            var b = b
+            if !kept.contains("\(b.start)|\(b.end)|\(b.title)|true") { b.is_focus = false }
+            if let s = b.next_step_id, !p.steps.contains(s) || !used.insert(s).inserted { b.next_step_id = nil }
+            return b
+        }
+        let callID = result.callID, prepared = p
+        let written = try await db.writer.write { db -> Int in
+            try write(db, blocks: blocks, prepared: prepared, callID: callID, reason: reason, now: now)
+        }
+        return trace + "；写入 \(written) 块"
+    }
+
+    /// One plan derivation over [now, window end). An agreed focus block that the re-plan keeps (same line,
+    /// mostly the same time) stays agreed. Nothing written when there is nothing to plan (the old plan stands).
+    static func write(_ db: Database, blocks: [Block], prepared p: Prepared, callID: String?, reason: String, now: Date) throws -> Int {
+        let t0 = p.rules.t0
+        guard !blocks.isEmpty else {
+            // Still record that a re-plan ran (rate limit), without blocks it doesn't touch the plan.
+            try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID, createdAt: now, note: reason).insert(db)
+            return 0
+        }
+        let d = Derivation(kind: "plan", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID,
+                           scopeStart: now.unix, scopeEnd: p.rules.windowEnd, createdAt: now, note: reason)
+        try d.insert(db)
+        for b in blocks {
+            guard let a = PlanCheck.seconds(b.start), let e = PlanCheck.seconds(b.end) else { continue }
+            let id = IDs.new()
+            let (s, en) = (t0 + a, t0 + e)
+            try db.execute(sql: """
+                INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id, suggested, reason)
+                VALUES (?,?,?,?,?,?,'ai_quick',?,?,?,1,?)
+                """, arguments: [id, d.id, p.period.day, s, en, b.sphere_id, b.title, b.is_focus, b.next_step_id, b.reason])
+            if b.is_focus, let old = p.current.first(where: { o in
+                o.isFocus && o.sphereId == b.sphere_id && min(o.end.unix, en) - max(o.start.unix, s) >= 0.5 * (en - s)
+            }), try PlanAcks.isAcked(db, blockID: old.id) {
+                try PlanAcks.ackBlock(db, blockID: id, at: now)
+            }
+        }
+        return blocks.count
+    }
+}
+
+public struct ReplanJob: JobHandler {
+    public static let kind = "replan"
+    let db: AppDatabase
+    let runner: LLMRunner
+    public init(db: AppDatabase, runner: LLMRunner) { self.db = db; self.runner = runner }
+    public struct Payload: Codable, Sendable { public var reason: String; public init(reason: String) { self.reason = reason } }
+
+    public func handle(_ job: Job) async throws -> String? {
+        let p = try JSON.decode(Payload.self, job.payload)
+        return try await Replan.run(db: db, runner: runner, now: Date(), reason: p.reason, jobID: job.id)
+    }
+}

@@ -26,6 +26,28 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public var isFocus: Bool
     /// Plan only: the block's step was ticked off before the block started.
     public var doneEarly: Bool = false
+    /// Plan only: the secretary suggested this time (not the user, not the nightly plan) and why.
+    public var suggested: Bool = false
+    public var reason: String? = nil
+    public var nextStepID: String? = nil
+}
+
+/// An open to-do (with or without a line) and when it is planned, if it is.
+public struct TodoItem: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var text: String
+    public var sphereId: String?
+    public var sphereName: String?
+    public var colorToken: String?
+    public var createdAt: Date
+    /// A plan block in this period for it (start, end, suggested?, reason).
+    public var scheduledStart: Date?
+    public var scheduledEnd: Date?
+    public var suggested: Bool = false
+    public var reason: String?
+    /// Rough "when" kept for the next re-plan (AI's guess or what the user said).
+    public var whenHint: String?
+    public var hintByUser: Bool = false
 }
 
 public struct SphereCard: Sendable, Equatable, Identifiable {
@@ -196,6 +218,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     public static let completedShown = 10
     public var inbox: [InboxRow] = []
     public var upcoming: [ReminderItem] = []
+    /// Every open to-do, with or without a line (oldest first).
+    public var todos: [TodoItem] = []
     /// Today's open "this earlier time may belong to the new line" suggestions (active lines only).
     public var claims: [ClaimSuggestion] = []
     /// An AI focus block running now that the user hasn't agreed to: offered (开始专注), doesn't collapse the widget.
@@ -444,7 +468,8 @@ public enum TodayReader {
                                  end: Date(timeIntervalSince1970: r["end_at"]), sphereId: sid,
                                  colorToken: sid.flatMap { color[$0] }, title: r["title"], isAway: false,
                                  source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
-                                 doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false)
+                                 doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false,
+                                 suggested: (r["suggested"] as Int? ?? 0) != 0, reason: r["reason"], nextStepID: r["next_step_id"])
         }
         let plan = try planRows(db, from: d0.unix, to: d1.unix).map(block)
 
@@ -482,7 +507,7 @@ public enum TodayReader {
         let current: String? = work.last.flatMap { nowU - $0.end < 300 ? $0.sphereId : nil }
 
         let steps = try Row.fetchAll(db, sql: """
-            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
+            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
             """)
         var nextStep: [String: String] = [:]
         var nextStepID: [String: String] = [:]
@@ -606,6 +631,19 @@ public enum TodayReader {
             focus: focus, band: nil)
         snap.perSphere = perSphere
         snap.pendingFocus = pendingFocus
+        // Every open to-do (lines archived or finished left out), with its block in this period if it has one.
+        let blockFor = Dictionary(plan.filter { $0.nextStepID != nil && $0.end.unix > nowU }.map { ($0.nextStepID!, $0) }, uniquingKeysWith: { a, _ in a })
+        snap.todos = try Row.fetchAll(db, sql: """
+            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
+            WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
+            ORDER BY n.created_at
+            """).map { r in
+            let sid: String? = r["sphere_id"]
+            let b = blockFor[r["id"]]
+            return TodoItem(id: r["id"], text: r["text"], sphereId: sid, sphereName: sid.flatMap { names[$0] }, colorToken: sid.flatMap { color[$0] },
+                            createdAt: Date(timeIntervalSince1970: r["created_at"]), scheduledStart: b?.start, scheduledEnd: b?.end,
+                            suggested: b?.suggested ?? false, reason: b?.reason, whenHint: r["when_hint"], hintByUser: (r["hint_by"] as String?) == "user")
+        }
         snap.inbox = inbox
         snap.upcoming = upcoming
         snap.runs = effective

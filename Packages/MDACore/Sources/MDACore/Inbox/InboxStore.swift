@@ -43,6 +43,24 @@ public struct InboxStore: Sendable {
         }
     }
 
+    // MARK: To-dos
+
+    /// 不做: off the list (kept in the record; undo restores it).
+    public func dropTodo(_ id: String, now: Date = Date()) throws {
+        try db.writer.write { try $0.execute(sql: "UPDATE next_steps SET dropped_at = ? WHERE id = ? AND dropped_at IS NULL", arguments: [now.unix, id]) }
+    }
+    public func restoreTodo(_ id: String) throws {
+        try db.writer.write { try $0.execute(sql: "UPDATE next_steps SET dropped_at = NULL WHERE id = ?", arguments: [id]) }
+    }
+    /// 改时间: what the user said about when ("明天下午", "等 X 回复后"). The next re-plan follows it.
+    public func retimeTodo(_ id: String, when: String, now: Date = Date()) throws {
+        let w = when.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !w.isEmpty else { return }
+        try db.writer.write {
+            try $0.execute(sql: "UPDATE next_steps SET when_hint = ?, hint_by = 'user', hint_at = ? WHERE id = ?", arguments: [w, now.unix, id])
+        }
+    }
+
     public struct Due: Sendable, Equatable { public var id: String; public var text: String; public var missed: Bool }
 
     /// Reminders that should reach the user now (ReminderPolicy). Records why the others are held, and drops the

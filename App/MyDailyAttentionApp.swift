@@ -417,6 +417,23 @@ final class AppModel {
         do { try InboxStore(core.db).file(id, to: sphere, now: now()) } catch { lastError = "\(error)" }
         Task { await refresh() }
     }
+    /// 不做: off the to-do list (undo puts it back).
+    func dropTodo(_ id: String, text: String) {
+        guard let core else { return }
+        do { try InboxStore(core.db).dropTodo(id, now: now()) } catch { lastError = "\(error)" }
+        offerUndo("不做了「\(text)」", at: .step(id)) { [weak self] in
+            guard let self, let core = self.core else { return }
+            try? InboxStore(core.db).restoreTodo(id)
+            Task { await self.refresh() }
+        }
+        Task { await refresh() }
+    }
+    /// 改时间: the user's words about when; the next re-plan (within a minute) places it accordingly.
+    func retimeTodo(_ id: String, when: String) {
+        guard let core else { return }
+        do { try InboxStore(core.db).retimeTodo(id, when: when, now: now()) } catch { lastError = "\(error)" }
+        Task { await refresh() }
+    }
     func cancelReminder(_ id: String) {
         guard let core else { return }
         do { try InboxStore(core.db).cancelReminder(id, now: now()) } catch { lastError = "\(error)" }
