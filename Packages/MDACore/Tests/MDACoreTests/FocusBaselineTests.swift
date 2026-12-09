@@ -117,6 +117,30 @@ import Testing
         #expect(try db2.writer.read { try TodayReader.snapshot($0, now: bj("2026-12-09 10:10")) }.focus != nil)
     }
 
+    /// Missed AI focus blocks the user never agreed to don't shorten the baseline; agreed (or their own) ones do.
+    @Test func onlyAgreedBlocksAreOutcomes() throws {
+        let db = try AppDatabase.inMemory()
+        for d in ["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"] { try present(db, "\(d) 08:00", "\(d) 23:59") }
+        try present(db, "2026-12-09 08:00", "2026-12-09 09:00")
+        let a = Sphere(name: "线A", status: .active, slot: 0)
+        var ids: [String] = []
+        try db.writer.write { db in
+            try a.insert(db)
+            let d = Derivation(kind: "plan", producer: .daydream, scopeStart: bj("2026-12-06 00:00").unix, scopeEnd: bj("2026-12-09 00:00").unix)
+            try d.insert(db)
+            for day in ["2026-12-06", "2026-12-07", "2026-12-08"] {
+                let id = IDs.new(); ids.append(id)
+                try db.execute(sql: "INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus) VALUES (?,?,?,?,?,?,'daydream','写',1)",
+                               arguments: [id, d.id, day, bj("\(day) 10:00").unix, bj("\(day) 10:40").unix, a.id])
+            }
+        }
+        let now = bj("2026-12-09 09:00")
+        #expect(try db.writer.read { try FocusBaseline.compute($0, now: now) } == 25)
+        // Agreed to all three and missed them all: −10 %.
+        try db.writer.write { db in for id in ids { try PlanAcks.ackBlock(db, blockID: id, at: bj("2026-12-05 09:00")) } }
+        #expect(try db.writer.read { try FocusBaseline.compute($0, now: now) } == 23)
+    }
+
     @Test func computeReadsTheRecord() throws {
         let db = try AppDatabase.inMemory()
         // No lines → no runs → default.
