@@ -4,6 +4,21 @@
 import { upload } from '@vercel/blob/client';
 
 const $ = (s) => document.querySelector(s);
+
+// A home-screen copy can keep an older page while loading this newer script: its elements don't match, the script
+// would throw and leave a blank screen. Reload the page past the cache once; if that doesn't help, say so.
+if (!document.getElementById('send') || !document.getElementById('toast')) {
+  if (!sessionStorage.getItem('mda.reloaded')) {
+    sessionStorage.setItem('mda.reloaded', '1');
+    location.replace(`/?r=${Date.now()}`);
+  } else {
+    document.body.innerHTML = '<p style="padding:60px 24px;font:17px -apple-system;color:#888">页面是旧版本。请从主屏幕删掉这个图标，用 Safari 重新打开并「添加到主屏幕」。</p>';
+  }
+  throw new Error('stale page');
+}
+sessionStorage.removeItem('mda.reloaded');
+// Anything else that throws shows up instead of a black screen.
+window.addEventListener('error', (e) => { const t = document.getElementById('toast'); if (t) { t.textContent = `出错：${e.message}`; t.classList.add('on'); } });
 const TOKEN_KEY = 'mda.token';
 const LOG_KEY = 'mda.sent';
 let token = localStorage.getItem(TOKEN_KEY);
@@ -186,6 +201,23 @@ function syncComposer() {
   $('#paste').hidden = has;
 }
 
+function forgetToken() { token = null; localStorage.removeItem(TOKEN_KEY); render(); }
+
+async function start() {
+  render();
+  if (!token) return;
+  const cfg = await api('/api/config').catch(() => null);
+  if (cfg) blobMode = cfg.blob;
+  presence();
+}
+
+$('#token-form').onsubmit = async (e) => {
+  e.preventDefault();
+  token = $('#token').value.trim();
+  $('#token').value = '';
+  const ok = await api('/api/config').then(() => true, () => false);
+  if (ok) { localStorage.setItem(TOKEN_KEY, token); start(); } else { forgetToken(); $('#setup-err').hidden = false; }
+};
 $('#pick').onclick = () => $('#file').click();
 $('#file').onchange = (e) => {
   for (const f of e.target.files) sendImage(f);
