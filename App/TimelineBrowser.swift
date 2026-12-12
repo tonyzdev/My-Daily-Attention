@@ -65,6 +65,12 @@ final class TimelineBrowser {
         await updateNeighbors(db: db, now: now, today: today)
     }
 
+    func resetBoundary() {
+        earliestDayStart = nil
+        neighborDays = (nil,nil)
+        goToday()
+    }
+
     func goToday() {
         neighborKey = ""
         guard viewOffset != 0 else { return }

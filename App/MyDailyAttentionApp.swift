@@ -309,7 +309,7 @@ final class AppModel {
     }
     /// A day = a waking period, or the calendar day (rollback).
     var dayBoundary = DayBoundaryMode.waking {
-        didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); Task { await refresh() } } }
+        didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); browser.resetBoundary(); Task { await refresh() } } }
     }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
     /// The one AI backend for every task (takes effect for the next job).
@@ -421,7 +421,7 @@ final class AppModel {
             awaitingManualRun = nil
             if run?.status == "done" { presentReport?() }
             _ = rep
-        } else if let rep, let period, Daydream.shouldShow(createdAt: rep.createdAt, shownAt: rep.shownAt, period: period, reportDay: rep.day, now: t),
+        } else if let rep, let period, snapshot?.focus == nil, Daydream.shouldShow(createdAt: rep.createdAt, shownAt: rep.shownAt, period: period, reportDay: rep.day, now: t),
                   CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 30 {
             presentReport?()
         }

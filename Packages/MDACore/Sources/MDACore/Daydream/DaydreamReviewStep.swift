@@ -86,7 +86,9 @@ extension DaydreamStepJob {
             let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names) + ProjectBrief.context(db)
             let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
             let answers = try Row.fetchAll(db, sql: """
-                SELECT a.question, a.answer, r.day FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id ORDER BY a.created_at DESC LIMIT 10
+                SELECT a.question, a.answer, coalesce(date(d.scope_start,'unixepoch','+8 hours'),r.day) AS day
+                FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id
+                LEFT JOIN derivations d ON d.id = r.derivation_id ORDER BY a.created_at DESC LIMIT 10
                 """).map { "\($0["day"] as String? ?? "")「\($0["question"] as String? ?? "")」→ \($0["answer"] as String? ?? "")" }
             // Representative screenshots: per sphere with ≥ 10 min, frames from the middle of its longest streaks.
             var shots: [(ShotRow, String)] = []
@@ -192,7 +194,7 @@ extension DaydreamStepJob {
                 newIDs.append(fact.id)
                 if let fid = old?.id {
                     try db.execute(sql: "UPDATE profile_facts SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL", arguments: [fact.id, fid])
-                    trace.append("偏好档案：「\(u.statement)」置信度 \(String(format: "%.2f", old!.confidence)) → \(String(format: "%.2f", conf))（\(days) 个清醒期）")
+                    trace.append("偏好档案：「\(u.statement)」置信度 \(String(format: "%.2f", old!.confidence)) → \(String(format: "%.2f", conf))（\(days) 个记录周期）")
                 } else {
                     trace.append("偏好档案：新增「\(u.statement)」(\(u.evidence.count) 条证据, 置信度 \(String(format: "%.2f", conf)))")
                 }

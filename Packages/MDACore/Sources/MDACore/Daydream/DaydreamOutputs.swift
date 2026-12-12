@@ -98,6 +98,7 @@ public struct MorningReport: Codable, Sendable, Equatable {
     /// "Is this line over?" questions raised tonight (answered in the widget). nil in reports before v2.
     public var lineChecks: [String]? = nil
     /// "waking" when the reviewed day was a waking period; nil = an older report about a calendar day (not re-run).
+    public var coverage: String? = nil
     public var dayKind: String? = nil
     public var isCalendarDay: Bool { dayKind != "waking" }
 }

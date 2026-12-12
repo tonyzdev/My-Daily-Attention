@@ -29,7 +29,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v9"
+    public static let promptVersion = "daydream_review.v10"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -139,7 +139,7 @@ public struct DaydreamReview: LLMTask {
         3. profile_updates：更新长期偏好档案里"观察到的倾向"。和已有 source=observed 的条目是同一个倾向时，填它的 fact_id 并给出新的置信度
            （0–1，有新证据就上调，有反例就下调）；新发现的倾向 fact_id=null。evidence 填 R…/S… 编号。只写对之后分析有用、可被数据检验的倾向，不写评价。
            source=stated 的条目是用户自己说的规则，不要改写，也不要填它的 fact_id；记录和它不符时，在 question 里问用户。
-           evidence_days 是这个倾向已经在几个清醒期里出现过；不到几个清醒期的倾向不会交给排计划那一步，所以不必为了凑数重复写同一天的现象。
+           evidence_days 是这个倾向已经在几个不同日期里出现过；不到几个不同日期的倾向不会交给排计划那一步，所以不必为了凑数重复写同一天的现象。
         4. suggestions：给用户的建议，最多 3 条（会在晨报里标成「建议」）。如果某条搁置线（status=shelved）实际上今天花了不少时间，建议把它换上来。
         5. question：最多一个问题，问记录本身说不清、只有用户知道的事（例如长时间没有记录时是离开了还是在纸上工作）。没有就 null。
         6. notes_for_planner：给排下一天计划那一步的要点（哪段时间适合难的事、哪条线需要保护、要避免什么），3–5 行。
@@ -181,7 +181,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v11"
+    public static let promptVersion = "daydream_plan.v12"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {
@@ -244,11 +244,11 @@ public struct DaydreamPlan: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你在为用户排下一个清醒期（醒来到入睡，按北京时间 \(input.tomorrow) 的钟点）的计划。不要执行命令，不要读写文件，不要上网。
+        你在为用户排目标日期（按北京时间 \(input.tomorrow) 的钟点）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
         - 这是建议。优先明确待办、截止时间和用户填写的目标。只有项目名或历史耗时不足以排程，没有依据就留空。不要把短期作息当作偏好。
         - 只用下面列出的活跃工作线（sphere_id 必须是其中之一；做"还没归线的待办"时 sphere_id 为空字符串 ""，next_step_id 填它的 id）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
-        - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：这是从"现在或预计醒来"到"预计入睡"的窗口，按用户自己的作息算出，不要排到窗口外。
+        - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：不要排到窗口外。常用电脑时段只用于排序，不代表空闲；离开、锁屏和记录缺失都不能视为入睡。
           每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
         - 专注块（is_focus=true）留给最难、最重要的事，放在复盘认为状态最好的时段；单块不超过 \(input.focusMaxMin.map { "\($0)" } ?? "用户能保持的") 分钟（用户自己的基线），
           深度专注全天合计不超过 4 小时（超过后收益很小）。其余块是浅层工作（is_focus=false）。块之间留出余量。

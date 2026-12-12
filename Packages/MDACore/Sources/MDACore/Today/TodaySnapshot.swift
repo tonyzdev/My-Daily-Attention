@@ -300,7 +300,8 @@ public enum TodayReader {
         var ctx: ReminderPolicy.Context? = nil
         var periods: [DayPeriod] = []
         if needsContext {
-            let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+            let adaptive = try WakingPeriods.mode(db) == .adaptive
+            let present = adaptive ? try DeskRhythm.recentPresence(db,now:now) : WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
             let ids = rs.compactMap(\.0.blockID)
             var ends: [String: Date] = [:]
             if !ids.isEmpty {
@@ -325,7 +326,8 @@ public enum TodayReader {
                                          present: present, periodStart: cur.start, focusEnd: nil, blockEnds: ends,
                                          blocks: plan.map { (start: $0.start, end: $0.end) },
                                          afterWakeMin: min(max(m, ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound),
-                                         minSleep: try WakingPeriods.config(db).minSleep)
+                                         minSleep: try WakingPeriods.config(db).minSleep,
+                                         observedReturns: adaptive ? try DeskRhythm.returns(db,now:now,present:present) : nil)
         }
         func guess(_ r: ReminderPolicy.Reminder, _ c: ReminderPolicy.Context) throws -> Date? {
             let delay = TimeInterval(r.delayMin ?? 0) * 60
@@ -341,6 +343,7 @@ public enum TodayReader {
                 if let u = st?["until_at"] as Double? { return Date(timeIntervalSince1970: u + delay) }
                 return c.presence == .away ? now : nil
             case .afterWake:
+                if c.observedReturns != nil { return nil }
                 let need = TimeInterval(r.delayMin ?? c.afterWakeMin) * 60
                 // Already woke since it was made: needs a little more time at the computer.
                 if c.periodStart > r.createdAt { return max(now, c.periodStart.addingTimeInterval(need)) }

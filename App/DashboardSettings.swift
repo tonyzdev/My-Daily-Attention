@@ -186,17 +186,26 @@ struct DashboardSettings: View {
 
     @ViewBuilder private var daydreamSettings: some View {
         Row("自动日梦") { Toggle("自动日梦", isOn: $model.ddEnabled).labelsHidden() }
-        Row("一天按", help: "清醒期：醒来到入睡算一天；日历日：0 点切分（回退用）") {
-            Picker("一天按", selection: $model.dayBoundary) { Text("清醒期").tag(DayBoundaryMode.waking); Text("日历日").tag(DayBoundaryMode.calendar) }
+        Row("一天按", help: "自然日按北京时间零点切换，智能模式从本机记录学习常用时段。旧版清醒期使用离开时长切分。") {
+            Picker("一天按", selection: $model.dayBoundary) { Text("自然日 · 智能").tag(DayBoundaryMode.adaptive); Text("自然日 · 定时").tag(DayBoundaryMode.calendar); Text("旧版清醒期").tag(DayBoundaryMode.waking) }
                 .labelsHidden().fixedSize()
         }
-        Row("离开多久算睡觉", help: "离开电脑这么久就当作睡了，用来切分一天") {
-            interval("\(Fmt.hours(Double(model.minSleepMinutes) * 60))", value: $model.minSleepMinutes, in: 60...360, step: 30)
+        if model.dayBoundary == .waking {
+            Row("旧版离开阈值", help: "达到这个时长的离开会被当成候选睡眠，用来切分一天") {
+                interval("\(Fmt.hours(Double(model.minSleepMinutes) * 60))", value: $model.minSleepMinutes, in: 60...360, step: 30)
+            }
         }
         Row("睡醒后提醒", help: "「睡醒后提醒我…」在醒来、回到电脑前这么久之后才提醒（刚醒时不打扰）") {
             interval("在电脑前 \(model.afterWakeMinutes) 分钟后", value: $model.afterWakeMinutes, in: ReminderPolicy.afterWakeRange, step: 5)
         }
-        if model.dayBoundary == .waking {
+        if model.dayBoundary == .adaptive {
+            Text("离开电脑不会结束今天。零点后趁你离开时复盘昨天，也可以在上午恢复使用后补做。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Row("复盘等待") {
+                interval("离开 \(model.ddAwayMinutes) 分钟", value:$model.ddAwayMinutes,in:15...120,step:15)
+            }.disabled(!model.ddEnabled)
+            DeskRhythmNote(model:model)
+        } else if model.dayBoundary == .waking {
             Row("入睡后复盘", help: "醒着 6 小时以上、离开这么久就开始日梦复盘") {
                 interval("离开 \(model.ddSleepAwayMinutes) 分钟", value: $model.ddSleepAwayMinutes, in: 30...240, step: 15)
             }
@@ -386,6 +395,32 @@ private struct PermRow: View {
         .onChange(of: status) { _, _ in
             attempted = false
             openFailed = false
+        }
+    }
+}
+
+private struct DeskRhythmNote: View {
+    let model: AppModel
+    @State private var note = ""
+    @State private var message = ""
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+        Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            .task(id:model.snapshot?.day) {
+                guard let core = model.core else {return}
+                let now = model.now()
+                note = (try? await core.db.writer.read { try DeskRhythm.read($0,now:now).description }) ?? "暂时无法读取用机规律"
+            }
+        Text("睡醒提醒会等到有可靠的返回迹象。作息不规律时，可手动开始计时。").font(.callout).foregroundStyle(.secondary)
+        Button("我睡醒了，开始计时") {
+            guard let core = model.core else {return}
+            do {
+                try core.db.writer.write { try DeskRhythm.markReturn($0,at:model.now()) }
+                message = "已记录，按实际使用电脑的分钟数计时"
+                Task { await model.refresh() }
+            } catch {message = "未能记录，请重试"}
+        }.disabled(!message.isEmpty && message.hasPrefix("已记录"))
+        if !message.isEmpty {Text(message).font(.caption)}
         }
     }
 }

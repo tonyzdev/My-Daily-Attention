@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 
-/// What "a day" is: by default one waking period (wake → next wake), found from the activity record; the
-/// `day.boundary = calendar` setting switches everything back to Beijing midnight (rollback switch).
-public enum DayBoundaryMode: String, Codable, Sendable { case waking, calendar }
+/// Regular launches install adaptive (Beijing calendar + learned computer-use hours).
+/// Calendar uses a fixed review schedule. Waking preserves the legacy sleep-based view.
+public enum DayBoundaryMode: String, Codable, Sendable { case waking, calendar, adaptive }
 
 public enum DayKeys {
     public static let boundary = "day.boundary"
@@ -193,6 +193,19 @@ public enum WakingPeriods {
         return Config(minSleep: TimeInterval(min(max(m, 60), 12 * 60)) * 60)
     }
 
+    /// Enable date-based reporting on the first regular launch. Existing explicit
+    /// calendar or legacy waking preferences and all old derivations stay intact.
+    public static func installDefault(_ db: Database) throws {
+        try db.execute(sql:"INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)",
+                       arguments:[DayKeys.boundary,try JSON.string(DayBoundaryMode.adaptive)])
+    }
+
+    static func baselinePeriods(_ db: Database, now: Date) throws -> [DayPeriod] {
+        guard try mode(db) == .adaptive else { return try all(db,now:now.unix) }
+        // Seven closed dates only. Don't treat the current partial date as a full sample.
+        return (1...7).reversed().map { DayPeriod.calendar(for:now.addingTimeInterval(-Double($0)*86400)) }
+    }
+
     /// Frozen periods (stored, oldest first). A later derivation repeating a start wins.
     public static func frozen(_ db: Database) throws -> [DayPeriod] {
         var byStart: [Double: DayPeriod] = [:]
@@ -328,6 +341,7 @@ public enum WakingPeriods {
     /// periods. Nothing new → nothing written (so it is idempotent). Returns how many periods were frozen.
     @discardableResult
     public static func refresh(_ db: Database, now: Date, createdAt: Date = Date()) throws -> Int {
+        if try mode(db) == .adaptive { return 0 }
         let c = try config(db)
         let fr = try frozen(db)
         let ps = try all(db, now: now.unix, config: c).dropFirst(fr.count)

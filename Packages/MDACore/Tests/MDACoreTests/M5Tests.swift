@@ -106,10 +106,11 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
 }
 
 @Suite struct DaydreamPipelineTests {
-    @Test func fullRunWritesReportPlanAndProfile() async throws {
+    @Test(arguments: [false,true]) func fullRunWritesReportPlanAndProfile(adaptive: Bool) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-dd-\(UUID())")
         defer { try? FileManager.default.removeItem(at: dir) }
         let db = try AppDatabase.inMemory()
+        if adaptive { try await db.writer.write { try WakingPeriods.installDefault($0) } }
         let paper = Sphere(name: "论文", status: .active, slot: 0), app = Sphere(name: "App", status: .active, slot: 1)
         let oldFact = ProfileFact(id: "f-old", statement: "下午专注更好", confidence: 0.62, evidence: "[]", derivationId: nil, createdAt: 0, supersededBy: nil)
         try await db.writer.write { db in

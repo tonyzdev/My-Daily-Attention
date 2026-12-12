@@ -175,6 +175,7 @@ public enum Daydream {
     public static func shouldFirePeriod(_ db: Database, now: Date, settings: DaydreamSettings) throws -> DayPeriod? {
         guard settings.enabled else { return nil }
         if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_runs WHERE status = 'running')") == true { return nil }
+        if try WakingPeriods.mode(db) == .adaptive { return try DeskRhythm.review(db,now:now,settings:settings) }
         if try WakingPeriods.mode(db) == .waking { return try sleepTriggered(db, now: now, settings: settings)?.period }
         // Calendar mode (the rollback): the old clock rule.
         let (p, catchUp) = try candidatePeriod(db, now: now, afterHour: settings.afterHour)
@@ -211,6 +212,10 @@ public enum Daydream {
             if let running = try String.fetchOne(db, sql: "SELECT day FROM daydream_runs WHERE status = 'running'") {
                 throw DaydreamError.alreadyRunning(running)
             }
+            if trigger == "auto", try WakingPeriods.mode(db) == .adaptive,
+               try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM daydream_runs WHERE scope_start=? AND scope_end>=? AND status='done')",arguments:[from,to]) == true {
+                throw DaydreamError.alreadyRunning(day)
+            }
             let p = try presentSeconds(db, from: from, to: to)
             guard p.seconds > 0 else { throw DaydreamError.noActivity(day) }
             try db.execute(sql: """
@@ -234,7 +239,7 @@ public enum Daydream {
 
     public static func latestRun(_ db: Database) throws -> RunStatus? {
         try Row.fetchOne(db, sql: "SELECT * FROM daydream_runs ORDER BY started_at DESC LIMIT 1").map {
-            RunStatus(id: $0["id"], day: $0["day"], trigger: $0["trigger"], status: $0["status"], step: $0["current_step"],
+            RunStatus(id: $0["id"], day: DayKey.string(for: Date(timeIntervalSince1970: $0["scope_start"])), trigger: $0["trigger"], status: $0["status"], step: $0["current_step"],
                       startedAt: Date(timeIntervalSince1970: $0["started_at"]),
                       finishedAt: ($0["finished_at"] as Double?).map(Date.init(timeIntervalSince1970:)),
                       error: $0["error"], reportID: $0["report_id"])
@@ -248,10 +253,17 @@ public enum Daydream {
     }
 
     public static func latestReport(_ db: Database) throws -> StoredReport? {
-        guard let r = try Row.fetchOne(db, sql: "SELECT * FROM daydream_reports ORDER BY created_at DESC LIMIT 1"),
-              let rep = try? JSON.decode(MorningReport.self, r["report_json"] as String) else { return nil }
+        guard let r = try Row.fetchOne(db, sql: """
+            SELECT r.*,d.scope_start,d.scope_end FROM daydream_reports r LEFT JOIN derivations d ON d.id=r.derivation_id
+            ORDER BY r.created_at DESC LIMIT 1
+            """),
+              var rep = try? JSON.decode(MorningReport.self, r["report_json"] as String) else { return nil }
         let id: String = r["id"]
-        return StoredReport(id: id, day: r["day"], createdAt: Date(timeIntervalSince1970: r["created_at"]),
+        if !rep.isCalendarDay, let start:Double = r["scope_start"], let end:Double = r["scope_end"] {
+            rep.day = DayKey.string(for:Date(timeIntervalSince1970:start))
+            rep.coverage = BeijingTime.mdhm(Date(timeIntervalSince1970:start)) + " – " + BeijingTime.mdhm(Date(timeIntervalSince1970:end))
+        }
+        return StoredReport(id: id, day: rep.day, createdAt: Date(timeIntervalSince1970: r["created_at"]),
                             shownAt: (r["shown_at"] as Double?).map(Date.init(timeIntervalSince1970:)), report: rep,
                             answers: try String.fetchAll(db, sql: "SELECT answer FROM daydream_answers WHERE report_id = ? ORDER BY created_at", arguments: [id]))
     }
@@ -295,9 +307,9 @@ public enum Daydream {
 
     static func daySegments(_ db: Database, from: Double, to: Double) throws -> [SegmentRow] {
         try SegmentRow.fetchAll(db, sql: """
-            SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
-            FROM activity_segments WHERE start_at >= ? AND start_at < ? AND end_at <= ? ORDER BY start_at
-            """, arguments: [from, to, to])
+            SELECT id,max(start_at,?) AS start_at,min(end_at,?) AS end_at,app_bundle_id,app_name,window_title,url,tab_title,event,extra
+            FROM activity_segments WHERE end_at > ? AND start_at < ? ORDER BY activity_segments.start_at
+            """, arguments: [from,to,from,to])
     }
 
     /// The day's subtitle lines, recomputed from raw segments + screenshot OCR (only closed segments).

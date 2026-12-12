@@ -9,7 +9,9 @@ enum AppStartup {
             let db = try demoStore(arguments: arguments, now: now, backend: primary.name)
             return await AppCore(db: db, backend: primary, secondary: secondary, archiveRoot: nil)
         }
-        let core = await AppCore(db: try AppDatabase.onDisk(), backend: primary, secondary: secondary)
+        let db = try AppDatabase.onDisk()
+        try await db.writer.write { try WakingPeriods.installDefault($0) }
+        let core = await AppCore(db: db, backend: primary, secondary: secondary)
         try await core.start()
         return core
     }

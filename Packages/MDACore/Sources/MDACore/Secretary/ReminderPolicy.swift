@@ -76,6 +76,8 @@ public enum ReminderPolicy {
         public var afterWakeMin: Int
         /// Absence this long is sleep (day.min_sleep_minutes).
         public var minSleep: TimeInterval = 3 * 3600
+        /// Non-nil in adaptive mode, including when no return qualified.
+        public var observedReturns: [Double]? = nil
     }
 
     public static let defaultAfterWakeMin = 25
@@ -101,7 +103,8 @@ public enum ReminderPolicy {
             let slept = WakingPeriods.gaps(c.present, now: c.now.unix)
                 .first { !$0.open && $0.start >= created - 60 && $0.length >= c.minSleep }?.end
             let wakes = [c.periodStart.unix > created ? c.periodStart.unix : nil, slept].compactMap { $0 }
-            guard let wake = wakes.min() else { return nil }
+            let eligible = c.observedReturns?.filter { $0 > created } ?? wakes
+            guard let wake = eligible.min() else { return nil }
             let need = TimeInterval(r.delayMin ?? c.afterWakeMin) * 60
             var acc = 0.0
             for (a, b) in c.present where b > wake {
@@ -146,7 +149,8 @@ public enum ReminderPolicy {
         let snap = try TodayReader.timeline(db, now: now, period: period, cache: cache)
         let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let n = now.unix
-        let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+        let adaptive = try WakingPeriods.mode(db) == .adaptive
+        let present = adaptive ? try DeskRhythm.recentPresence(db,now:now) : WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
         // Blocks from the last two days: an after_block reminder can outlive its period.
         let ends = try Row.fetchAll(db, sql: "SELECT id, end_at FROM plan_blocks WHERE end_at >= ?", arguments: [n - 48 * 3600])
         let blocks = try TodayReader.planRows(db, from: n - 48 * 3600, to: n + 48 * 3600)
@@ -157,7 +161,8 @@ public enum ReminderPolicy {
                        focusEnd: snap.currentFocus.flatMap { $0.suggested ? nil : $0.end },
                        blockEnds: Dictionary(ends.map { ($0["id"] as String, Date(timeIntervalSince1970: $0["end_at"])) }, uniquingKeysWith: { a, _ in a }),
                        blocks: blocks,
-                       afterWakeMin: min(max(m, afterWakeRange.lowerBound), afterWakeRange.upperBound), minSleep: try WakingPeriods.config(db).minSleep)
+                       afterWakeMin: min(max(m, afterWakeRange.lowerBound), afterWakeRange.upperBound), minSleep: try WakingPeriods.config(db).minSleep,
+                       observedReturns: adaptive ? try DeskRhythm.returns(db,now:now,present:present) : nil)
     }
 
     /// Reminders not yet sent or cancelled.
