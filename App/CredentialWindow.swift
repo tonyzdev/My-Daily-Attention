@@ -1,33 +1,7 @@
 import AppKit
 import SwiftUI
 
-@MainActor
-final class CredentialWindow: NSObject, NSWindowDelegate {
-    private var panel: NSPanel?
-
-    func show(_ model: AppModel) {
-        if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 470, height: 380),
-                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            p.title = "密钥与口令"
-            p.isReleasedWhenClosed = false
-            p.hidesOnDeactivate = false
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            p.delegate = self
-            p.contentViewController = NSHostingController(rootView: CredentialSettings(model: model))
-            p.center()
-            panel = p
-        }
-        NSApp.activate()
-        panel?.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        panel = nil // Destroy the hosting view and any unsaved drafts.
-    }
-}
-
-private struct CredentialSettings: View {
+struct CredentialSettings: View {
     let model: AppModel
 
     var body: some View {
@@ -41,7 +15,7 @@ private struct CredentialSettings: View {
                 Section {
                     CredentialEditor(model: model, credential: model.relayToken, icon: "iphone")
                 } footer: {
-                    Text("请填入与手机中转服务相同的口令。中转地址可在菜单的「手机」中设置。")
+                    Text("请填入与手机中转服务相同的口令。中转地址可在设置的「手机」中设置。")
                 }
             }
             Section {
@@ -52,7 +26,6 @@ private struct CredentialSettings: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .themedPanel()
-        .frame(minWidth: 460, idealWidth: 480, minHeight: 360, idealHeight: 420)
     }
 }
 

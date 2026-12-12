@@ -1,12 +1,13 @@
 import AppKit
 import Carbon.HIToolbox
 import MDACore
+import Observation
 import ScreenCaptureKit
 
 /// Periodic screenshots of the display the user is working on (the one holding the front app's
 /// window, else the one under the mouse). Exclusions are decided *before* capturing; this App's own
 /// windows are filtered out of the image. Everything after capture is MDACore's ScreenshotPipeline.
-@MainActor
+@MainActor @Observable
 final class Screenshotter {
     private var timer: Timer?
     private var inFlight = false

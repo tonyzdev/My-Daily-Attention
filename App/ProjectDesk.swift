@@ -10,10 +10,7 @@ final class ProjectDesk {
     var selected: String?
     var bindings: [String:String] = [:]
     var events: [AgentActivity] = []
-    var onHint: ((Bool) -> Void)?
-    var hint: Intervention.Hint? {
-        didSet { if oldValue?.id != hint?.id { onHint?(hint != nil) } }
-    }
+    var hint: Intervention.Hint?
     var problem: String?
     var reload = 0
     var runningDemo = false

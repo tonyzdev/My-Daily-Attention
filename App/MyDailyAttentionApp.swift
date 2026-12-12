@@ -5,7 +5,14 @@ import SwiftUI
 @main
 struct MyDailyAttentionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    var body: some Scene { Settings { EmptyView() } }
+    var body: some Scene {
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("设置…") { delegate.status?.settings() }.keyboardShortcut(",")
+                }
+            }
+    }
 }
 
 /// Launch flags (development/acceptance only):
@@ -19,7 +26,7 @@ struct MyDailyAttentionApp: App {
 ///   --demo-archive-undo   archive the second card and keep its undo on offer (demo only)
 ///   --demo-step-undo      tick the first card's next step and keep its undo on offer (demo only)
 ///   --expanded            don't collapse during a focus block
-///   --open-menu           open the menu bar popover after launch
+///   --open-menu           open the dashboard after launch
 ///   --selftest-m2         ⌘V via the panel handler + sphere confirm/rename/reject/swap (real DB in MDA_SUPPORT_DIR!)
 ///   --selftest            print window/space checks (SELFTEST lines) then keep running
 ///   --smoke-quicktidy     M0 smoke: one QuickTidy through the real queue, then exit
@@ -35,7 +42,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var reports: ReportController!
     var subtitles: SubtitleController!
     var appearance: AppearanceController!
-    let credentials = CredentialWindow()
     private var probeSource: (any DispatchSourceSignal)?
     private var pasteSource: (any DispatchSourceSignal)?
 
@@ -56,15 +62,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.presentReport = { [weak self] in self?.reports.show() }
         subtitles = SubtitleController(model: model)
         model.presentSubtitles = { [weak self] in self?.subtitles.show() }
-        model.presentCredentials = { [weak self] in self?.credentials.show(.shared) }
         appearance = AppearanceController(model: model)
-        model.presentAppearance = { [weak self] in self?.appearance.show() }
 
         Task { @MainActor in
             await model.boot()
             widget.show()
             if args.contains("--smoke-quicktidy") { await model.runSmokeQuickTidy() }
-            if args.contains("--open-menu") { status.open(); SelfTest.log("popover_window=\(status.popoverWindowNumber ?? -1)") }
+            if args.contains("--open-menu") { status.open(); SelfTest.log("dashboard_window=\(status.windowNumber ?? -1)") }
+            if model.isDemo, args.contains("--selftest-dashboard") {
+                await SelfTest.dashboard(status, model: model)
+                NSApp.terminate(nil)
+            }
             if args.contains("--selftest") { await SelfTest.run(widget: widget, status: status) }
             if args.contains("--selftest-m2") { await SelfTest.runM2(widget: widget, model: model) }
             if args.contains("--daydream-now") { await model.daydreamNow() }
@@ -148,6 +156,7 @@ final class AppModel {
     private let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
     var codexOK = true
+    var activity: DashboardActivity?
     var counts: [String: Int] = [:]
     var lastError: String?
     var recording = false
@@ -252,7 +261,10 @@ final class AppModel {
     /// "立即归线": cut a subtitle batch now instead of waiting for the 20-minute trigger.
     func attributeNow() async {
         guard let core else { return }
-        do { try await core.scheduler.fireNow(TriggerID.subtitleBatch, now: now()) } catch { inboxError = "归线失败：\(error)" }
+        do {
+            try await core.scheduler.fireNow(TriggerID.subtitleBatch, now: now())
+            inboxError = nil
+        } catch { inboxError = "归线失败：\(error)" }
         await refreshCounts()
     }
     // MARK: Timeline day browsing (left column scrolls across days)
@@ -287,8 +299,6 @@ final class AppModel {
     var presentReport: (() -> Void)?
     var phone: PhoneRelay?
     var presentSubtitles: (() -> Void)?
-    var presentCredentials: (() -> Void)?
-    var presentAppearance: (() -> Void)?
     /// A manual run the user started here: open its report as soon as it is done.
     private var awaitingManualRun: String?
 
@@ -624,6 +634,7 @@ final class AppModel {
         let t = now()
         do {
             var s = try await core.db.todaySnapshot(now: t)
+            if lastError != nil { lastError = nil }
             if isDemo, showBand { s.band = DemoSeed.band() }
             if s.active.map(\.id) != snapshot?.active.map(\.id) {
                 lineOrder.reconcile(s.active.map(\.id))
@@ -644,14 +655,14 @@ final class AppModel {
     /// Reminders ReminderPolicy lets out now, shown in the widget when system notifications are off.
     var dueReminderIDs: [String] = []
 
-    /// One line from SecretaryState (menu header).
-    var secretarySummary: String?
-
     func refreshCounts() async {
         guard let core else { return }
         let t = now()
-        secretarySummary = try? await core.db.writer.read { try SecretaryState.compute($0, now: t).summary }
-        counts = (try? await core.db.menuCounts(now: t)) ?? [:]
+        let totals = try? await core.db.menuCounts(now: t)
+        let recent = try? await core.db.dashboardActivity()
+        guard !Task.isCancelled else { return }
+        counts = totals ?? [:]
+        activity = recent
         codexPausedUntil = core.gate.choice == .codex ? core.gate.pausedUntil(core.backend.name) : nil
     }
 
