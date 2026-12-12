@@ -544,6 +544,10 @@ public enum Schema {
                     SELECT lower(hex(randomblob(16))),sphere_id,'waiting',waiting,updated_at FROM project_briefs WHERE waiting<>'';
                 """)
         }
+        m.registerMigration("v19_activity_end") { db in
+            // The latest end and recent presence lookups cannot seek by start_at.
+            try db.execute(sql: "CREATE INDEX activity_segments_end ON activity_segments(end_at)")
+        }
         return m
     }
 }
