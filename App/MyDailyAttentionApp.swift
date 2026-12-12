@@ -132,6 +132,20 @@ final class AppModel {
 
     let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
+    private static let orderKey = "widget.workLineOrder.v1"
+    var lineOrder = WorkLineOrder() {
+        didSet {
+            guard !isDemo, oldValue != lineOrder,
+                  let data = try? JSONEncoder().encode(lineOrder) else { return }
+            Self.ud.set(data, forKey: Self.orderKey)
+        }
+    }
+
+    func orderedCards(_ cards: [SphereCard]) -> [SphereCard] {
+        let byID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        return lineOrder.displayed.compactMap { byID[$0] }
+    }
+
     private let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
     var codexOK = true
@@ -537,7 +551,9 @@ final class AppModel {
     func completeSphere(_ id: String, name: String) {
         let slot = archiveSlot(id)
         sphereOp { try $0.complete(id, now: now()) }
-        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
+        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self, lineOrder] in
+            self?.undoArchive(id, previous: lineOrder)
+        }
     }
     func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) }; checkClaims(id) }
 
@@ -594,12 +610,21 @@ final class AppModel {
         let slot = archiveSlot(check.sphereId)
         sphereOp { try $0.answerCheck(check.id, a, now: now()) }
         if a == .completed {
-            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
+            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self, lineOrder] in
+                self?.undoArchive(check.sphereId, previous: lineOrder)
+            }
         }
     }
+    private func undoArchive(_ id: String, previous: WorkLineOrder) {
+        sphereOp { store in
+            try store.reopen(id, now: now())
+            lineOrder.restore(id, from: previous)
+        }
+    }
+
     /// Where an archived line's card was: the undo takes its place in the list (after the cards if it had none).
     private func archiveSlot(_ id: String) -> UndoOffer.Place {
-        let active = snapshot?.active ?? []
+        let active = orderedCards(snapshot?.active ?? [])
         let i = active.firstIndex { $0.id == id }
         return .card(index: i ?? active.count, color: i.map { active[$0].colorToken } ?? "s3")
     }
@@ -653,6 +678,10 @@ final class AppModel {
 
     func configure(args: [String]) {
         isDemo = args.contains("--demo")
+        if !isDemo, let data = Self.ud.data(forKey: Self.orderKey),
+           let saved = try? JSONDecoder().decode(WorkLineOrder.self, from: data) {
+            lineOrder = saved
+        }
         forceExpanded = args.contains("--expanded")
         if isDemo, let i = args.firstIndex(of: "--demo-now"), i + 1 < args.count {
             let parts = args[i + 1].split(separator: ":").compactMap { Double($0) }
@@ -775,6 +804,9 @@ final class AppModel {
         do {
             var s = try await core.db.todaySnapshot(now: t)
             if isDemo, showBand { s.band = DemoSeed.band() }
+            if s.active.map(\.id) != snapshot?.active.map(\.id) {
+                lineOrder.reconcile(s.active.map(\.id))
+            }
             if s != snapshot { announceSaidDone(old: snapshot, new: s); snapshot = s }
         } catch {
             lastError = "\(error)"
