@@ -89,6 +89,8 @@ struct SphereCardView: View {
                     Spacer(minLength: 0)
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 11)).foregroundStyle(Theme.dim)
+                        .opacity(hovering ? 1 : 0)
+                        .animation(.easeOut(duration: 0.12), value: hovering)
                         .frame(width: 24, height: 18).contentShape(Rectangle())
                         .highPriorityGesture(
                             DragGesture(minimumDistance: 3, coordinateSpace: .named("workLines"))
