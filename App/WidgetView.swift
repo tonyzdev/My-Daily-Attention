@@ -637,6 +637,8 @@ struct SphereCardView: View {
         frames.first { $0.key != card.id && $0.value.insetBy(dx: 0, dy: -WidgetGrid.cardGap / 2).contains(point) }?.key
     }
 
+    @State private var hovering = false
+    @State private var menuID: ObjectIdentifier?
     @State private var dropTarget = false
     /// Renaming in place (right-click → 改名): Enter or clicking away saves, Esc cancels.
     @State private var renaming = false
@@ -758,6 +760,23 @@ struct SphereCardView: View {
         .padding(.leading, WidgetGrid.nameX).padding(.vertical, Space.s1)
         .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight, alignment: .topLeading)
         .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : current ? c.opacity(0.10) : .clear)
+        .overlay {
+            let shape = RoundedRectangle(cornerRadius: Space.card, style: .continuous)
+            shape.fill(c.opacity(menuID != nil ? 0.16 : hovering ? 0.045 : 0))
+                .overlay(shape.strokeBorder(c.opacity(menuID != nil ? 0.95 : hovering ? 0.35 : 0), lineWidth: 1.5))
+                .allowsHitTesting(false)
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .animation(.easeOut(duration: 0.12), value: menuID)
+        }
+        .onHover { hovering = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
+            guard hovering, menuID == nil, let menu = note.object as? NSMenu else { return }
+            menuID = ObjectIdentifier(menu)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { note in
+            guard let menu = note.object as? NSMenu, menuID == ObjectIdentifier(menu) else { return }
+            menuID = nil
+        }
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 4) }
         .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
         .opacity(card.status == "active" ? 1 : 0.75)
