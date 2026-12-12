@@ -28,18 +28,8 @@ struct DecisionBar: View {
                 Button("全部 \(blocks.count)") { expanded.toggle() }
                     .buttonStyle(MiniButton(color: Theme.dim))
                     .popover(isPresented: $expanded) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                Text("接下来的安排").font(Theme.font(.title, .semibold))
-                                ForEach(blocks) { b in
-                                    Divider()
-                                    PlanChoice(model: model, block: b, now: snap.now)
-                                    if let reason = b.reason, !reason.isEmpty {
-                                        Text(reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                            }.padding()
-                        }.frame(width: 458, height: 292).environment(\.colorScheme, .dark)
+                        SchedulePopover(model: model, blocks: blocks, now: snap.now)
+                            .presentationBackground(Theme.glass)
                     }
             }
         }
@@ -49,26 +39,91 @@ struct DecisionBar: View {
     }
 }
 
+private struct SchedulePopover: View {
+    let model: AppModel
+    let blocks: [TimelineBlock]
+    let now: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("接下来的安排")
+                .font(Theme.font(.title, .semibold))
+                .padding(.vertical, Space.s3)
+            Rectangle().fill(Theme.line).frame(height: 1)
+            ViewThatFits(in: .vertical) {
+                rows.fixedSize(horizontal: false, vertical: true)
+                ScrollView { rows }.frame(height: 320)
+            }
+            .frame(maxHeight: 320)
+        }
+        .padding(.horizontal, Space.s4)
+        .frame(width: 412)
+        .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(Theme.ink)
+        .background(Theme.glass)
+        .preferredColorScheme(.dark)
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(blocks) { block in
+                if block.id != blocks.first?.id { Rectangle().fill(Theme.line).frame(height: 1) }
+                PlanChoice(model: model, block: block, now: now, detailed: true)
+                    .padding(.vertical, Space.s3)
+            }
+        }
+    }
+}
+
 private struct PlanChoice: View {
     let model: AppModel
     let block: TimelineBlock
     let now: Date
+    var detailed = false
+
+    private var time: String { "\(Fmt.hm(block.start))–\(Fmt.hm(block.end))" }
+    private var status: String { block.suggested ? "建议" : "已确认" }
 
     var body: some View {
-        HStack(spacing: Space.s2) {
-            Text(block.suggested ? "建议" : "已确认")
-                .foregroundStyle(block.suggested ? Theme.dim : Theme.sphere("s3"))
-            Text("\(Fmt.hm(block.start))–\(Fmt.hm(block.end))").font(Theme.num(.caption)).fixedSize()
-            Text(block.title ?? "安排").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                .help([block.title, block.reason].compactMap { $0 }.joined(separator: "\n"))
-            if block.suggested {
-                Button(block.isFocus && block.start <= now ? "开始专注" : "采纳") { model.choosePlan(block, accept: true) }
-                    .buttonStyle(MiniButton(color: Theme.ink))
+        if detailed {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                HStack(spacing: Space.s2) {
+                    Text(time).font(Theme.num(.body, .medium))
+                    Text(status).font(Theme.font(.caption, .medium))
+                        .foregroundStyle(Theme.sphere(block.suggested ? "s4" : "s3"))
+                    Spacer(minLength: Space.s1)
+                    actions.controlSize(.small)
+                }
+                Text(block.title ?? "安排").font(Theme.font(.body, .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let reason = block.reason, !reason.isEmpty {
+                    Text(reason).font(Theme.font(.body)).foregroundStyle(Theme.ink.opacity(0.76))
+                        .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if block.source != "user" {
-                Button(block.suggested ? "跳过" : "取消安排") { model.choosePlan(block, accept: false) }
-                    .buttonStyle(MiniButton(color: Theme.dim))
+        } else {
+            HStack(spacing: Space.s2) {
+                Text(status).foregroundStyle(block.suggested ? Theme.dim : Theme.sphere("s3"))
+                Text(time).font(Theme.num(.caption)).fixedSize()
+                Text(block.title ?? "安排").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .help([block.title, block.reason].compactMap { $0 }.joined(separator: "\n"))
+                actions
             }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if block.suggested {
+            let accept = Button(block.isFocus && block.start <= now ? "开始专注" : "采纳") {
+                model.choosePlan(block, accept: true)
+            }
+            if detailed { accept.buttonStyle(.borderedProminent).tint(.blue) }
+            else { accept.buttonStyle(MiniButton(color: Theme.ink)) }
+        }
+        if block.source != "user" {
+            let reject = Button(block.suggested ? "跳过" : "取消安排") { model.choosePlan(block, accept: false) }
+            if detailed { reject.buttonStyle(.bordered) }
+            else { reject.buttonStyle(MiniButton(color: Theme.dim)) }
         }
     }
 }
