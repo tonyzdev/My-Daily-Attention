@@ -33,6 +33,22 @@ import Testing
         return (db, a)
     }
 
+    @Test func preparationResolvesTheCurrentPlanOnce() throws {
+        let store = try AppDatabase.inMemory()
+        let now = bj("2026-12-09 11:00")
+        try store.writer.read { db in
+            // No history in this fixture. A second plan resolution would mean
+            // the secretary and the planner each built their own snapshot.
+            var reads = 0
+            db.trace { event in
+                if event.description.contains("FROM derivations d JOIN plan_blocks p") { reads += 1 }
+            }
+            defer { db.trace(nil) }
+            _ = try Replan.prepare(db, now: now, reason: "test")
+            #expect(reads == 1)
+        }
+    }
+
     @Test func suggestedSlotIsCheckedAndShown() throws {
         let (db, a) = try fixture()
         let now = bj("2026-12-09 08:30")
