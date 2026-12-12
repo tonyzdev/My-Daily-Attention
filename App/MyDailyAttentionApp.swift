@@ -654,20 +654,35 @@ final class AppModel {
         /// card: the archived line's slot in the card list. step: the step's own row on its card.
         /// line: right under a line's card (a claim on it).
         enum Place: Equatable { case card(index: Int, color: String), step(String), line(String) }
-        let id = UUID(); let text: String; let place: Place; let action: () -> Void
+        let id = UUID()
+        let text: String
+        let place: Place
+        let seconds: Double
+        let deadline: ContinuousClock.Instant
+        let action: () -> Void
+
+        var fractionRemaining: CGFloat {
+            let left = ContinuousClock.now.duration(to: deadline).components
+            return min(1, max(0, (Double(left.seconds) + Double(left.attoseconds) / 1e18) / seconds))
+        }
     }
     var undo: UndoOffer?
     private var undoSeconds: Double = 6
     func offerUndo(_ text: String, at place: UndoOffer.Place, _ action: @escaping () -> Void) {
-        let o = UndoOffer(text: text, place: place, action: action)
+        let o = UndoOffer(text: text, place: place, seconds: undoSeconds,
+                          deadline: ContinuousClock.now.advanced(by: .seconds(undoSeconds)), action: action)
         undo = o
         SelfTest.log("undo offer: \(text)")
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(self?.undoSeconds ?? 6))
+            try? await Task.sleep(until: o.deadline, clock: .continuous)
             if self?.undo?.id == o.id { self?.undo = nil }
         }
     }
-    func performUndo() { let o = undo; undo = nil; o?.action() }
+    func performUndo(_ id: UUID) {
+        guard let offer = undo, offer.id == id else { return }
+        undo = nil
+        if ContinuousClock.now < offer.deadline { offer.action() }
+    }
 
     /// Steps that the tidy just ticked off because the user said they were done (not by clicking ○).
     private func announceSaidDone(old: TodaySnapshot?, new: TodaySnapshot) {
