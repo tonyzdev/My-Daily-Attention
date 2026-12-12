@@ -1087,121 +1087,160 @@ struct ShelfBar: View {
     }
 }
 
-/// Paste log and paste box. Rows: a 28pt time column + 4 gap, so the text (and a question's answer under
-/// it) starts on the 220 line.
+/// Show only whole entries inline. All recent entries remain available in the popover.
 struct CaptureArea: View {
     let model: AppModel
     let snap: TodaySnapshot
     /// The viewed day: its pasted material is listed; the box always pastes into today.
     var day: TodaySnapshot
     var isToday = true
-    @State private var pulse = false
+    @State private var showRecent = false
     @State private var draft = ""
-    @State private var logH: CGFloat = 0
     @FocusState private var boxFocused: Bool
     @State private var boxHover = false
-    static let timeW: CGFloat = WidgetGrid.textX - Space.s1
+
+    private func summary(_ r: TidiedItem) -> Text {
+        if let step = r.completed.first {
+            return Text("✓ 完成「\(step.text)」").foregroundColor(Theme.sphere("s3"))
+        }
+        var text = AttributedString()
+        func append(_ value: String, _ color: Color) {
+            var part = AttributedString(value)
+            part.foregroundColor = color
+            text.append(part)
+        }
+        if let label = IntentText.label(r.intents) {
+            append("\(label)  ", IntentText.color(r.intents))
+        }
+        if let name = r.sphereName {
+            append("→ \(name)\(r.sphereStatus == "proposed" ? "（待确认）" : "")  ", Theme.dim)
+        } else if r.inInbox || r.intents.isEmpty {
+            append(r.inInbox ? "→ 收集箱  " : "→ 未归线  ", Theme.dim)
+        }
+        text.append(AttributedString(r.title))
+        if let t = r.remindAt { append("  提醒 \(Fmt.when(t, now: snap.now))", Theme.sphere("s4")) }
+        if let t = r.dueAt { append("  截止 \(Fmt.when(t, now: snap.now))", Theme.now) }
+        if !r.contentRead { append("  未读到内容", Theme.now) }
+        return Text(text)
+    }
+
+    private func row(_ r: TidiedItem, detailed: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            Text(Fmt.hm(r.at)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+            VStack(alignment: .leading, spacing: Space.s1) {
+                summary(r)
+                if let answer = r.answer {
+                    Text(answer).foregroundStyle(Theme.sphere("s1"))
+                }
+            }
+            .lineLimit(detailed ? nil : 1)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if isToday, r.completed.count == 1, let step = r.completed.first {
+                Button("撤销") { model.reopenStep(step.id) }.buttonStyle(MiniButton(color: Theme.dim))
+            }
+        }
+        .font(Theme.font(detailed ? .body : .caption))
+        .foregroundStyle(Theme.ink.opacity(0.85))
+    }
+
+    private func recentRows(_ count: Int) -> some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            ForEach(day.recent.prefix(count).reversed()) { item in
+                row(item, detailed: false)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var history: some View {
+        Button { showRecent.toggle() } label: {
+            Image(systemName: "clock.arrow.circlepath")
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(Theme.dim)
+        .help("查看最近 \(day.recent.count) 条记录")
+        .accessibilityLabel("最近记录")
+        .popover(isPresented: $showRecent, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text("最近记录").font(Theme.font(.title, .semibold))
+                let entries = VStack(alignment: .leading, spacing: Space.s2) {
+                    ForEach(day.recent) { item in
+                        Divider()
+                        row(item, detailed: true)
+                    }
+                }.textSelection(.enabled)
+                ViewThatFits(in: .vertical) {
+                    entries.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { entries }.frame(height: 280).scrollIndicators(.automatic)
+                }
+                .frame(maxHeight: 280)
+            }
+            .padding().frame(width: 400)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(Theme.ink).background(Theme.glass)
+            .presentationBackground(Theme.glass).preferredColorScheme(.dark)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
-            Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -Space.margin).padding(.bottom, Space.s2)
-            // The log keeps the newest rows in view and gives up older ones when the window is short.
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    if !isToday, day.recent.isEmpty {
-                        Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-                    }
-                    ForEach(day.recent.reversed()) { r in
-                        HStack(spacing: Space.s1) {
-                            // Condensed digits so "15:06" fits the 28pt column and the text lands on 220.
-                            Text(Fmt.hm(r.at)).font(Theme.num(.caption).width(.condensed)).foregroundStyle(Theme.faint)
-                                .lineLimit(1).frame(width: Self.timeW, alignment: .leading)
-                            if let d = r.completed.first {
-                                // "贡献数据邮件已回复" ticked off a step: say which one, offer undo today.
-                                (Text(Image(systemName: "checkmark")).fontWeight(.semibold) + Text(" 完成「\(d.text)」")).foregroundStyle(Theme.sphere("s3")).lineLimit(1)
-                                Spacer(minLength: Space.s1)
-                                if isToday, r.completed.count == 1 {
-                                    Button("撤销") { model.reopenStep(d.id) }.buttonStyle(MiniButton(color: Theme.faint))
-                                }
-                            } else {
-                                if let label = IntentText.label(r.intents) {
-                                    Text(label).foregroundStyle(IntentText.color(r.intents)).fixedSize()
-                                }
-                                if let n = r.sphereName {
-                                    Text("→「\(n)」\(r.sphereStatus == "proposed" ? "（待确认）" : "")").foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                                } else if r.inInbox {
-                                    Text("→ 收集箱").foregroundStyle(Theme.dim).fixedSize()
-                                } else if r.intents.isEmpty {
-                                    Text("→ 未归线").foregroundStyle(Theme.dim).fixedSize()
-                                }
-                                Text(r.title).foregroundStyle(Theme.faint).lineLimit(1)
-                                if let t = r.remindAt { (Text(Image(systemName: "bell")) + Text(" \(Fmt.when(t, now: snap.now))")).foregroundStyle(Theme.sphere("s4")).fixedSize() }
-                                if let t = r.dueAt { Text("截止 \(Fmt.when(t, now: snap.now))").foregroundStyle(Theme.now.opacity(0.85)).fixedSize() }
-                                if !r.contentRead { Text("未读到内容").foregroundStyle(Theme.now.opacity(0.8)).fixedSize() }
-                            }
-                        }
-                        .font(Theme.font(.caption))
-                        if let a = r.answer {
-                            // A question gets its answer right under it, on the 220 line.
-                            Text(a).font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.85))
-                                .fixedSize(horizontal: false, vertical: true).padding(.leading, WidgetGrid.textX)
-                        }
-                    }
-                    if snap.untidied > 0 {
-                        HStack(spacing: Space.s1) {
-                            Circle().fill(Theme.sphere("s4")).frame(width: 8, height: 8).opacity(pulse ? 0.3 : 1)
-                                .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
-                                .frame(width: Self.timeW, alignment: .leading)
-                            Text(snap.tidyRunning ? "\(snap.untidied) 条 → 快速整理中" : "\(snap.untidied) 条待整理（停止粘贴 20 秒后开始）")
-                                .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        }
-                    }
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -Space.margin)
+            if !day.recent.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    recentRows(day.recent.count)
+                    if day.recent.count > 2 { recentRows(2) }
+                    if day.recent.count > 1 { recentRows(1) }
+                    Color.clear.frame(height: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else if !isToday {
+                Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(.bottom)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in logH = h }
-            .frame(maxHeight: logH)
             if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.now).lineLimit(2) }
-            // A soft block with no border: a touch lighter when focused, a grip and ↵ appear; a drag tints it.
             let dropping = model.dropTargeted
             let active = boxFocused || !draft.isEmpty
-            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                Text("⋮⋮").font(Theme.font(.caption)).tracking(-2).foregroundStyle(Theme.faint)
-                    .opacity(active && !dropping ? 1 : 0)
-                ZStack(alignment: .topLeading) {
-                    if dropping {
-                        Text("松开以收下").font(Theme.font(.body)).foregroundStyle(Theme.ink)
-                    }
-                    TextField(isToday ? "输入或粘贴，如「刚才 10 分钟算休息」" : "粘贴到今天…", text: $draft, axis: .vertical)
+            HStack(spacing: Space.s1) {
+                if !day.recent.isEmpty { history }
+                HStack(spacing: Space.s1) {
+                    Image(systemName: "square.and.pencil").font(.caption).foregroundStyle(Theme.dim)
+                    TextField(isToday ? "输入或粘贴…" : "粘贴到今天…", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...4)
                         .font(Theme.font(.body)).foregroundStyle(Theme.ink)
                         .focused($boxFocused)
                         .opacity(dropping ? 0 : 1)
+                        .overlay(alignment: .leading) {
+                            if dropping { Text("松开以收下").foregroundStyle(Theme.ink) }
+                        }
+                    if !draft.isEmpty && !dropping {
+                        Image(systemName: "return").font(.caption).foregroundStyle(Theme.dim)
+                    }
                 }
-                Text("↵").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-                    .opacity(!draft.isEmpty && !dropping ? 1 : 0)
-            }
-                .padding(.leading, Space.s1).padding(.trailing, Space.s3).padding(.vertical, Space.s2 + 1)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(dropping ? Theme.sphere("s1").opacity(0.14) : Color.white.opacity(active ? 0.07 : boxHover ? 0.055 : 0.04)))
+                .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
+                .frame(minHeight: 24)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(dropping ? Theme.sphere("s1").opacity(0.14) : Color.white.opacity(active ? 0.08 : boxHover ? 0.06 : 0.035)))
                 .contentShape(Rectangle())
                 .onTapGesture { boxFocused = true }
                 .onHover { boxHover = $0 }
-                .animation(.easeOut(duration: 0.15), value: active)
-                .animation(.easeOut(duration: 0.15), value: dropping)
-                .padding(.top, Space.s1)
-                .onSubmit {
-                    let t = draft
-                    do {
-                        let corrected = isToday ? try model.applyCorrection(t) : false
-                        if !corrected {
-                            Task { await model.ingest([.text(t)], source: "typed") }
-                        }
-                        draft = ""
-                    } catch { model.inboxError = error.localizedDescription }
+                .help("输入或粘贴，如「刚才 10 分钟算休息」")
+                .onSubmit(submit)
+                if snap.untidied > 0 {
+                    Text(snap.tidyRunning ? "整理中 \(snap.untidied)" : "待整理 \(snap.untidied)")
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")).fixedSize()
+                        .help("停止粘贴 20 秒后开始整理")
                 }
+            }
         }
+    }
+
+    private func submit() {
+        let t = draft
+        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        do {
+            let corrected = isToday ? try model.applyCorrection(t) : false
+            if !corrected { Task { await model.ingest([.text(t)], source: "typed") } }
+            draft = ""
+        } catch { model.inboxError = error.localizedDescription }
     }
 }
 
