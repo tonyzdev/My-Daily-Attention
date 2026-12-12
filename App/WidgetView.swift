@@ -653,13 +653,7 @@ struct SphereCardView: View {
                     .onClickOutside { if renaming { commitRename() } }
                 } else {
                     Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                }
-                if current {
-                    HStack(spacing: Space.s1) {
-                        Circle().fill(Theme.now).frame(width: 6, height: 6)
-                        Text("现在")
-                    }
-                    .font(Theme.font(.caption)).foregroundStyle(Theme.now)
+                        .accessibilityLabel(Text("当前工作线，\(card.name)"), isEnabled: current)
                 }
                 if current, let snap = model.snapshot {
                     let related = RelatedNotes.matches(snap, card: card)
