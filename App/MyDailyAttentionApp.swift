@@ -399,12 +399,23 @@ final class AppModel {
         }
     }
 
-    /// The user said yes to an AI focus block running now: from here on it collapses the widget like their own blocks.
-    func startFocus(_ blockID: String) {
-        guard let core else { return }
-        do { try core.db.writer.write { try PlanAcks.ackBlock($0, blockID: blockID, at: self.now()) } } catch { lastError = "\(error)" }
-        focusExpandedOverride = nil
-        Task { await refresh() }
+    func choosePlan(_ block: TimelineBlock, accept: Bool) {
+        guard let core, block.source != "user", block.end > now() else { return }
+        let time = now()
+        do {
+            try core.db.writer.write { try PlanAcks.choose($0, blockID: block.id, accept: accept, at: time) }
+            if !accept {
+                offerUndo("已移除「\(block.title ?? "安排")」", at: .card(index: 0, color: "s1")) { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try core.db.writer.write { try PlanAcks.restore($0, blockID: block.id, wasSuggestion: block.suggested, at: time) }
+                        Task { await self.refresh() }
+                    } catch { self.inboxError = error.localizedDescription }
+                }
+            }
+            focusExpandedOverride = nil
+            Task { await refresh() }
+        } catch { inboxError = error.localizedDescription }
     }
 
     func markReportShown() {
@@ -429,6 +440,22 @@ final class AppModel {
         SelfTest.log("paste items=\(items.count)")
         guard !items.isEmpty else { inboxError = "剪贴板里没有可用的文字、链接或图片"; return }
         await ingest(items, source: "paste")
+    }
+
+    func applyCorrection(_ text: String) throws -> Bool {
+        guard let core, let request = RecentCorrection(text) else { return false }
+        let time = now()
+        let receipt = try core.db.writer.write { try request.apply($0, now: time) }
+        inboxError = nil
+        offerUndo("已修正 " + Fmt.minutes(receipt.seconds) + " · " + request.target, at: .card(index: 0, color: "s3")) { [weak self] in
+            guard let self else { return }
+            do {
+                try core.db.writer.write { try receipt.undo($0) }
+                Task { await self.refresh() }
+            } catch { self.inboxError = error.localizedDescription }
+        }
+        Task { await refresh() }
+        return true
     }
 
     func ingest(_ items: [InboxItem], source: String) async {

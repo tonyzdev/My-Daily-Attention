@@ -35,7 +35,7 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public var doneEarly: Bool = false
     /// Its to-do is done (at any time): such a block is never "missed".
     public var stepDone: Bool = false
-    /// Plan only: the secretary suggested this time (not the user, not the nightly plan) and why.
+    /// Unconfirmed daydream and quick suggestions share the same presentation.
     public var suggested: Bool = false
     public var reason: String? = nil
     public var nextStepID: String? = nil
@@ -250,7 +250,7 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var todos: [TodoItem] = []
     /// Today's open "this earlier time may belong to the new line" suggestions (active lines only).
     public var claims: [ClaimSuggestion] = []
-    /// An AI focus block running now that the user hasn't agreed to: offered (开始专注), doesn't collapse the widget.
+    public var briefs: [String: ProjectBrief] = [:]
     public var pendingFocus: FocusBlockState? = nil
     /// Reminders placed on the timeline (in this day's plan range).
     public var markers: [TimelineMarker] = []
@@ -408,7 +408,7 @@ public enum TodayReader {
 
     /// Plan blocks in effect over [from, to), with their stored columns (start/end clipped).
     public static func planRows(_ db: Database, from: Double, to: Double) throws -> [Row] {
-        let derivs = try Row.fetchAll(db, sql: """
+        var derivs = try Row.fetchAll(db, sql: """
             SELECT d.id, d.producer, d.created_at, COALESCE(d.scope_start, min(p.start_at)) AS s, COALESCE(d.scope_end, max(p.end_at)) AS e
             FROM derivations d JOIN plan_blocks p ON p.derivation_id = d.id
             WHERE d.kind = 'plan' GROUP BY d.id HAVING s < ? AND e > ?
@@ -419,11 +419,39 @@ public enum TodayReader {
         let marks = databaseQuestionMarks(count: derivs.count)
         // Every block of every plan touching the range: a newer plan's scope decides what older blocks keep.
         let all = try Row.fetchAll(db, sql: """
-            SELECT p.*, s.done_at AS step_done_at FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
+            SELECT p.*, s.done_at AS step_done_at, c.accepted, c.at AS choice_at
+            FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
+            LEFT JOIN plan_choices c ON c.block_id=p.id
+            LEFT JOIN project_briefs brief ON brief.sphere_id=coalesce(p.sphere_id,s.sphere_id)
+            LEFT JOIN spheres line ON line.id=coalesce(p.sphere_id,s.sphere_id)
             WHERE p.derivation_id IN (\(marks))
+              AND coalesce(c.accepted,1)=1
+              AND (p.source='user' OR (
+                (brief.waiting IS NULL OR brief.waiting='' OR p.end_at <= brief.updated_at OR c.accepted=1) AND
+                (line.status IS NOT 'archived' OR p.end_at <= line.completed_at)
+                AND (s.dropped_at IS NULL OR p.end_at <= s.dropped_at)
+                -- A legacy replan sometimes lost the archived line ID but kept its slot and title.
+                -- Unlinked time boxes with no such predecessor remain valid.
+                AND (p.sphere_id IS NOT NULL OR p.next_step_id IS NOT NULL OR NOT EXISTS (
+                    SELECT 1 FROM plan_blocks prior JOIN spheres old ON old.id=prior.sphere_id
+                    WHERE prior.start_at=p.start_at AND prior.title=p.title AND old.status='archived'
+                    AND p.end_at > old.completed_at
+                ))
+              ))
             """, arguments: StatementArguments(derivs.map(\.id)))
         let byID = Dictionary(all.map { ($0["id"] as String, $0) }, uniquingKeysWith: { a, _ in a })
-        let resolved = resolvePlan(derivs, all.map { PlanRow(id: $0["id"], derivationId: $0["derivation_id"], start: $0["start_at"], end: $0["end_at"]) })
+        // Pin only the accepted block. The remainder of its AI plan stays replaceable.
+        var rows: [PlanRow] = []
+        for row in all {
+            var block = PlanRow(id: row["id"], derivationId: row["derivation_id"], start: row["start_at"], end: row["end_at"])
+            if (row["accepted"] as Bool?) == true {
+                block.derivationId = "accepted:" + block.id
+                derivs.append(PlanDeriv(id: block.derivationId, producer: "user", createdAt: row["choice_at"],
+                                        scopeStart: block.start, scopeEnd: block.end))
+            }
+            rows.append(block)
+        }
+        let resolved = resolvePlan(derivs, rows)
         return resolved.compactMap { r -> Row? in
             let s = max(r.start, from), e = min(r.end, to)
             guard e - s >= 60, let src = byID[r.id] else { return nil }
@@ -459,8 +487,8 @@ public enum TodayReader {
         switch producer { case "user": 3; case "daydream": 2; case "ai_quick": 1; default: 0 }
     }
     /// A line claim the user confirmed (认领) ranks above every other ai_quick pass, however much newer (a later
-    /// keyframe or subtitle batch can't take the time back), and below daydream and user edits.
-    static func rank(_ d: DerivRow) -> Double { Double(precedence(d.producer)) + (d.coversRunsOnly && d.producer == "ai_quick" ? 0.5 : 0) }
+    /// keyframe or subtitle batch can't take the time back), and above daydream. Direct edits still win.
+    static func rank(_ d: DerivRow) -> Double { Double(precedence(d.producer)) + (d.coversRunsOnly && d.producer == "ai_quick" ? 1.5 : 0) }
 
     public struct RunRow: Sendable, Equatable, Codable {
         public var id: String
@@ -529,7 +557,7 @@ public enum TodayReader {
         for r in runs.sorted(by: { $0.start < $1.start }) {
             let away = !isWork(r.sphereId)
             if away {
-                if r.end - r.start >= breakGap, let c = cur { out.append(.init(start: .init(timeIntervalSince1970: c.start), end: .init(timeIntervalSince1970: c.end), sphereId: c.sphere)); cur = nil }
+                if r.label == "私人活动" || r.end - r.start >= breakGap, let c = cur { out.append(.init(start: .init(timeIntervalSince1970: c.start), end: .init(timeIntervalSince1970: c.end), sphereId: c.sphere)); cur = nil }
                 continue
             }
             let s = r.sphereId!
@@ -550,6 +578,7 @@ public enum TodayReader {
         let derivs = try Row.fetchAll(db, sql: """
             SELECT id, producer, created_at, scope_start, scope_end, note FROM derivations
             WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ? AND \(LineClaims.inEffectSQL("derivations"))
+              AND NOT EXISTS (SELECT 1 FROM undone_corrections WHERE batch=derivations.note)
             """, arguments: [to, from]).map {
                 DerivRow(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"],
                          scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"],
@@ -601,7 +630,7 @@ public enum TodayReader {
                                  source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
                                  doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false,
                                  stepDone: (r["step_done_at"] as Double?) != nil,
-                                 suggested: (r["suggested"] as Int? ?? 0) != 0, reason: r["reason"], nextStepID: r["next_step_id"])
+                                 suggested: (r["source"] as String) != "user" && (r["accepted"] as Bool?) != true, reason: r["reason"], nextStepID: r["next_step_id"])
         }
         // An open period's plan stops at its (expected) sleep: the next period's plan isn't today's.
         let planTo = try WakingPeriods.planEnd(db, p, now: now)
@@ -611,16 +640,28 @@ public enum TodayReader {
         let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix))
         var resolved = storedRuns
         // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
-        let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
+        let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && $0.producer != "user" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
         if tailFrom < min(nowU, d1.unix) {
-            resolved += try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix)).map { ($0, "rule_live") }
+            let edits = storedRuns.filter { $0.1 == "user" }.map { Interval($0.0.start, $0.0.end) }
+            for r in try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix)) {
+                for span in subtract(Interval(r.start, r.end), edits) {
+                    var piece = r
+                    piece.start = span.start
+                    piece.end = span.end
+                    resolved.append((piece, "rule_live"))
+                }
+            }
+            resolved.sort { $0.0.start < $1.0.start }
         }
+        let confirmedClaims = Set(derivs.filter(\.coversRunsOnly).map(\.id))
+        resolved = try AttentionRules.apply(db, runs: resolved, from: d0.unix, to: min(nowU, d1.unix),
+                                            claims: confirmedClaims, spheres: allSpheres)
         let effective = resolved.map(\.0)
         let actual = resolved.map { r, p in
             TimelineBlock(id: r.id + "@\(Int(r.start))", lane: .actual, start: .init(timeIntervalSince1970: r.start),
                           end: .init(timeIntervalSince1970: r.end), sphereId: r.sphereId,
                           colorToken: r.sphereId.flatMap { color[$0] }, title: r.label == "away" ? nil : r.label, isAway: r.label == "away",
-                          source: p, isFocus: false)
+                          source: confirmedClaims.contains(r.derivationId) ? "claim" : p, isFocus: false)
         }
         let streaks = streaks(effective)
         let chores = Chores.ids(allSpheres)
@@ -664,16 +705,15 @@ public enum TodayReader {
             if let e = d.saidEntryID { doneByEntry[e, default: []].append(d) }
         }
 
-        let claimDerivs = Set(derivs.filter(\.coversRunsOnly).map(\.id))
         func card(_ s: Sphere) -> SphereCard {
             SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id,
                        nextStep: s.status == .archived ? nil : nextStep[s.id], nextStepID: s.status == .archived ? nil : nextStepID[s.id],
-                       plannedSeconds: plan.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
+                       plannedSeconds: plan.filter { !$0.suggested && $0.sphereId == s.id }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
                        actualSeconds: work.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end - $1.start },
                        longestRunSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
                        switchAways: aways[s.id] ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [],
                        runSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) },
-                       claimedSeconds: work.filter { $0.sphereId == s.id && claimDerivs.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start })
+                       claimedSeconds: work.filter { $0.sphereId == s.id && confirmedClaims.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start })
         }
         let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
         let dayLines = allSpheres.filter { $0.status != .active }.map(card)
@@ -689,15 +729,13 @@ public enum TodayReader {
             }
         let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
 
-        // A focus block collapses the widget only when it is the user's own, or the user said yes to it (开始专注, or
-        // saw the morning report with it). An AI block nobody agreed to is offered instead (pendingFocus).
-        let nowFocus: (TimelineBlock, FocusBlockState)? = plan.first { $0.isFocus && $0.start <= now && now < $0.end }.map { b in
+        // Only an explicit commitment may collapse the widget.
+        let nowFocus: (TimelineBlock, FocusBlockState)? = plan.first { !$0.stepDone && $0.isFocus && $0.start <= now && now < $0.end }.map { b in
             let s = spheres.first { $0.id == b.sphereId }
             return (b, FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
                                        nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end, blockID: b.id))
         }
-        var agreed = false
-        if let (b, _) = nowFocus { agreed = b.source == "user" ? true : try PlanAcks.isAcked(db, blockID: b.id) }
+        let agreed = nowFocus?.0.suggested == false
         let focus = agreed ? nowFocus?.1 : nil
         let pendingFocus = agreed ? nil : nowFocus?.1
 
@@ -751,9 +789,9 @@ public enum TodayReader {
                                                                                reproposal: try LineProposals.note(db, sphere: $0.id)) }
 
         var perSphere: [String: SphereDayStats] = [:]
-        for sid in Set(plan.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {
+        for sid in Set(plan.filter { !$0.suggested }.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {
             perSphere[sid] = SphereDayStats(
-                plannedSeconds: plan.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
+                plannedSeconds: plan.filter { !$0.suggested && $0.sphereId == sid }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
                 actualSeconds: effective.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end - $1.start },
                 longestRunSeconds: streaks.filter { $0.sphereId == sid }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
                 switchAways: aways[sid] ?? 0)
@@ -770,6 +808,7 @@ public enum TodayReader {
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: focus, band: nil)
         snap.perSphere = perSphere
+        snap.briefs = try ProjectBrief.active(db)
         snap.pendingFocus = pendingFocus
         snap.dayEnd = p.end
         // Every open to-do (lines archived or finished left out), with its block in this period if it has one.

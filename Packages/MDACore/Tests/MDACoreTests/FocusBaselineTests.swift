@@ -103,7 +103,7 @@ import Testing
         s = try snap()
         #expect(s.focus?.blockID == blockID && s.pendingFocus == nil)
 
-        // Saw the morning report carrying the plan: the whole plan counts as agreed.
+        // Explicitly accepted the whole plan: the whole plan counts as agreed.
         let db2 = try AppDatabase.inMemory()
         try present(db2, "2026-12-09 08:00", "2026-12-09 10:10")
         try db2.writer.write { db in

@@ -235,12 +235,12 @@ public struct SecretaryState: Codable, Sendable, Equatable {
 
         // Plan: current, rest of the period, missed (mostly not done in its time).
         func block(_ b: TimelineBlock) -> Block {
-            Block(start: b.start, end: b.end, sphereId: b.sphereId, line: b.sphereId.flatMap { names[$0] }, title: b.title, isFocus: b.isFocus, source: b.source)
+            Block(start: b.start, end: b.end, sphereId: b.sphereId, line: b.sphereId.flatMap { names[$0] }, title: b.title, isFocus: b.isFocus, source: b.suggested ? "suggestion" : b.source)
         }
         let currentBlock = snap.plan.first { $0.start <= now && now < $0.end }.map(block)
         let remaining = snap.plan.filter { $0.start > now }.map(block)
         // A block whose to-do got done (then or since) wasn't missed.
-        let missed = snap.plan.filter { $0.end <= now && !$0.doneEarly && !$0.stepDone }.filter { b in
+        let missed = snap.plan.filter { !$0.suggested && $0.sphereId != nil && $0.end <= now && !$0.doneEarly && !$0.stepDone }.filter { b in
             let len = b.end.timeIntervalSince(b.start)
             let did = snap.runs.filter { $0.sphereId == b.sphereId }.reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
             return did < 0.5 * len
@@ -251,7 +251,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         let horizon = expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(period.start.unix + 16 * 3600, n + 2 * 3600)
         var free: [Span] = []
         if presence != .asleep, horizon > n {
-            free = TodayReader.subtract(TodayReader.Interval(n, horizon), snap.plan.map { TodayReader.Interval($0.start.unix, $0.end.unix) })
+            free = TodayReader.subtract(TodayReader.Interval(n, horizon), snap.plan.filter { !$0.suggested }.map { TodayReader.Interval($0.start.unix, $0.end.unix) })
                 .filter { $0.end - $0.start >= 15 * 60 }
                 .map { Span(start: Date(timeIntervalSince1970: $0.start), end: Date(timeIntervalSince1970: $0.end)) }
         }
@@ -282,7 +282,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         Calendar.beijing.isDate(d, inSameDayAs: now) ? BeijingTime.hm(d) : BeijingTime.mdhm(d)
     }
     func blockLine(_ b: Block) -> String {
-        "\(hm(b.start))–\(hm(b.end)) \(b.line ?? "未归线")\(b.title.map { "·\($0)" } ?? "")\(b.isFocus ? "（专注）" : "")\(b.source == "user" ? "（用户排的）" : "")"
+        "\(hm(b.start))–\(hm(b.end)) \(b.line ?? "未归线")\(b.title.map { "·\($0)" } ?? "")\(b.isFocus ? "（专注）" : "")\(b.source == "suggestion" ? "（未确认建议）" : "（已确认）")"
     }
 
     public var presenceText: String {
@@ -305,7 +305,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
     }
 
     public func promptBlock(_ detail: Detail) -> String {
-        var out = ["秘书的当前认知（本机根据活动记录算出，不是猜测）：", "- 现在：\(BeijingTime.iso(now))；状态：\(presenceText)"]
+        var out = ["秘书的当前认知（前台活动为记录，工作归属和作息为估计。建议未经确认，不代表意图）：", "- 现在：\(BeijingTime.iso(now))；状态：\(presenceText)"]
         out.append("- 这一天（按睡眠切分）：\(hm(period.start)) 醒来，已醒 \(String(format: "%.1f", now.timeIntervalSince(period.start) / 3600)) 小时"
                    + (expectedSleep.map { "；预计 \(hm($0)) 入睡" } ?? "") + (expectedWake.map { "，\(hm($0)) 醒来" } ?? "")
                    + (basis > 0 ? "（近 \(basis) 天的中位数）" : "（作息记录还不够，无法预计）"))

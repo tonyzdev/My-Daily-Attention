@@ -199,6 +199,8 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         // Answer is stored raw and fed to the next review.
         try Daydream.answer(db, reportID: rep.id, question: rep.report.question!, answer: "在纸上推公式")
         try Daydream.markShown(db, reportID: rep.id)
+        let accepted = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM plan_choices") }
+        #expect(accepted == 0)
         let again = try #require(try await db.writer.read { try Daydream.latestReport($0) })
         #expect(again.answers == ["在纸上推公式"] && again.shownAt != nil)
     }

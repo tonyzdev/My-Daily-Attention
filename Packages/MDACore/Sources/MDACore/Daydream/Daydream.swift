@@ -272,13 +272,6 @@ public enum Daydream {
     public static func markShown(_ db: AppDatabase, reportID: String, at: Date = Date()) throws {
         try db.writer.write { db in
             try db.execute(sql: "UPDATE daydream_reports SET shown_at = coalesce(shown_at, ?) WHERE id = ?", arguments: [at.unix, reportID])
-            // Seeing the report is seeing its plan: its focus blocks may now collapse the widget.
-            for pid in try String.fetchAll(db, sql: """
-                SELECT p.id FROM derivations p JOIN derivations r ON r.note = p.note
-                JOIN daydream_reports x ON x.derivation_id = r.id WHERE x.id = ? AND p.kind = 'plan'
-                """, arguments: [reportID]) {
-                try PlanAcks.ackPlan(db, derivationID: pid, at: at)
-            }
         }
     }
 
@@ -341,7 +334,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v7"
+    public static let promptVersion = "daydream_review.v8"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -436,6 +429,7 @@ public struct DaydreamReview: LLMTask {
         1. mismatch：按工作线对比计划和实际，指出最大的错位（用户想把注意力给哪条线，实际给了哪条线），1–2 句。没有计划时，说明实际注意力的分布。
         2. patterns：找出行为模式（例如卡住时转去某类事、某个时段更专注、切走前停在同一处）。每条必须有证据（evidence 填时间线编号 R… 或截图编号 S…）；
            occurrences 是这个模式在历史记录和今天合计出现的次数（结合 history 和偏好档案判断，不确定就只算今天）。没有把握就不写，宁缺毋滥。
+        归线和专注时长是根据前台活动推测的，无法证明工作成果。计划分钟只含已确认安排。不要把未安排的活动当成失约，单日行为不能当成用户偏好。
         3. profile_updates：更新长期偏好档案里"观察到的倾向"。和已有 source=observed 的条目是同一个倾向时，填它的 fact_id 并给出新的置信度
            （0–1，有新证据就上调，有反例就下调）；新发现的倾向 fact_id=null。evidence 填 R…/S… 编号。只写对之后分析有用、可被数据检验的倾向，不写评价。
            source=stated 的条目是用户自己说的规则，不要改写，也不要填它的 fact_id；记录和它不符时，在 question 里问用户。
@@ -478,7 +472,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v9"
+    public static let promptVersion = "daydream_plan.v10"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {
@@ -543,6 +537,7 @@ public struct DaydreamPlan: LLMTask {
         """
         你在为用户排下一个清醒期（醒来到入睡，按北京时间 \(input.tomorrow) 的钟点）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
+        - 这是建议。优先明确待办、截止时间和用户填写的目标。只有项目名或历史耗时不足以排程，没有依据就留空。不要把短期作息当作偏好。
         - 只用下面列出的活跃工作线（sphere_id 必须是其中之一；做"还没归线的待办"时 sphere_id 为空字符串 ""，next_step_id 填它的 id）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
         - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：这是从"现在或预计醒来"到"预计入睡"的窗口，按用户自己的作息算出，不要排到窗口外。
           每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
@@ -1223,13 +1218,13 @@ public struct DaydreamStepJob: JobHandler {
                 open[(r["sphere_id"] as String?) ?? "", default: []].append(.init(id: r["id"], text: r["text"], estimate_min: r["estimate_min"],
                                                                                   when_hint: r["when_hint"], user_said: (r["hint_by"] as String?) == "user"))
             }
-            let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
+            let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' AND id NOT IN (SELECT sphere_id FROM project_briefs WHERE waiting <> '') ORDER BY slot")
                 .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, open_steps: open[$0.id] ?? []) }
             let todos = Array((open[""] ?? []).prefix(30))
-            let facts = try ProfileFacts.lines(db)
+            let facts = try ProfileFacts.lines(db) + ProjectBrief.context(db)
             var fixed: [(Double, Double, String)] = []
             // The user's own blocks in that window (by time, not by day label).
-            fixed = try TodayReader.planRows(db, from: rules.windowStart, to: rules.windowEnd).filter { ($0["source"] as String) == "user" }
+            fixed = try TodayReader.planRows(db, from: rules.windowStart, to: rules.windowEnd).filter { ($0["source"] as String) == "user" || ($0["accepted"] as Bool?) == true }
                 .map { ($0["start_at"], $0["end_at"], $0["title"] ?? "") }
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "MM-dd HH:mm"

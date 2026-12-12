@@ -37,6 +37,7 @@ struct SubtitleView: View {
     @State private var dayOffset = 0
     @State private var rows: [SubtitleLogRow] = []
     @State private var filter = ""
+    @State private var editError: String?
     @State private var hideAway = false
     @State private var loading = false
 
@@ -78,7 +79,7 @@ struct SubtitleView: View {
                             VStack(alignment: .leading, spacing: Space.s1) {
                                 Text(r.text).font(Theme.font(.body)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
                                 if let n = r.sphereName {
-                                    Text(n + (r.source == "rule_live" ? "（粗略，待 AI 归线）" : r.source == "daydream" ? "（日梦）" : ""))
+                                    Text(n + sourceLabel(r.source))
                                         .font(Theme.font(.caption)).foregroundStyle(Theme.sphere(r.colorToken))
                                 } else if !r.isAway {
                                     Text("未归线").font(Theme.font(.caption)).foregroundStyle(.tertiary)
@@ -87,6 +88,26 @@ struct SubtitleView: View {
                         }
                         .padding(.vertical, Space.s1)
                         .listRowBackground(Color.clear)
+                        .contextMenu {
+                            if !r.isAway {
+                                Menu("修正这段时间的归属") {
+                                    ForEach(model.snapshot?.active ?? []) { c in
+                                        Button(c.name) { correct(r, to: c.id) }
+                                    }
+                                    Button(Leisure.name) { correct(r, to: Leisure.id) }
+                                    Button("未归线") { correct(r, to: nil) }
+                                }
+                                if let app = r.app {
+                                    Button(r.excluded ? "允许「" + app + "」计入项目" : "「" + app + "」不计入项目") {
+                                        guard let core = model.core else { return }
+                                        do {
+                                            try core.db.writer.write { try AttentionRules.setPrivate($0, app: app, excluded: !r.excluded) }
+                                            Task { await model.refresh(); await load() }
+                                        } catch { editError = error.localizedDescription }
+                                    }
+                                }
+                            }
+                        }
                         .id(r.id)
                     }
                     .scrollContentBackground(.hidden)
@@ -94,13 +115,33 @@ struct SubtitleView: View {
                     .onChange(of: rows) { scrollToEnd(proxy) }
                 }
             }
-            Text("字幕由窗口片段和截图 OCR 生成，和 AI 归线时看到的一样；进行中的一段每分钟写入一次。")
+            Text(editError ?? "右键修正归属或设置应用规则。规则影响所有日期的统计，不影响采集。")
                 .font(Theme.font(.caption)).foregroundStyle(.tertiary).padding(Space.s2)
         }
         .frame(minWidth: 560, minHeight: 360)
         .background(Theme.glass)
         .environment(\.colorScheme, .dark)
         .task(id: dayOffset) { await load() }
+    }
+
+    func sourceLabel(_ source: String?) -> String {
+        switch source {
+        case "user": "（手动修正）"
+        case "private_app": "（应用规则）"
+        case "rule_live": "（暂估）"
+        case "daydream": "（日梦推测）"
+        case "claim": "（已认领）"
+        default: "（AI 推测）"
+        }
+    }
+
+    func correct(_ row: SubtitleLogRow, to sphere: String?) {
+        guard let core = model.core else { return }
+        let time = model.now()
+        do {
+            try core.db.writer.write { try AttentionRules.correct($0, start: row.start, end: row.end, sphereID: sphere, now: time) }
+            Task { await model.refresh(); await load() }
+        } catch { editError = error.localizedDescription }
     }
 
     func scrollToEnd(_ proxy: ScrollViewProxy) {

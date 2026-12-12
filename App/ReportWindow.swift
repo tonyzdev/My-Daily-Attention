@@ -18,6 +18,7 @@ final class ReportController {
             // No .fullSizeContentView: the content sits below the title bar, so scrolled text never runs under the
             // title and the traffic lights. The transparent title bar shows the window colour, so it still looks seamless.
             p.titlebarAppearsTransparent = true
+            p.appearance = NSAppearance(named: .darkAqua)
             p.isFloatingPanel = true
             p.level = .floating
             p.hidesOnDeactivate = false
@@ -42,6 +43,7 @@ struct ReportView: View {
     @Bindable var model: AppModel
     @State private var answer = ""
     @State private var showTrace = false
+    @State private var details = false
 
     var body: some View {
         if let stored = model.report {
@@ -49,28 +51,32 @@ struct ReportView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s6) {
                     header(r)
-                    if !r.mismatch.isEmpty || !r.patterns.isEmpty { findings(r) }
-                    Block("按工作线对账", note: "记录值") { LineTable(rows: r.rows) }
-                    if !r.adjustments.isEmpty || !r.plan.isEmpty { tomorrow(r) }
-                    if !r.suggestions.isEmpty {
-                        Block("建议") {
-                            VStack(alignment: .leading, spacing: Space.s2) {
-                                ForEach(Array(r.suggestions.enumerated()), id: \.offset) { _, s in
-                                    Bullet(icon: "lightbulb", color: Theme.sphere("s4"), text: s)
-                                }
-                            }
-                        }
-                    }
-                    if let checks = r.lineChecks, !checks.isEmpty {
-                        Block("工作线状态", note: "在小组件里回答；不回答就什么都不变") {
-                            VStack(alignment: .leading, spacing: Space.s2) {
-                                ForEach(Array(checks.enumerated()), id: \.offset) { _, c in
-                                    Bullet(icon: "questionmark.circle", color: Theme.sphere("s3"), text: c)
-                                }
-                            }
-                        }
-                    }
+                    if let snap = model.snapshot { DecisionBar(model: model, snap: snap) }
+                    if !r.mismatch.isEmpty { findings(r) }
                     if let q = r.question { question(q, stored.answers) }
+                    DisclosureGroup("查看对账和最初建议", isExpanded: $details) {
+                        Block("按工作线对账", note: "生成时的快照 · 活动归属由 AI 估计") { LineTable(rows: r.rows) }
+                        patterns(r)
+                        if !r.adjustments.isEmpty || !r.plan.isEmpty { tomorrow(r) }
+                        if !r.suggestions.isEmpty {
+                            Block("建议") {
+                                VStack(alignment: .leading, spacing: Space.s2) {
+                                    ForEach(Array(r.suggestions.enumerated()), id: \.offset) { _, s in
+                                        Bullet(icon: "lightbulb", color: Theme.sphere("s4"), text: s)
+                                    }
+                                }
+                            }
+                        }
+                        if let checks = r.lineChecks, !checks.isEmpty {
+                            Block("工作线状态", note: "在小组件里回答；不回答就什么都不变") {
+                                VStack(alignment: .leading, spacing: Space.s2) {
+                                    ForEach(Array(checks.enumerated()), id: \.offset) { _, c in
+                                        Bullet(icon: "questionmark.circle", color: Theme.sphere("s3"), text: c)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     trace(r)
                 }
                 .padding(.horizontal, Space.s6).padding(.top, Space.s4).padding(.bottom, Space.s6)
@@ -78,6 +84,7 @@ struct ReportView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Theme.glass)
+            .environment(\.colorScheme, .dark)
             .frame(minWidth: 520, minHeight: 460)
         } else {
             Text("还没有晨报").foregroundStyle(Theme.dim).frame(width: 480, height: 300)
@@ -107,7 +114,7 @@ struct ReportView: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             if !r.mismatch.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    Text("错位").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.now)
+                    Text("昨日回顾").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.now)
                     Text(r.mismatch).font(Theme.font(.title, .medium)).foregroundStyle(Theme.ink)
                         .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
@@ -116,10 +123,15 @@ struct ReportView: View {
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.now).frame(width: 4) }
                 .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
             }
+        }
+    }
+
+    private func patterns(_ r: MorningReport) -> some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
             ForEach(Array(r.patterns.enumerated()), id: \.offset) { _, p in
                 VStack(alignment: .leading, spacing: Space.s2) {
                     HStack(spacing: Space.s2) {
-                        Text("模式").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.sphere("s1"))
+                        Text("可能的规律").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.sphere("s1"))
                         Tag(text: "第 \(p.occurrences) 次出现")
                     }
                     Text(p.statement).font(Theme.font(.body)).foregroundStyle(Theme.ink)
@@ -138,7 +150,7 @@ struct ReportView: View {
     }
 
     private func tomorrow(_ r: MorningReport) -> some View {
-        Block("\(Self.md(r.tomorrow)) 的计划", note: "已写进时间轴；你改过的块不会被覆盖") {
+        Block("\(Self.md(r.tomorrow)) 的原始建议", note: "仅供回顾，查看晨报不会自动采纳") {
             VStack(alignment: .leading, spacing: Space.s3) {
                 if !r.plan.isEmpty {
                     // Past midnight a time reads "次日 01:30": the column widens so it stays on one line.

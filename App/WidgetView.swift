@@ -61,7 +61,7 @@ struct WidgetView: View {
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
             HeaderBand(model: model, snap: snap)
-            if model.viewOffset == 0, let f = snap.pendingFocus, let id = f.blockID { PendingFocusBar(focus: f) { model.startFocus(id) } }
+            if model.viewOffset == 0 { DecisionBar(model: model, snap: snap) }
             HStack(spacing: 0) {
                 DayTimeline(model: model, today: snap)
                     .frame(width: WidgetGrid.leftColumn - 1)
@@ -133,11 +133,11 @@ struct HeaderBand: View {
         HStack(spacing: 0) {
             ZStack(alignment: .leading) {
                 Text("计划").frame(width: TimelineCanvas.planW).offset(x: TimelineCanvas.planX)
-                Text("实际").frame(width: TimelineCanvas.actW).offset(x: TimelineCanvas.actX)
+                Text("估计").frame(width: TimelineCanvas.actW).offset(x: TimelineCanvas.actX)
             }
             .frame(width: WidgetGrid.leftColumn - 1, alignment: .leading)
             Rectangle().fill(Theme.line).frame(width: 1)
-            Text(off == 0 ? "今天到目前为止（记录值）" : off > 0 ? "\(Fmt.dateBar(day.dayStart)) · 计划" : "\(Fmt.dateBar(day.dayStart)) 的记录值")
+            Text(off == 0 ? "今天 · 已确认 / 推测投入" : off > 0 ? "\(Fmt.dateBar(day.dayStart)) · 计划" : "\(Fmt.dateBar(day.dayStart)) · 已确认 / 推测投入")
                 .padding(.horizontal, Space.margin)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -616,6 +616,7 @@ struct SphereCardView: View {
     /// Renaming in place (right-click → 改名): Enter or clicking away saves, Esc cancels.
     @State private var renaming = false
     @State private var newName = ""
+    @State private var editingBrief = false
     @FocusState private var nameFocused: Bool
     /// A step of this card whose undo is on offer right now.
     var undoneStep: DoneStep? {
@@ -656,6 +657,10 @@ struct SphereCardView: View {
                     }
                     .font(Theme.font(.caption)).foregroundStyle(Theme.now)
                 }
+                if current, let snap = model.snapshot {
+                    let related = RelatedNotes.matches(snap, card: card)
+                    if !related.isEmpty { RelatedNotesButton(model: model, card: card, items: related) }
+                }
                 if card.claimedSeconds >= 60 {
                     Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                         .padding(.horizontal, Space.s1).background(Capsule().fill(Color.white.opacity(0.07)))
@@ -669,7 +674,9 @@ struct SphereCardView: View {
             }
             .frame(height: 16)
             Group {
-                if let d = undoneStep {
+                if isToday, let waiting = model.snapshot?.briefs[card.id]?.waiting, !waiting.isEmpty {
+                    Button("等待 · " + waiting) { editingBrief = true }.buttonStyle(.plain).lineLimit(1).help(waiting)
+                } else if let d = undoneStep {
                     // Just ticked: the step stays on its row with 撤销 until the offer lapses.
                     DoneStepRow(step: d, color: c) { model.performUndo() }.transition(.opacity)
                 } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
@@ -678,7 +685,8 @@ struct SphereCardView: View {
                 } else if let d = card.doneSteps.last {
                     DoneStepRow(step: d, color: c).transition(.opacity)
                 } else {
-                    Color.clear   // keeps the rhythm: every card has three rows
+                    Text(isToday ? model.snapshot?.briefs[card.id]?.goal ?? "" : "")
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
                 }
             }
             .frame(height: 16)
@@ -702,7 +710,9 @@ struct SphereCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
         .opacity(card.status == "active" ? 1 : 0.75)
         .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
+        .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu {
+            if isToday { Button("目标与等待…") { editingBrief = true } }
             Button("改名") { newName = card.name; renaming = true }
             if card.status == "active" || card.status == "shelved" {
                 Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
@@ -792,7 +802,7 @@ struct CardNumbers: View {
     var body: some View {
         HStack(spacing: 0) {
             if card.plannedSeconds > 0 { Text("计划 \(Fmt.hours(card.plannedSeconds)) · ") }
-            Text("实际 ")
+            Text("估计 ")
             Text(Fmt.hours(card.actualSeconds)).foregroundStyle(Theme.dim)
             if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
                 Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.now).fontWeight(.semibold)
@@ -908,29 +918,15 @@ struct FoldLabel: View {
     let count: Int
     let isOpen: Bool
     var dot: Color? = nil
-    /// "下一个 17:30" for reminders: shown when the chip is wide enough, else only in the tooltip.
-    var detail: String? = nil
     var body: some View {
-        HStack(spacing: Space.s1) {
+        HStack(spacing: 2) {
             if let dot { Circle().fill(dot).frame(width: 4, height: 4) }
-            if let detail {
-                ViewThatFits(in: .horizontal) {
-                    Text("\(title) · \(detail)").lineLimit(1)
-                    Text(title)
-                }
-            } else {
-                Text(title)
-            }
-            Text("\(count)").font(Theme.num(.caption, .medium))
-                .padding(.horizontal, Space.s1)
-                .background(Capsule().fill(Color.white.opacity(isOpen ? 0.14 : 0.07)))
-            if count > 0 {
-                // Only the rotation is animated: a view-wide .animation also animated the badge and chevron's
-                // position when the list opening pushed this row up, so they trailed behind the text.
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
-                    .animation(.easeOut(duration: 0.15)) { $0.rotationEffect(.degrees(isOpen ? 90 : 0)) }
-            }
+            Text(title).fixedSize()
+            Text(count > 99 ? "99+" : "\(count)").font(Theme.num(.caption, .medium))
+                .monospacedDigit().fixedSize()
         }
+        .padding(.horizontal, 2)
+        .minimumScaleFactor(0.85)
         .font(Theme.font(.caption))
         .foregroundStyle(isOpen ? Theme.ink : (count > 0 ? Theme.dim : Theme.faint))
         .frame(maxWidth: .infinity).frame(height: 24)
@@ -958,7 +954,7 @@ enum IntentText {
     }
 }
 
-/// One row of four equal segments — 搁置 / 已完成 / 收集箱 / 提醒 — each opening its own list below
+/// One row of five segments — 搁置 / 已完成 / 收集箱 / 待办 / 提醒 — each opening its own list below
 /// (one at a time). Shelved lines are paused (换上); completed are history (重新打开); the inbox holds pastes
 /// with no clear line; reminders and deadlines still ahead.
 struct ShelfBar: View {
@@ -977,11 +973,11 @@ struct ShelfBar: View {
                     .id(open)        // switching folds swaps the list rather than morphing one into the other
                     .transition(.rise)   // rises out of the fold row it belongs to
             }
-            HStack(spacing: Space.s2) {
+            HStack(spacing: Space.s1) {
                 segment(.shelved, "搁置", snap.shelved.count, dot: snap.shelved.contains { $0.unseen > 0 } ? Theme.sphere("s4") : nil) {
                     model.markShelvedSeen()
                 }
-                segment(.completed, "已完成", snap.completedCount)
+                segment(.completed, "完成", snap.completedCount)
                 segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
                 segment(.todos, "待办", isToday ? snap.todos.count : 0,
                         detail: isToday ? snap.todos.compactMap(\.scheduledStart).min().map { Fmt.when($0, now: snap.now) } : nil)
@@ -1101,7 +1097,7 @@ struct ShelfBar: View {
             withAnimation(Motion.snappy) { open = open == o ? .none : o }
             if open == o { onOpen?() }
         } label: {
-            FoldLabel(title: title, count: n, isOpen: open == o, dot: dot, detail: detail)
+            FoldLabel(title: title, count: n, isOpen: open == o, dot: dot)
         }
         .help(detail.map { "下一个 \($0)" } ?? "")
         .buttonStyle(.plain).disabled(n == 0)
@@ -1199,7 +1195,7 @@ struct CaptureArea: View {
                     if dropping {
                         Text("松开以收下").font(Theme.font(.body)).foregroundStyle(Theme.ink)
                     }
-                    TextField(isToday ? "开始输入，或粘贴…" : "粘贴到今天…", text: $draft, axis: .vertical)
+                    TextField(isToday ? "输入或粘贴，如「刚才 10 分钟算休息」" : "粘贴到今天…", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...4)
                         .font(Theme.font(.body)).foregroundStyle(Theme.ink)
                         .focused($boxFocused)
@@ -1218,8 +1214,14 @@ struct CaptureArea: View {
                 .animation(.easeOut(duration: 0.15), value: dropping)
                 .padding(.top, Space.s1)
                 .onSubmit {
-                    let t = draft; draft = ""
-                    Task { await model.ingest([.text(t)], source: "typed") }
+                    let t = draft
+                    do {
+                        let corrected = isToday ? try model.applyCorrection(t) : false
+                        if !corrected {
+                            Task { await model.ingest([.text(t)], source: "typed") }
+                        }
+                        draft = ""
+                    } catch { model.inboxError = error.localizedDescription }
                 }
         }
     }
@@ -1353,24 +1355,6 @@ struct ResizeGrip: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> NSView { GripView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-/// An AI focus block is on now but the user hasn't said yes to it: offer it instead of collapsing the widget.
-struct PendingFocusBar: View {
-    let focus: FocusBlockState
-    let start: () -> Void
-    var body: some View {
-        HStack(spacing: Space.s2) {
-            Text("计划专注：\(focus.sphereName)\(focus.title.map { " · \($0)" } ?? "") \(Fmt.hm(focus.start))–\(Fmt.hm(focus.end))")
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("开始专注", action: start).buttonStyle(.borderless).foregroundStyle(Theme.ink)
-        }
-        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-        .padding(.horizontal, Space.margin)
-        .frame(height: WidgetGrid.band)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
-    }
 }
 
 /// 改时间: say when in your own words ("下午出门前", "等回复后"); the secretary re-plans with it.
