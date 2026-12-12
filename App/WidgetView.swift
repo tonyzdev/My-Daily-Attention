@@ -3,7 +3,7 @@ import MDACore
 import SwiftUI
 
 /// Widget grid (528 wide): window radius 20; left timeline 176 incl. the 1pt divider; top bar 40; one shared
-/// 32pt header band under it; right column with a 12 margin on all sides → content x 188…516 (width 328).
+/// 32pt decision band under it; right column with a 12 margin on all sides → content x 188…516 (width 328).
 /// Right-column keylines: 188 frame edge / colour bar, 200 line name / icon, 220 text and progress bar, 516 right edge.
 enum WidgetGrid {
     static let leftColumn: CGFloat = 176      // incl. divider
@@ -60,7 +60,6 @@ struct WidgetView: View {
     var body: some View {
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
-            HeaderBand(model: model, snap: snap)
             if model.viewOffset == 0 {
                 if let h = model.projects.hint, model.widgetVisible, snap.focus == nil {
                     ProjectHintBar(model: model, hint: h, snap: snap)
@@ -121,32 +120,6 @@ struct TopBar: View {
         }
         .padding(.horizontal, Space.margin)
         .frame(height: WidgetGrid.topBar)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
-        .background(WindowDragArea()).movesWindow()
-    }
-}
-
-/// One 32pt band across both columns, so their first rows line up: lane names on the left, the right
-/// column's heading on the right.
-struct HeaderBand: View {
-    let model: AppModel
-    let snap: TodaySnapshot
-    var body: some View {
-        let off = model.viewOffset
-        let day = model.timelineSnapshot(today: snap)
-        HStack(spacing: 0) {
-            ZStack(alignment: .leading) {
-                Text("计划").frame(width: TimelineCanvas.planW).offset(x: TimelineCanvas.planX)
-                Text("估计").frame(width: TimelineCanvas.actW).offset(x: TimelineCanvas.actX)
-            }
-            .frame(width: WidgetGrid.leftColumn - 1, alignment: .leading)
-            Rectangle().fill(Theme.line).frame(width: 1)
-            Text(off == 0 ? "今天 · 已确认 / 推测投入" : off > 0 ? "\(Fmt.dateBar(day.dayStart)) · 计划" : "\(Fmt.dateBar(day.dayStart)) · 已确认 / 推测投入")
-                .padding(.horizontal, Space.margin)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
-        .frame(height: WidgetGrid.band)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
         .background(WindowDragArea()).movesWindow()
     }
