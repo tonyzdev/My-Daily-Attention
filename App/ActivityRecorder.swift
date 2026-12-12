@@ -137,6 +137,9 @@ final class ActivityRecorder {
                                                           appName: sample.appName, electron: electron)
             }
             guard !Task.isCancelled, let self else { return }
+            // A click during an AX query can invalidate its result. Use the
+            // same coalesced retry as a click at the start of a poll.
+            if PointerActivity.active { tick(); return }
             if bundle == Self.egoBundle {
                 guard !scriptRunning else { return }
                 scriptRunning = true

@@ -7,9 +7,10 @@ import MDACore
 actor TitleProbe {
     private static let lark = ["com.larksuite.larkApp", "com.bytedance.macos.feishu"]
     private var enabled = Set<pid_t>()
-    private var cache: (name: AXUIElement?, tab: AXUIElement?, at: TimeInterval)?
+    private var cache: (name: AXUIElement?, tab: AXUIElement, at: TimeInterval)?
     private var identity: (pid_t, UInt32)?
     private var backoff = ProbeBackoff()
+    private var lastSearch: TimeInterval = 0
     private var deadline: TimeInterval = 0
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var available: Bool { !Task.isCancelled && now < deadline && !PointerActivity.active }
@@ -77,58 +78,81 @@ actor TitleProbe {
     }
 
     private func chat(_ app: AXUIElement, pid: pid_t) -> String? {
-        var previous: String?
+        let lastClick = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp)
         if let c = cache {
-            let selected = c.tab.map { attr($0, kAXSelectedAttribute) as? Bool == true } ?? true
-            if selected {
-                let tab = c.tab.flatMap(text)
-                previous = label(tab: tab, name: c.name)
-                if previous != nil && now - c.at < 30 && (c.tab == nil || tab != nil) { return previous }
+            let age = now - c.at
+            if LarkNavigation.canReuse(age: age, timeSinceClick: lastClick),
+               let tab = selectedTab(c.tab), let live = label(tab: tab, name: c.name) {
+                return live
             }
+            // A previously selected tab or a detached header may still answer.
+            // Re-discover the current selection rather than carrying its name over.
+            cache = nil
         }
-        guard available, backoff.ready(at: now) else { return previous }
+        // A user may have opened a chat since a failed search on an empty tab.
+        if lastClick < now - lastSearch { backoff = ProbeBackoff() }
+        guard available, backoff.ready(at: now) else { return nil }
+        lastSearch = now
         guard let root = focused(app) ?? (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first else {
             if available {
                 enableIfNeeded(app, pid: pid)
                 backoff.record(success: false, at: now)
             }
-            return previous
+            return nil
         }
         let found = walk(root)
-        guard !Task.isCancelled, !PointerActivity.active else { return previous }
-        let title = label(tab: found.tab.flatMap(text), name: found.name)
+        guard !Task.isCancelled, !PointerActivity.active else { return nil }
+        let title = label(tab: found.tabLabel, name: found.name)
+        guard !Task.isCancelled, !PointerActivity.active else { return nil }
         backoff.record(success: title != nil, at: now)
-        if title != nil {
-            cache = (found.name, found.tab, now)
+        if title != nil, let tab = found.tab {
+            cache = (found.name, tab, now)
         } else if found.name == nil && found.tab == nil {
             enableIfNeeded(app, pid: pid)
         }
-        return title ?? previous
+        return title ?? found.tabLabel
     }
 
     private func label(tab: String?, name: AXUIElement?) -> String? {
-        if let tab, tab != "消息" && tab != "Messenger" { return tab }
-        return name.flatMap(text).map { "会话：" + $0 }
+        LarkNavigation.label(tab: tab, chat: LarkNavigation.isMessenger(tab) ? name.flatMap { text($0, requireHeader: true) } : nil)
     }
 
-    /// Title / value of the element or of its first text descendant (two levels).
-    private func text(_ e: AXUIElement) -> String? {
-        func own(_ e: AXUIElement) -> String? {
-            for k in [kAXTitleAttribute, kAXValueAttribute] { if let s = attr(e, k) as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty { return s } }
-            return nil
+    private func batch(_ e: AXUIElement, _ keys: CFArray) -> [Any]? {
+        AXUIElementSetMessagingTimeout(e, 0.04)
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(e, keys, [], &result) == .success,
+              let values = result as? [Any], values.count == CFArrayGetCount(keys) else { return nil }
+        return values
+    }
+
+    private func selectedTab(_ e: AXUIElement) -> String? {
+        let keys = [kAXSelectedAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] as CFArray
+        guard available, let v = batch(e, keys), v[0] as? Bool == true else { return nil }
+        return LarkNavigation.tabLabel(title: v[1] as? String, value: v[2] as? String,
+                                       description: v[3] as? String) ?? text(e)
+    }
+
+    /// Cached nodes can be recycled. Recheck the class before reading descendants.
+    private func text(_ e: AXUIElement, depth: Int = 0, requireHeader: Bool = false) -> String? {
+        var keys = [kAXTitleAttribute, kAXValueAttribute, kAXChildrenAttribute]
+        if requireHeader { keys.append("AXDOMClassList") }
+        guard available, let v = batch(e, keys as CFArray) else { return nil }
+        if requireHeader, (v[3] as? [String])?.contains("chatWindow_chatName") != true { return nil }
+        for case let s as String in v.prefix(2) where !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return s
         }
-        guard attr(e, kAXRoleAttribute) != nil else { return nil }   // element is gone
-        if let s = own(e) { return s }
-        for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-            if let s = own(c) { return s }
-            for g in attr(c, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let s = own(g) { return s } }
+        if depth < 2 {
+            for child in v[2] as? [AXUIElement] ?? [] {
+                if let s = text(child, depth: depth + 1) { return s }
+            }
         }
         return nil
     }
 
     /// One cross-process call per node, rather than separate requests for class,
     /// subrole and children. Missing attributes are AX error values.
-    private func walk(_ root: AXUIElement) -> (name: AXUIElement?, tab: AXUIElement?) {
+    private func walk(_ root: AXUIElement) -> (name: AXUIElement?, tab: AXUIElement?, tabLabel: String?) {
+        var tabLabel: String?
         var name: AXUIElement?, tab: AXUIElement?
         var stack = [root], visited = 0
         let keys = ["AXDOMClassList", kAXSubroleAttribute, kAXChildrenAttribute] as CFArray
@@ -136,18 +160,24 @@ actor TitleProbe {
             guard !Task.isCancelled, now < deadline - 0.015 else { break }
             if visited.isMultiple(of: 8), PointerActivity.active { break }
             visited += 1
-            AXUIElementSetMessagingTimeout(e, 0.04)
-            var result: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(e, keys, [], &result) == .success,
-                  let values = result as? [Any], values.count == 3 else { continue }
-            if name == nil, (values[0] as? [String])?.contains("chatWindow_chatName") == true { name = e; continue }
-            if tab == nil, values[1] as? String == "AXTabButton", attr(e, kAXSelectedAttribute) as? Bool == true {
+            guard let values = batch(e, keys) else { continue }
+            let classes = values[0] as? [String] ?? []
+            if name == nil, classes.contains("chatWindow_chatName") { name = e; continue }
+            if tab == nil, values[1] as? String == "AXTabButton", let selected = selectedTab(e) {
                 tab = e
-                if let t = text(e), t != "消息", t != "Messenger" { break }
+                tabLabel = selected
+                if !LarkNavigation.isMessenger(selected) { break }
                 continue
             }
-            stack += (values[2] as? [AXUIElement] ?? []).reversed()
+            let children = values[2] as? [AXUIElement] ?? []
+            // Prefer navigation before page contents. Try the last web
+            // view, retaining every sibling as a fallback for other Lark layouts.
+            if classes.contains("BrowserUserViewImpl") || classes.contains("TabContentsView") {
+                stack += children
+            } else {
+                stack += children.reversed()
+            }
         }
-        return (name, tab)
+        return (name, tab, tabLabel)
     }
 }
