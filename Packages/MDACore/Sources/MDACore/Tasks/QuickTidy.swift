@@ -339,7 +339,7 @@ public struct QuickTidyJob: JobHandler {
         }
         return try periods.enumerated().compactMap { k, p -> String? in
             let start = p.start
-            let snap = try TodayReader.snapshot(db, now: k == 0 ? now : min(p.upper, now).addingTimeInterval(-1), period: p)
+            let snap = try TodayReader.timeline(db, now: k == 0 ? now : min(p.upper, now).addingTimeInterval(-1), period: p)
             let parts = snap.perSphere.filter { $0.value.actualSeconds >= 60 }.sorted { $0.value.actualSeconds > $1.value.actualSeconds }
                 .map { "\(names[$0.key] ?? ($0.key == Leisure.id ? "休息/娱乐" : "?")) \(String(format: "%.1f", $0.value.actualSeconds / 3600))h" }
             guard !parts.isEmpty || snap.stats.atComputerSeconds > 0 else { return nil }
@@ -424,7 +424,8 @@ public struct QuickTidyJob: JobHandler {
                     // after_block keeps the block's end as its clock fallback (the plan may be replaced later).
                     var blockID: String? = nil, due = now
                     if trigger == .afterBlock {
-                        let plan = try TodayReader.snapshot(db, now: now).plan
+                        let period = try TodayReader.period(db, for: now, now: now)
+                        let plan = try TodayReader.plan(db, period: period, now: now).blocks
                         if let b = plan.first(where: { $0.start <= now && now < $0.end }) ?? plan.first(where: { $0.start > now }) {
                             blockID = b.id; due = b.end
                         }

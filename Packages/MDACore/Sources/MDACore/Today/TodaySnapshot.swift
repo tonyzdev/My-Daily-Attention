@@ -608,248 +608,32 @@ public enum TodayReader {
     }
 
     static func snapshot(_ db: Database, now: Date, period given: DayPeriod?, cache: RuleAttribution.Cache?) throws -> TodaySnapshot {
-        // Resolving the day and predicting its end use the same activity horizon.
-        let periods: [DayPeriod]?
-        let p: DayPeriod
-        if let given {
-            periods = nil
-            p = given
-        } else if try WakingPeriods.mode(db) == .waking {
-            let horizon = max(now.unix, try WakingPeriods.horizon(db) ?? 0)
-            let all = try WakingPeriods.all(db, now: horizon)
-            periods = all
-            p = WakingPeriods.period(for: now, in: all)
-        } else {
-            periods = nil
-            p = .calendar(for: now)
-        }
-        let d0 = p.start
-        let d1 = p.upper
-        let day = p.day
-        let nowU = now.unix
-
-        let allSpheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres ORDER BY slot, created_at")
-        let spheres = allSpheres.filter { $0.status != .archived }
-        var color: [String: String] = [:]
-        for s in allSpheres {
-            switch s.status {
-            case .active: color[s.id] = s.color ?? SphereStore.activeColors[min(max(s.slot ?? 0, 0), SphereStore.maxActive - 1)]
-            default: color[s.id] = s.color ?? "s4"
-            }
-        }
-        color[Leisure.id] = Leisure.colorToken
-
-        // Plan: resolved by time span over the period (user > newest AI; a re-plan replaces only what it covers).
-        func block(_ r: Row) -> TimelineBlock {
-            let sid: String? = r["sphere_id"]
-            return TimelineBlock(id: r["id"], lane: .plan, start: Date(timeIntervalSince1970: r["start_at"]),
-                                 end: Date(timeIntervalSince1970: r["end_at"]), sphereId: sid,
-                                 colorToken: sid.flatMap { color[$0] }, title: r["title"], isAway: false,
-                                 source: r["source"], isFocus: (r["is_focus"] as Int? ?? 0) != 0,
-                                 doneEarly: (r["step_done_at"] as Double?).map { $0 < r["start_at"] } ?? false,
-                                 stepDone: (r["step_done_at"] as Double?) != nil,
-                                 suggested: (r["source"] as String) != "user" && (r["accepted"] as Bool?) != true, reason: r["reason"], nextStepID: r["next_step_id"])
-        }
-        // An open period's plan stops at its (expected) sleep: the next period's plan isn't today's.
-        let planTo = try WakingPeriods.planEnd(db, p, now: now, periods: periods)
-        let plan = try planRows(db, from: d0.unix, to: planTo.unix).map(block)
-
-        // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
-        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix))
-        var resolved = storedRuns
-        // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
-        let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && $0.producer != "user" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
-        if tailFrom < min(nowU, d1.unix) {
-            let edits = storedRuns.filter { $0.1 == "user" }.map { Interval($0.0.start, $0.0.end) }
-            for r in try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix), cache: cache) {
-                for span in subtract(Interval(r.start, r.end), edits) {
-                    var piece = r
-                    piece.start = span.start
-                    piece.end = span.end
-                    resolved.append((piece, "rule_live"))
-                }
-            }
-            resolved.sort { $0.0.start < $1.0.start }
-        }
-        let confirmedClaims = Set(derivs.filter(\.coversRunsOnly).map(\.id))
-        resolved = try AttentionRules.apply(db, runs: resolved, from: d0.unix, to: min(nowU, d1.unix),
-                                            claims: confirmedClaims, spheres: allSpheres)
-        let effective = resolved.map(\.0)
-        let actual = resolved.map { r, p in
-            TimelineBlock(id: r.id + "@\(Int(r.start))", lane: .actual, start: .init(timeIntervalSince1970: r.start),
-                          end: .init(timeIntervalSince1970: r.end), sphereId: r.sphereId,
-                          colorToken: r.sphereId.flatMap { color[$0] }, title: r.label == "away" ? nil : r.label, isAway: r.label == "away",
-                          source: confirmedClaims.contains(r.derivationId) ? "claim" : p, isFocus: false)
-        }
-        let streaks = streaks(effective)
-        let chores = Chores.ids(allSpheres)
-        /// A project line: work, and not the chores line.
-        func isProject(_ sid: String?) -> Bool { isWork(sid) && !chores.contains(sid!) }
-
-        // Stats (recorded values only).
-        let work = effective.filter { isWork($0.sphereId) }
-        let present = effective.filter { $0.label != "away" }
-        let stats = DayStats(atComputerSeconds: present.reduce(0) { $0 + $1.end - $1.start },
-                             longestRunSeconds: streaks.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                             switches: projectSwitches(effective, isProject: isProject))
-
-        // Switch-aways: a switch run whose previous non-away run was on sphere X.
-        var aways: [String: Int] = [:]
-        var prev: String?
-        for r in effective where isWork(r.sphereId) {
-            if r.isSwitch, let p = prev, p != r.sphereId { aways[p, default: 0] += 1 }
-            prev = r.sphereId
-        }
-        // "现在": the project line of the last 5 min; the chores line only when no project was on in that time.
-        let lastFive = work.filter { nowU - $0.end < 300 }
-        let current: String? = lastFive.last(where: { isProject($0.sphereId) })?.sphereId ?? lastFive.last?.sphereId
-
-        let steps = try Row.fetchAll(db, sql: """
-            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
-            """)
-        var nextStep: [String: String] = [:]
-        var nextStepID: [String: String] = [:]
-        for r in steps { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
-
-        // Steps ticked off on this day.
-        var doneBySphere: [String: [DoneStep]] = [:]
-        var doneByEntry: [String: [DoneStep]] = [:]
-        for r in try Row.fetchAll(db, sql: """
-            SELECT id, sphere_id, text, done_at, done_entry_id FROM next_steps
-            WHERE done_at >= ? AND done_at < ? AND sphere_id IS NOT NULL ORDER BY done_at DESC
-            """, arguments: [d0.unix, d1.unix]) {
-            let d = DoneStep(id: r["id"], text: r["text"], at: Date(timeIntervalSince1970: r["done_at"]), saidEntryID: r["done_entry_id"])
-            doneBySphere[r["sphere_id"], default: []].append(d)
-            if let e = d.saidEntryID { doneByEntry[e, default: []].append(d) }
-        }
-
-        func card(_ s: Sphere) -> SphereCard {
-            SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id,
-                       nextStep: s.status == .archived ? nil : nextStep[s.id], nextStepID: s.status == .archived ? nil : nextStepID[s.id],
-                       plannedSeconds: plan.filter { !$0.suggested && $0.sphereId == s.id }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
-                       actualSeconds: work.filter { $0.sphereId == s.id }.reduce(0) { $0 + $1.end - $1.start },
-                       longestRunSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                       switchAways: aways[s.id] ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [],
-                       runSeconds: streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) },
-                       claimedSeconds: work.filter { $0.sphereId == s.id && confirmedClaims.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start })
-        }
-        let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
-        let dayLines = allSpheres.filter { $0.status != .active }.map(card)
-            .filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty }
-            .sorted { $0.actualSeconds > $1.actualSeconds }
-        let names = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0.name) })
-        let checks = try Row.fetchAll(db, sql: """
-            SELECT c.* FROM sphere_checks c JOIN spheres s ON s.id = c.sphere_id
-            WHERE c.resolved_at IS NULL AND s.status IN ('active','shelved') ORDER BY c.created_at DESC
-            """).map { r in
-                SphereCheck(id: r["id"], sphereId: r["sphere_id"], sphereName: names[r["sphere_id"] as String] ?? "?", kind: r["kind"],
-                            evidence: r["evidence"], createdAt: Date(timeIntervalSince1970: r["created_at"]))
-            }
-        let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
-
-        // Only an explicit commitment may collapse the widget.
-        let nowFocus: (TimelineBlock, FocusBlockState)? = plan.first { !$0.stepDone && $0.isFocus && $0.start <= now && now < $0.end }.map { b in
-            let s = spheres.first { $0.id == b.sphereId }
-            return (b, FocusBlockState(sphereName: s?.name ?? "专注", colorToken: b.colorToken ?? "s1", title: b.title,
-                                       nextStep: b.sphereId.flatMap { nextStep[$0] }, start: b.start, end: b.end, blockID: b.id))
-        }
-        let agreed = nowFocus?.0.suggested == false
-        let focus = agreed ? nowFocus?.1 : nil
-        let pendingFocus = agreed ? nil : nowFocus?.1
-
-        // Latest tidy per entry (a later derivation supersedes an earlier one for the same entry).
-        let latestTidy = """
-            SELECT t.*, e.created_at AS e_at, f.filed_at, e.text AS e_text, e.url AS e_url, (e.url IS NOT NULL OR e.image_path IS NOT NULL) AS has_content, d.created_at AS d_at FROM entry_tidies t
-            JOIN entries e ON e.id = t.entry_id JOIN derivations d ON d.id = t.derivation_id LEFT JOIN entry_filings f ON f.entry_id = e.id
-            WHERE d.created_at = (SELECT max(d2.created_at) FROM entry_tidies t2 JOIN derivations d2 ON d2.id = t2.derivation_id
-                                  WHERE t2.entry_id = t.entry_id)
-            """
-        let byID = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0) })
-        var remindersByEntry: [String: [String: Date]] = [:]
-        for r in try Row.fetchAll(db, sql: """
-            SELECT r.entry_id, r.kind, r.due_at FROM reminders r JOIN entries e ON e.id = r.entry_id
-            WHERE r.cancelled_at IS NULL AND e.created_at >= ? AND e.created_at < ?
-            """, arguments: [d0.unix, d1.unix]) {
-            remindersByEntry[r["entry_id"], default: [:]][r["kind"]] = Date(timeIntervalSince1970: r["due_at"])
-        }
-        // This day's pasted material only (browsing another day shows that day's).
-        let recent = try Row.fetchAll(db, sql: latestTidy + " AND e.created_at >= ? AND e.created_at < ? ORDER BY e.created_at DESC LIMIT 3",
-                                      arguments: [d0.unix, d1.unix]).map { r -> TidiedItem in
-            let sid: String? = r["sphere_id"]
-            let tags = (try? JSON.decode([String].self, r["tags"] as String? ?? "[]")) ?? []
-            let eid: String = r["entry_id"]
-            return TidiedItem(id: eid, at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
-                              materialType: r["material_type"] ?? "other", sphereName: sid.flatMap { byID[$0]?.name },
-                              sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"),
-                              completed: doneByEntry[eid] ?? [],
-                              intents: (try? JSON.decode([String].self, r["intents"] as String? ?? "[]")) ?? [],
-                              answer: r["answer"],
-                              remindAt: remindersByEntry[eid]?["remind"], dueAt: remindersByEntry[eid]?["deadline"],
-                              inInbox: (r["filed_at"] as Double?) == nil)
-        }
-        let inbox = try Row.fetchAll(db, sql: latestTidy + " AND f.filed_at IS NULL ORDER BY e.created_at DESC LIMIT 50").map { r in
-            InboxRow(id: r["entry_id"], at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
-                     intents: (try? JSON.decode([String].self, r["intents"] as String? ?? "[]")) ?? [], text: (r["e_text"] as String?) ?? (r["e_url"] as String?))
-        }
-        // Reminders not yet notified, deadlines from yesterday on (an overdue one stays visible for a day).
-        let upcoming = try Row.fetchAll(db, sql: """
-            SELECT id, kind, text, due_at, trigger, held_reason FROM reminders WHERE cancelled_at IS NULL
-              AND ((kind = 'remind' AND notified_at IS NULL) OR (kind = 'deadline' AND due_at >= ?)) ORDER BY due_at LIMIT 20
-            """, arguments: [nowU - 86_400]).map {
-            ReminderItem(id: $0["id"], kind: $0["kind"], text: $0["text"], due: Date(timeIntervalSince1970: $0["due_at"]),
-                         trigger: $0["trigger"], held: $0["held_reason"])
-        }
-        var evidence: [String: [String]] = [:]
-        for r in try Row.fetchAll(db, sql: latestTidy + " AND t.sphere_id IN (SELECT id FROM spheres WHERE status = 'proposed') ORDER BY e.created_at DESC") {
-            evidence[r["sphere_id"], default: []].append(r["title"] ?? "")
-        }
-        let proposed = try spheres.filter { $0.status == .proposed }.map { ProposedSphere(id: $0.id, name: $0.name, evidence: Array((evidence[$0.id] ?? []).prefix(3)),
-                                                                               reproposal: try LineProposals.note(db, sphere: $0.id)) }
-
-        var perSphere: [String: SphereDayStats] = [:]
-        for sid in Set(plan.filter { !$0.suggested }.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {
-            perSphere[sid] = SphereDayStats(
-                plannedSeconds: plan.filter { !$0.suggested && $0.sphereId == sid }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
-                actualSeconds: effective.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end - $1.start },
-                longestRunSeconds: streaks.filter { $0.sphereId == sid }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                switchAways: aways[sid] ?? 0)
-        }
-
+        let t = try timeline(db, now: now, period: given, cache: cache)
+        let cards = try cards(db, timeline: t)
+        let items = try inboxSection(db, period: t.period, now: now, allSpheres: t.allSpheres, doneByEntry: cards.doneByEntry)
         var snap = TodaySnapshot(
-            day: day, now: now, dayStart: d0, plan: plan, actual: actual, streaks: streaks, stats: stats,
-            active: Array(active), shelved: shelved,
-            proposedCount: proposed.count, proposed: proposed,
+            day: t.day, now: now, dayStart: t.period.start, plan: t.plan, actual: t.actual, streaks: t.streaks, stats: t.stats,
+            active: cards.active, shelved: cards.shelved,
+            proposedCount: items.proposed.count, proposed: items.proposed,
             pendingJobs: try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0,
             untidied: try Int.fetchOne(db, sql: "SELECT count(*) FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies)") ?? 0,
             tidyRunning: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = 'quick_tidy' AND status = 'running')") ?? false,
-            recent: recent,
+            recent: items.recent,
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
-            focus: focus, band: nil)
-        snap.perSphere = perSphere
+            focus: cards.focus, band: nil)
+        snap.perSphere = t.perSphere
         snap.briefs = try ProjectBrief.active(db)
-        snap.pendingFocus = pendingFocus
-        snap.dayEnd = p.end
-        // Every open to-do (lines archived or finished left out), with its block in this period if it has one.
-        let blockFor = Dictionary(plan.filter { $0.nextStepID != nil && $0.end.unix > nowU }.map { ($0.nextStepID!, $0) }, uniquingKeysWith: { a, _ in a })
-        snap.todos = try Row.fetchAll(db, sql: """
-            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
-            WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
-            ORDER BY n.created_at
-            """).map { r in
-            let sid: String? = r["sphere_id"]
-            let b = blockFor[r["id"]]
-            return TodoItem(id: r["id"], text: r["text"], sphereId: sid, sphereName: sid.flatMap { names[$0] }, colorToken: sid.flatMap { color[$0] },
-                            createdAt: Date(timeIntervalSince1970: r["created_at"]), scheduledStart: b?.start, scheduledEnd: b?.end,
-                            suggested: b?.suggested ?? false, reason: b?.reason, whenHint: r["when_hint"], hintByUser: (r["hint_by"] as String?) == "user")
-        }
-        snap.inbox = inbox
-        snap.upcoming = upcoming
-        snap.markers = try markers(db, period: p, from: d0, to: planTo, now: now, plan: plan)
-        snap.runs = effective
-        snap.dayLines = dayLines
-        snap.checks = checks
-        snap.claims = try LineClaims.suggestions(db, dayStart: d0, activeIDs: Set(active.map(\.id)))
-        let done = allSpheres.filter { $0.completedAt != nil }.sorted { $0.completedAt! > $1.completedAt! }
+        snap.pendingFocus = cards.pendingFocus
+        snap.dayEnd = t.period.end
+        snap.todos = try todos(db, timeline: t)
+        snap.inbox = items.inbox
+        snap.upcoming = items.upcoming
+        snap.markers = try markers(db, period: t.period, from: t.period.start, to: t.planTo, now: now, plan: t.plan)
+        snap.runs = t.runs
+        snap.dayLines = cards.dayLines
+        snap.checks = cards.checks
+        snap.claims = try LineClaims.suggestions(db, dayStart: t.period.start, activeIDs: Set(cards.active.map(\.id)))
+        let done = t.allSpheres.filter { $0.completedAt != nil }.sorted { $0.completedAt! > $1.completedAt! }
         snap.completedCount = done.count
         snap.completed = done.prefix(TodaySnapshot.completedShown).map {
             CompletedSphere(id: $0.id, name: $0.name, completedAt: Date(timeIntervalSince1970: $0.completedAt!))

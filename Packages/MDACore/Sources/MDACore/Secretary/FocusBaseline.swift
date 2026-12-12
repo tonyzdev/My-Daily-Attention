@@ -53,7 +53,7 @@ public enum FocusBaseline {
                 sample = hit
             } else {
                 let rules = RuleAttribution.Cache()
-                let snap = try TodayReader.snapshot(db, now: cutoff.addingTimeInterval(-1), period: p, cache: rules)
+                let snap = try TodayReader.timeline(db, now: cutoff.addingTimeInterval(-1), period: p, cache: rules)
                 sample = Sample(snapshot: snap)
                 // A referenced segment may arrive outside this period and change the learned map.
                 if !rules.missingSegments.withLock({ $0 }) { cache.set(db, key, sample) }
@@ -68,7 +68,7 @@ public enum FocusBaseline {
         let longest: Double
         let outcomes: [(Double, Double)]
 
-        init(snapshot: TodaySnapshot) {
+        init(snapshot: TodayReader.Timeline) {
             longest = snapshot.stats.longestRunSeconds / 60
             outcomes = snapshot.plan.compactMap { b in
                 guard b.isFocus, !b.suggested, b.sphereId != nil else { return nil }

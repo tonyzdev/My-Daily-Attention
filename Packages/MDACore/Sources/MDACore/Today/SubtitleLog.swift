@@ -26,9 +26,8 @@ public enum SubtitleLog {
         let to = min(d1, now.unix)
         guard to > d0 else { return [] }
         let lines = try Daydream.dayLines(db, from: d0, to: to)
-        let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: to - 1), period: period)
-        var names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
-        names[Leisure.id] = Leisure.name
+        let snap = try TodayReader.timeline(db, now: Date(timeIntervalSince1970: to - 1), period: period)
+        let names = snap.lineNames
         let excluded = try AttentionRules.privateApps(db)
         return lines.map { l in
             let mid = (l.start + l.end) / 2

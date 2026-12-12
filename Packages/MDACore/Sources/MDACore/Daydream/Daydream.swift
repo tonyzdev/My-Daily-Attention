@@ -956,7 +956,7 @@ public struct DaydreamStepJob: JobHandler {
     func reconcile(run: Run) async throws -> Reconciliation {
         let d0 = run.d0, d1 = run.end
         let r = try await db.writer.write { db -> Reconciliation in
-            let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: d1 - 1), period: run.period)
+            let snap = try TodayReader.timeline(db, now: Date(timeIntervalSince1970: d1 - 1), period: run.period)
             let spheres = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0) })
             func name(_ sid: String?) -> String { sid == Leisure.id ? Leisure.name : sid.flatMap { spheres[$0]?.name } ?? "未归线" }
             let rows = snap.perSphere.map { sid, s in
@@ -1113,7 +1113,7 @@ public struct DaydreamStepJob: JobHandler {
                 """).map { "\($0["day"] as String? ?? "")「\($0["question"] as String? ?? "")」→ \($0["answer"] as String? ?? "")" }
             // Representative screenshots: per sphere with ≥ 10 min, frames from the middle of its longest streaks.
             var shots: [(ShotRow, String)] = []
-            let streaksBySphere = Dictionary(grouping: try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: run.end - 1), period: run.period).streaks, by: \.sphereId)
+            let streaksBySphere = Dictionary(grouping: try TodayReader.timeline(db, now: Date(timeIntervalSince1970: run.end - 1), period: run.period).streaks, by: \.sphereId)
             for row in recon.rows where row.actual_min >= 10 && row.sphere_id != Leisure.id {
                 let longest = (streaksBySphere[row.sphere_id] ?? []).sorted { $0.end.timeIntervalSince($0.start) > $1.end.timeIntervalSince($1.start) }.prefix(2)
                 for s in longest {

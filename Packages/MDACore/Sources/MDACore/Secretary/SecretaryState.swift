@@ -204,7 +204,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         return result.conflict == nil && !result.fulfilled
     }
 
-    static func assessPlan(_ snap: TodaySnapshot, names: [String: String], now: Date) -> (Block?, [Block], [Block]) {
+    static func assessPlan(_ snap: TodayReader.Timeline, names: [String: String], now: Date) -> (Block?, [Block], [Block]) {
         // Plan: current, rest of the period, missed (mostly not done in its time).
         func block(_ b: TimelineBlock) -> Block {
             Block(start: b.start, end: b.end, sphereId: b.sphereId, line: b.sphereId.flatMap { names[$0] }, title: b.title, isFocus: b.isFocus, source: b.suggested ? "suggestion" : b.source)
@@ -223,15 +223,13 @@ public struct SecretaryState: Codable, Sendable, Equatable {
 
     public static func compute(_ db: Database, now: Date) throws -> SecretaryState {
         let period = try TodayReader.period(db, for: now, now: now)
-        let snap = try TodayReader.snapshot(db, now: now, period: period)
+        let snap = try TodayReader.timeline(db, now: now, period: period)
         return try compute(db, now: now, period: period, snapshot: snap)
     }
 
-    static func compute(_ db: Database, now: Date, period: DayPeriod, snapshot snap: TodaySnapshot) throws -> SecretaryState {
+    static func compute(_ db: Database, now: Date, period: DayPeriod, snapshot snap: TodayReader.Timeline) throws -> SecretaryState {
         let n = now.unix
-        let all = try Sphere.fetchAll(db)
-        var names = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
-        names[Leisure.id] = Leisure.name
+        let names = snap.lineNames
         let pres = try presenceHistory(db, now: n)
 
         // Where the user is.
@@ -278,7 +276,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         let lastLong = gaps.last.map { Span(start: Date(timeIntervalSince1970: $0.start), end: Date(timeIntervalSince1970: $0.end)) }
 
         // Current line and how long.
-        let current = snap.active.first(where: \.isCurrent)
+        let current = snap.allSpheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).first { $0.id == snap.current }
         let streak = snap.streaks.last.flatMap { s -> Int? in s.end.unix >= n - 300 ? Int(s.end.timeIntervalSince(s.start) / 60) : nil } ?? 0
 
         let (currentBlock, remaining, missed) = assessPlan(snap, names: names, now: now)

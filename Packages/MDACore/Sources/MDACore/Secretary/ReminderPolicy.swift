@@ -143,7 +143,7 @@ public enum ReminderPolicy {
 
     private static func context(_ db: Database, now: Date, cache: RuleAttribution.Cache?) throws -> Context {
         let period = try TodayReader.period(db, for: now, now: now)
-        let snap = try TodayReader.snapshot(db, now: now, period: period, cache: cache)
+        let snap = try TodayReader.timeline(db, now: now, period: period, cache: cache)
         let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let n = now.unix
         let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
@@ -154,7 +154,7 @@ public enum ReminderPolicy {
         let m = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [ReminderKeys.afterWakeMinutes])
             .flatMap { try? JSON.decode(Int.self, $0) } ?? defaultAfterWakeMin
         return Context(now: now, presence: state.presence, present: present, periodStart: state.period.start,
-                       focusEnd: snap.focus?.end,
+                       focusEnd: snap.currentFocus.flatMap { $0.suggested ? nil : $0.end },
                        blockEnds: Dictionary(ends.map { ($0["id"] as String, Date(timeIntervalSince1970: $0["end_at"])) }, uniquingKeysWith: { a, _ in a }),
                        blocks: blocks,
                        afterWakeMin: min(max(m, afterWakeRange.lowerBound), afterWakeRange.upperBound), minSleep: try WakingPeriods.config(db).minSleep)

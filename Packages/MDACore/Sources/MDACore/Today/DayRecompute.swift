@@ -47,7 +47,7 @@ public enum DayRecompute {
         let pres = WakingPeriods.merge(try WakingPeriods.presence(db, from: first.start.unix))
         for p in ps {
             let t = min(p.upper, now)
-            let s = try TodayReader.snapshot(db, now: t.addingTimeInterval(-1), period: p)
+            let s = try TodayReader.timeline(db, now: t.addingTimeInterval(-1), period: p)
             periodTotal += s.stats.atComputerSeconds
             var days: [String] = []
             var overlaps: [Overlap] = []
@@ -72,7 +72,7 @@ public enum DayRecompute {
         var calTotal = 0.0
         var c = DayPeriod.calendar(for: first.start)
         while c.start < now {
-            let s = try TodayReader.snapshot(db, now: min(c.end!, now).addingTimeInterval(-1), period: c)
+            let s = try TodayReader.timeline(db, now: min(c.end!, now).addingTimeInterval(-1), period: c)
             calTotal += s.stats.atComputerSeconds
             cal.append(CalendarDay(day: c.day, atComputerMin: minutes(s.stats.atComputerSeconds)))
             c = .calendar(for: c.end!.addingTimeInterval(3600))
@@ -146,7 +146,7 @@ public enum DayRecompute {
 
     static func writeStats(_ db: Database, period p: DayPeriod) throws {
         let end = p.end ?? p.upper
-        let snap = try TodayReader.snapshot(db, now: end.addingTimeInterval(-1), period: p)
+        let snap = try TodayReader.timeline(db, now: end.addingTimeInterval(-1), period: p)
         let d = Derivation(kind: "daily_stats", producer: .rule, promptVersion: statsVersion, scopeStart: p.start.unix, scopeEnd: end.unix,
                            note: "recompute:waking")
         try d.insert(db)

@@ -141,10 +141,8 @@ public struct Replan: LLMTask {
         // Woke up, been here 10 min, and nothing planned (nor tried) for the rest of the period.
         let morning = n - p.start.unix >= 600 && n - p.start.unix < 3 * 3600 && last < p.start.unix
         guard morning || n - last >= minGap else { return nil }
-        let snapshot = try TodayReader.snapshot(db, now: now, period: p)
-        var names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
-        names[Leisure.id] = Leisure.name
-        let (current, remaining, missed) = SecretaryState.assessPlan(snapshot, names: names, now: now)
+        let snapshot = try TodayReader.timeline(db, now: now, period: p)
+        let (current, remaining, missed) = SecretaryState.assessPlan(snapshot, names: snapshot.lineNames, now: now)
         if morning, remaining.isEmpty, current == nil {
             return "醒来后这一天还没有计划"
         }
@@ -236,7 +234,7 @@ public struct Replan: LLMTask {
 
     static func prepare(_ db: Database, now: Date, reason: String) throws -> Prepared {
         let period = try TodayReader.period(db, for: now, now: now)
-        let snap = try TodayReader.snapshot(db, now: now, period: period)
+        let snap = try TodayReader.timeline(db, now: now, period: period)
         let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let t0 = TodayReader.dayStart(for: now).unix
         let n = now.unix
