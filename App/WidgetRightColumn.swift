@@ -199,7 +199,7 @@ struct BarLegend: View {
     let onDismiss: () -> Void
     var body: some View {
         HStack(spacing: Space.s1) {
-            RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.45), lineWidth: 1).frame(width: 16, height: 8)
+            RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.ink.opacity(0.45), lineWidth: 1).frame(width: 16, height: 8)
             Text("计划")
             RoundedRectangle(cornerRadius: 2).fill(Theme.dim).frame(width: 16, height: 4).padding(.leading, Space.s1)
             Text("实际")

@@ -11,11 +11,9 @@ final class AppearanceController {
 
     func show() {
         if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 620),
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 412, height: 720),
                             styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
             p.title = "外观与颜色"
-            p.appearance = NSAppearance(named: .darkAqua)
-            p.backgroundColor = NSColor(Theme.glass)
             p.isFloatingPanel = true
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
@@ -36,6 +34,24 @@ struct AppearanceView: View {
 
     var body: some View {
         Form {
+            Section {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(AppPalette.all) { palette in
+                        let selected = store.palette.id == palette.id
+                        Button { store.select(palette) } label: {
+                            PaletteTile(palette: palette, selected: selected)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(palette.name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("配色方案")
+            } footer: {
+                Text("点选即切换。每套方案单独保存颜色微调，透明度和毛玻璃设置共用。")
+            }
             Section("界面") {
                 row("背景", "bg")
                 HStack(spacing: Space.s2) {
@@ -45,7 +61,7 @@ struct AppearanceView: View {
                 }
                 .rowHeight()
                 Toggle("毛玻璃（模糊背后的内容）", isOn: $store.bgBlur).rowHeight()
-                row("主要文字", "ink"); row("次要文字", "dim"); row("弱文字 / 刻度", "faint"); row("现在（红线、箭头）", "now")
+                row("主要文字", "ink"); row("次要文字", "dim"); row("弱文字 / 刻度", "faint"); row("现在（时间线、箭头）", "now")
             }
             Section("活跃工作线") {
                 let active = model.snapshot?.active ?? []
@@ -62,14 +78,13 @@ struct AppearanceView: View {
                 row("待确认 / 搁置", "s4"); row(Leisure.name, Leisure.colorToken)
             }
             Section {
-                Button("全部恢复默认") { store.reset() }.rowHeight()
+                Button("恢复当前配色与背景设置") { store.reset() }.rowHeight()
             }
         }
         .formStyle(.grouped)
         .font(Theme.font(.body))
         .scrollContentBackground(.hidden)
-        .background(Theme.glass)
-        .environment(\.colorScheme, .dark)
+        .themedPanel()
         .frame(minWidth: 340, minHeight: 420)
     }
 
@@ -85,6 +100,39 @@ struct AppearanceView: View {
             }
         }
         .rowHeight()
+    }
+}
+
+private struct PaletteTile: View {
+    let palette: AppPalette
+    let selected: Bool
+
+    var body: some View {
+        let colors = palette.colors
+        let ink = Color(hex: colors["ink"]!)
+        let accent = Color(hex: colors["s1"]!)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(palette.name).font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(accent)
+                }
+            }
+            HStack(spacing: 3) {
+                ForEach(["s1", "s6", "s3", "s2", "now"], id: \.self) { token in
+                    Capsule().fill(Color(hex: colors[token]!)).frame(height: 6)
+                }
+            }
+        }
+        .foregroundStyle(ink)
+        .padding(9)
+        .background(Color(hex: colors["bg"]!), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(selected ? accent : ink.opacity(0.16), lineWidth: selected ? 2 : 1)
+        }
+        .contentShape(Rectangle())
     }
 }
 

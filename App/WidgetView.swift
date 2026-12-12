@@ -45,7 +45,11 @@ struct WidgetRoot: View {
         .containerShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Space.window, style: .continuous).strokeBorder(Theme.line))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, Theme.scheme)
+        .tint(Theme.accent)
+        .onChange(of: Theme.scheme, initial: true) { _, scheme in
+            NSApp.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+        }
         .scrollIndicators(.never)   // no scroll bars anywhere in the widget; trackpad / wheel still scroll
         // The window frame animates (WidgetPanel); the content crossfades with it instead of cutting.
         .animation(.easeInOut(duration: 0.25), value: model.isCollapsed)
@@ -144,7 +148,7 @@ struct Chip: View {
         .font(Theme.font(.caption)).lineLimit(1)
         .padding(.horizontal, Space.s2)
         .frame(height: 16)
-        .background(Capsule().fill(Color.white.opacity(0.07)))
+        .background(Capsule().fill(Theme.ink.opacity(0.07)))
     }
 }
 
@@ -312,7 +316,7 @@ struct CaptureArea: View {
             .padding().frame(width: 400)
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(Theme.ink).background(Theme.glass)
-            .presentationBackground(Theme.glass).preferredColorScheme(.dark)
+            .presentationBackground(Theme.glass).preferredColorScheme(Theme.scheme)
         }
     }
 
@@ -351,7 +355,7 @@ struct CaptureArea: View {
                 .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
                 .frame(minHeight: 24)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(dropping ? Theme.sphere("s1").opacity(0.14) : Color.white.opacity(active ? 0.08 : boxHover ? 0.06 : 0.035)))
+                    .fill(dropping ? Theme.sphere("s1").opacity(0.14) : Theme.ink.opacity(active ? 0.08 : boxHover ? 0.06 : 0.035)))
                 .contentShape(Rectangle())
                 .onTapGesture { boxFocused = true }
                 .onHover { boxHover = $0 }
@@ -394,7 +398,7 @@ struct MiniView: View {
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
+                    Capsule().fill(Theme.ink.opacity(0.07))
                     Capsule().fill(Theme.sphere(focus.colorToken)).frame(width: g.size.width * (1 - left / max(total, 1)))
                 }
             }

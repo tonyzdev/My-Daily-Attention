@@ -20,7 +20,7 @@ struct FoldLabel: View {
         .font(Theme.font(.caption))
         .foregroundStyle(isOpen ? Theme.ink : (count > 0 ? Theme.dim : Theme.faint))
         .frame(maxWidth: .infinity).frame(height: 24)
-        .background(Capsule().fill(Color.white.opacity(isOpen ? 0.1 : 0.04)))
+        .background(Capsule().fill(Theme.ink.opacity(isOpen ? 0.1 : 0.04)))
         .modifier(HoverHighlight())
         .contentShape(Capsule())
     }

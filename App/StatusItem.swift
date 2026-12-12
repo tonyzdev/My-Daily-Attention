@@ -67,7 +67,7 @@ struct StatusMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            if let e = model.lastError { Note(text: e, color: .red) }
+            if let e = model.lastError { Note(text: e, color: Theme.now) }
             if !permsOK { permissions }
             stats
             actions
@@ -95,6 +95,7 @@ struct StatusMenu: View {
         .toggleStyle(.switch).controlSize(.small)
         .font(Theme.font(.body))
         .padding(Space.margin).frame(width: 320)
+        .themedPanel()
     }
 
     // MARK: Top
@@ -132,13 +133,13 @@ struct StatusMenu: View {
                         Text(model.deepseekHasKey ? "DeepSeek · \(model.dsFastModel)" : "DeepSeek 未设置密钥，AI 任务排队等待").lineLimit(1)
                     }
                 }
-                .font(Theme.font(.caption)).foregroundStyle(model.deepseekHasKey ? Color.secondary : Color.orange)
+                .font(Theme.font(.caption)).foregroundStyle(model.deepseekHasKey ? Color.secondary : Theme.sphere("s4"))
             } else {
                 HStack(spacing: 4) {
                     Image(systemName: model.codexOK ? "checkmark.circle" : "exclamationmark.triangle")
                     Text(model.codexStatus).lineLimit(1)
                 }
-                .font(Theme.font(.caption)).foregroundStyle(model.codexOK ? Color.secondary : Color.red)
+                .font(Theme.font(.caption)).foregroundStyle(model.codexOK ? Color.secondary : Theme.now)
             }
             if let p = model.phone, p.state != .off { PhoneStatusLine(relay: p) }
         }
@@ -146,7 +147,7 @@ struct StatusMenu: View {
 
     private var permissions: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text("需要权限").font(Theme.font(.caption, .semibold)).foregroundStyle(.orange)
+            Text("需要权限").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.sphere("s4"))
             PermRow(title: "辅助功能（窗口标题）", ok: model.permAccessibility, status: model.permAccessibility ? "已允许" : "未允许",
                     url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
             PermRow(title: "自动化（ego lite 网址）", ok: model.permAutomation == "已允许", status: model.permAutomation,
@@ -156,7 +157,7 @@ struct StatusMenu: View {
                     url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
         .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.orange.opacity(0.1)))
+        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.sphere("s4").opacity(0.1)))
     }
 
     private var stats: some View {
@@ -192,9 +193,9 @@ struct StatusMenu: View {
                 Text(d.status == "running" ? "日梦中（\(d.day)）：\(d.stepTitle)，已 \(Int(Date().timeIntervalSince(d.startedAt) / 60)) 分钟"
                      : d.status == "failed" ? "上次日梦失败（\(d.day)）：\(LLMError.displayCause(d.error ?? ""))"
                      : "上次日梦 \(d.day)，用时 \(Int((d.finishedAt ?? d.startedAt).timeIntervalSince(d.startedAt) / 60)) 分钟")
-                    .font(Theme.font(.caption)).foregroundStyle(d.status == "failed" ? Color.red : Color.secondary).lineLimit(3)
+                    .font(Theme.font(.caption)).foregroundStyle(d.status == "failed" ? Theme.now : Color.secondary).lineLimit(3)
             }
-            if let e = model.daydreamError { Note(text: e, color: .red) }
+            if let e = model.daydreamError { Note(text: e, color: Theme.now) }
         }
     }
 
@@ -220,7 +221,7 @@ struct StatusMenu: View {
                 catch { loginError = "\(error.localizedDescription)" }
             }
         }
-        if let loginError { Note(text: loginError, color: .red) }
+        if let loginError { Note(text: loginError, color: Theme.now) }
     }
 
     @ViewBuilder private var recordSettings: some View {
@@ -304,7 +305,7 @@ private struct QuotaLine: View {
                 Button(model.probing ? "重试中…" : "现在重试") { Task { await model.retryCodex() } }
                     .buttonStyle(.borderless).disabled(model.probing)
             }
-            .foregroundStyle(.orange)
+            .foregroundStyle(Theme.sphere("s4"))
             Text(model.probeNote ?? "AI 任务排队等待，恢复后自动补做").foregroundStyle(.secondary).lineLimit(1)
             Text("可在 AI 模型里切到 DeepSeek").foregroundStyle(.tertiary).lineLimit(1)
         }
@@ -342,7 +343,7 @@ private struct PhoneStatusLine: View {
         case .off: ("iphone.slash", "手机：未设置", false)
         }
         HStack(spacing: 4) { Image(systemName: icon); Text(text).lineLimit(1) }
-            .font(.caption).foregroundStyle(bad ? Color.orange : Color.secondary)
+            .font(.caption).foregroundStyle(bad ? Theme.sphere("s4") : Color.secondary)
     }
 }
 
@@ -411,7 +412,7 @@ private struct StatePill: View {
     var body: some View {
         Button { isOn.toggle() } label: {
             HStack(spacing: Space.s1) {
-                Circle().fill(on ? Color.green : Color.orange).frame(width: 8, height: 8)
+                Circle().fill(on ? Theme.sphere("s3") : Theme.sphere("s4")).frame(width: 8, height: 8)
                 Text(on ? onText : offText)
                 Image(systemName: on ? "pause.fill" : "play.fill").font(.system(size: 8)).foregroundStyle(.secondary)
             }
@@ -471,7 +472,7 @@ struct PermRow: View {
     let title: String, ok: Bool, status: String, url: String
     var body: some View {
         HStack {
-            Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(ok ? Color.secondary : Color.orange)
+            Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(ok ? Color.secondary : Theme.sphere("s4"))
             Text(title)
             Spacer()
             Text(status).foregroundStyle(.secondary)

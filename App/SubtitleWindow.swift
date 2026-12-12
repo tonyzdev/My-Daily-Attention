@@ -14,8 +14,6 @@ final class SubtitleController {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 720),
                             styleMask: [.titled, .closable, .resizable, .miniaturizable, .utilityWindow], backing: .buffered, defer: false)
             p.title = "字幕"
-            p.appearance = NSAppearance(named: .darkAqua)
-            p.backgroundColor = NSColor(Theme.glass)
             p.isFloatingPanel = true
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
@@ -119,8 +117,7 @@ struct SubtitleView: View {
                 .font(Theme.font(.caption)).foregroundStyle(.tertiary).padding(Space.s2)
         }
         .frame(minWidth: 560, minHeight: 360)
-        .background(Theme.glass)
-        .environment(\.colorScheme, .dark)
+        .themedPanel()
         .task(id: dayOffset) { await load() }
     }
 
