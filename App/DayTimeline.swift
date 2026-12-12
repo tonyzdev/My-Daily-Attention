@@ -112,12 +112,6 @@ struct SlideIn: ViewModifier {
     }
 }
 
-struct TimelineScroll: Equatable {
-    enum Kind: Equatable { case now, top, bottom }
-    var token: Int
-    var kind: Kind
-}
-
 // MARK: AppKit scroll view (rubber band + release detection)
 
 struct DayScroller<Content: View>: NSViewRepresentable {

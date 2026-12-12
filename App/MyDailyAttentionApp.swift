@@ -126,9 +126,8 @@ final class AppModel {
     private(set) var isDemo = false
     private var clockOffset: TimeInterval = 0
     private var forceExpanded = false
-    private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var refreshing: Task<Void, Never>?
-    @ObservationIgnored private var needsRefresh = false
+    private let refreshCoordinator = RefreshCoordinator()
+    private let browser = TimelineBrowser()
 
     let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
@@ -237,69 +236,27 @@ final class AppModel {
     }
     // MARK: Timeline day browsing (left column scrolls across days)
 
-    /// 0 = today, -1 = yesterday, +1 = tomorrow (plan only).
-    private(set) var viewOffset = 0
-    private(set) var viewSnapshot: TodaySnapshot?
-    private(set) var earliestDayStart: Date?
-    private(set) var timelineScroll = TimelineScroll(token: 0, kind: .now)
-    /// Direction of the last switch (-1 came from the top, +1 from the bottom) for the slide-in.
-    private(set) var lastShift = 0
-
+    var viewOffset: Int { browser.viewOffset }
+    var viewSnapshot: TodaySnapshot? { browser.viewSnapshot }
+    var lastShift: Int { browser.lastShift }
+    var timelineScroll: TimelineScroll { browser.timelineScroll }
+    var neighborDays: (prev: String?, next: String?) { browser.neighborDays }
+    var canGoPrevDay: Bool { browser.canGoBack(today: snapshot) }
+    var canGoNextDay: Bool { viewOffset < 1 }
     /// Noon of the viewed day's label (a day is a waking period; its label is the wake's date). For date captions.
     var viewedDayStart: Date {
         let s = viewOffset == 0 ? snapshot : viewSnapshot
         return s.flatMap { WakingPeriods.noon(of: $0.day) } ?? now()
     }
-    var canGoPrevDay: Bool {
-        guard let first = earliestDayStart, let s = viewOffset == 0 ? snapshot : viewSnapshot else { return false }
-        return s.dayStart > first
-    }
-    var canGoNextDay: Bool { viewOffset < 1 }
-    /// Labels (yyyy-MM-dd) of the periods before and after the viewed one, for the pull hints.
-    private(set) var neighborDays: (prev: String?, next: String?) = (nil, nil)
-    private var neighborKey = ""
-    func refreshNeighborDays() async {
-        guard let core else { return }
-        let off = viewOffset, n = now()
-        let key = "\(off)|\((viewOffset == 0 ? snapshot : viewSnapshot)?.day ?? "")"
-        guard key != neighborKey else { return }
-        neighborKey = key
-        neighborDays = (try? await core.db.writer.read { db -> (String?, String?) in
-            (try WakingPeriods.period(db, offset: off - 1, from: n)?.day, try WakingPeriods.period(db, offset: off + 1, from: n)?.day)
-        }) ?? (nil, nil)
-    }
     func timelineSnapshot(today: TodaySnapshot) -> TodaySnapshot { viewOffset == 0 ? today : (viewSnapshot ?? today) }
 
     func shiftDay(_ d: Int) async {
-        guard d < 0 ? canGoPrevDay : canGoNextDay else { return }
-        let n = viewOffset + d
-        let s = n == 0 ? nil : await loadDay(n)
-        if n != 0, s == nil { return }
-        lastShift = d
-        viewSnapshot = s
-        viewOffset = n
-        timelineScroll = TimelineScroll(token: timelineScroll.token + 1, kind: n == 0 ? .now : d < 0 ? .bottom : .top)
-        await refreshNeighborDays()
-        SelfTest.log("timeline day=\(DayKey.string(for: viewedDayStart)) offset=\(n) plan=\(s?.plan.count ?? -1) actual=\(s?.actual.count ?? -1)")
+        guard let core else { return }
+        await browser.shift(d, db: core.db, now: now(), today: snapshot)
+        SelfTest.log("timeline day=\(DayKey.string(for: viewedDayStart)) offset=\(viewOffset)")
     }
 
-    func goToday() {
-        guard viewOffset != 0 else { return }
-        lastShift = viewOffset < 0 ? 1 : -1
-        viewOffset = 0; viewSnapshot = nil
-        timelineScroll = TimelineScroll(token: timelineScroll.token + 1, kind: .now)
-    }
-
-    private func loadDay(_ off: Int) async -> TodaySnapshot? {
-        guard let core else { return nil }
-        let n = now()
-        // Past day: as of its end. Future day: its first second (plan only, no actual yet).
-        return try? await core.db.writer.read { db -> TodaySnapshot? in
-            guard let p = try WakingPeriods.period(db, offset: off, from: n) else { return nil }
-            let t = off < 0 ? min(p.upper, n).addingTimeInterval(-1) : p.start.addingTimeInterval(1)
-            return try TodayReader.snapshot(db, now: t, period: p)
-        }
-    }
+    func goToday() { browser.goToday() }
 
     // MARK: M5 daydream
 
@@ -452,157 +409,8 @@ final class AppModel {
     var focusExpandedOverride: Date?    // focus block the user expanded by double-click
     var inboxError: String?
 
-    // MARK: M2 actions
-
-    func pasteFromPasteboard() async {
-        let items = PasteReader.items(from: .general)
-        SelfTest.log("paste items=\(items.count)")
-        guard !items.isEmpty else { inboxError = "剪贴板里没有可用的文字、链接或图片"; return }
-        await ingest(items, source: "paste")
-    }
-
-    func applyCorrection(_ text: String) throws -> Bool {
-        guard let core, let request = RecentCorrection(text) else { return false }
-        let time = now()
-        let receipt = try core.db.writer.write { try request.apply($0, now: time) }
-        inboxError = nil
-        offerUndo("已修正 " + Fmt.minutes(receipt.seconds) + " · " + request.target, at: .card(index: 0, color: "s3")) { [weak self] in
-            guard let self else { return }
-            do {
-                try core.db.writer.write { try receipt.undo($0) }
-                Task { await self.refresh() }
-            } catch { self.inboxError = error.localizedDescription }
-        }
-        Task { await refresh() }
-        return true
-    }
-
-    func ingest(_ items: [InboxItem], source: String) async {
-        guard let core else { return }
-        do {
-            let es = try await core.ingest(items, source: source, now: now())
-            inboxError = nil
-            SelfTest.log("ingested \(es.map { "\($0.kind.rawValue):\($0.id)" }.joined(separator: ","))")
-        } catch {
-            inboxError = "没存上：\(error)"
-        }
-        await refresh()
-    }
-
-    /// File an inbox paste to a line (nil = just clear it from the inbox).
-    func fileEntry(_ id: String, to sphere: String?) {
-        guard let core else { return }
-        do { try InboxStore(core.db).file(id, to: sphere, now: now()) } catch { lastError = "\(error)" }
-        Task { await refresh() }
-    }
-    /// 不做: off the to-do list (undo puts it back).
-    func dropTodo(_ id: String, text: String) {
-        guard let core else { return }
-        do { try InboxStore(core.db).dropTodo(id, now: now()) } catch { lastError = "\(error)" }
-        offerUndo("不做了「\(text)」", at: .step(id)) { [weak self] in
-            guard let self, let core = self.core else { return }
-            try? InboxStore(core.db).restoreTodo(id)
-            Task { await self.refresh() }
-        }
-        Task { await refresh() }
-    }
-    /// 改时间: the user's words about when; the next re-plan (within a minute) places it accordingly.
-    func retimeTodo(_ id: String, when: String) {
-        guard let core else { return }
-        do { try InboxStore(core.db).retimeTodo(id, when: when, now: now()) } catch { lastError = "\(error)" }
-        Task { await refresh() }
-    }
-    func cancelReminder(_ id: String) {
-        guard let core else { return }
-        do { try InboxStore(core.db).cancelReminder(id, now: now()) } catch { lastError = "\(error)" }
-        Task { await refresh() }
-    }
-
-    private func sphereOp(_ body: (SphereStore) throws -> Void) {
-        guard let core else { return }
-        do { try body(core.spheres); inboxError = nil } catch { inboxError = "操作失败：\(error)" }
-        Task { await refresh() }
-    }
-    func confirmSphere(_ id: String, name: String?) { sphereOp { _ = try $0.confirm(id, name: name, now: now()) }; checkClaims(id) }
-    func rejectSphere(_ id: String, forever: Bool = false) { sphereOp { try $0.reject(id, forever: forever, now: now()) } }
-    func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) }; checkClaims(id) }
-    func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
-    func renameSphere(_ id: String, to name: String) { sphereOp { try $0.rename(id, to: name, now: now()) } }
-    func markShelvedSeen() { sphereOp { try $0.markShelvedSeen() } }
-    func completeStep(_ id: String, text: String) {
-        sphereOp { try $0.completeNextStep(id, now: now()) }
-        offerUndo("已完成「\(text)」", at: .step(id)) { [weak self] in self?.reopenStep(id) }
-    }
-    func reopenStep(_ id: String) { sphereOp { try $0.reopenNextStep(id) } }
-    func completeSphere(_ id: String, name: String) {
-        let slot = archiveSlot(id)
-        sphereOp { try $0.complete(id, now: now()) }
-        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
-    }
-    func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) }; checkClaims(id) }
-
-    // MARK: Claiming earlier time
-
-    /// A line just became active: look for earlier time today that may be its (a suggestion, never moved silently).
-    private func checkClaims(_ id: String) {
-        guard let core, !isDemo else { return }
-        Task { do { try await core.checkClaims(for: id) } catch { SelfTest.log("claim check enqueue error \(error)") } }
-    }
-    func claim(_ s: ClaimSuggestion, lineName: String) {
-        guard let core else { return }
-        do {
-            let secs = try LineClaims.claim(core.db, s.id, now: now())
-            SelfTest.log("claimed \(Int(secs))s for \(s.sphereId)")
-            offerUndo("「\(lineName)」认领了之前的 \(Fmt.minutes(secs))", at: .line(s.sphereId)) { [weak self] in self?.undoClaim(s.id) }
-        } catch { inboxError = "认领失败：\(error)" }
-        Task { await refresh() }
-    }
     /// false when macOS doesn't allow this app's notifications (then due reminders show in the widget).
     var notificationsAllowed: Bool { notifier.authorized != false && !(isDemo && CommandLine.arguments.contains("--demo-stress")) }
-    /// A due reminder the widget showed: done with it.
-    func acknowledgeReminder(_ id: String) {
-        guard let core else { return }
-        try? InboxStore(core.db).markNotified([id], at: now())
-        Task { await refresh() }
-    }
-    /// Due reminder → again in an hour.
-    func snoozeReminder(_ id: String) {
-        guard let core else { return }
-        try? core.db.writer.write { try $0.execute(sql: "UPDATE reminders SET due_at = ?, trigger = 'at', not_before = NULL WHERE id = ? AND notified_at IS NULL", arguments: [now().addingTimeInterval(3600).timeIntervalSince1970, id]) }
-        Task { await refresh() }
-    }
-    func openNotificationSettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
-    }
-    func dismissClaim(_ s: ClaimSuggestion) {
-        guard let core else { return }
-        do { try LineClaims.dismiss(core.db, s.id, now: now()) } catch { inboxError = "操作失败：\(error)" }
-        Task { await refresh() }
-    }
-    private func undoClaim(_ claimID: String) { undoClaims([claimID]) }
-    private func undoClaims(_ ids: [String]) {
-        guard let core else { return }
-        do { for id in ids { try LineClaims.undo(core.db, id, now: now()) } } catch { inboxError = "撤销失败：\(error)" }
-        Task { await refresh() }
-    }
-    /// 撤销追溯: every claim of the line in effect (the button shows their sum).
-    func undoClaim(sphereID: String, name: String) {
-        guard let core, let ids = try? core.db.writer.read({ try LineClaims.activeClaims($0, sphereID: sphereID) }), !ids.isEmpty else { return }
-        undoClaims(ids)
-    }
-    func answerCheck(_ check: SphereCheck, _ a: SphereStore.CheckAnswer) {
-        let slot = archiveSlot(check.sphereId)
-        sphereOp { try $0.answerCheck(check.id, a, now: now()) }
-        if a == .completed {
-            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
-        }
-    }
-    /// Where an archived line's card was: the undo takes its place in the list (after the cards if it had none).
-    private func archiveSlot(_ id: String) -> UndoOffer.Place {
-        let active = snapshot?.active ?? []
-        let i = active.firstIndex { $0.id == id }
-        return .card(index: i ?? active.count, color: i.map { active[$0].colorToken } ?? "s3")
-    }
 
     // MARK: Undo, shown in place (6 s)
 
@@ -743,30 +551,13 @@ final class AppModel {
     }
 
     private func startRefreshLoop() {
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                let busy = await MainActor.run { (self?.snapshot?.untidied ?? 0) > 0 }
-                do { try await Task.sleep(for: .seconds(busy ? 3 : 15)) } catch { return }
-                await self?.refresh()
-            }
+        refreshCoordinator.start(busy: { [weak self] in (self?.snapshot?.untidied ?? 0) > 0 }) { [weak self] in
+            await self?.refresh()
         }
     }
 
-    /// A paste burst or wake can request several refreshes while an earlier
-    /// read is suspended. Run one trailing read so the newest edit always wins.
     func refresh() async {
-        needsRefresh = true
-        if let refreshing { await refreshing.value; return }
-        let work = Task {
-            while needsRefresh {
-                needsRefresh = false
-                await refreshOnce()
-            }
-            refreshing = nil
-        }
-        refreshing = work
-        await work.value
+        await refreshCoordinator.request { [weak self] in await self?.refreshOnce() }
     }
 
     private func refreshOnce() async {
@@ -779,15 +570,7 @@ final class AppModel {
         } catch {
             lastError = "\(error)"
         }
-        if earliestDayStart == nil || viewOffset != 0 {
-            earliestDayStart = try? await core.db.writer.read { db -> Date in
-                guard let first = try Double.fetchOne(db, sql: "SELECT min(start_at) FROM activity_segments") else { return try TodayReader.period(db, for: t).start }
-                return try TodayReader.period(db, for: Date(timeIntervalSince1970: first)).start
-            }
-            let offset = viewOffset
-            if offset != 0, let s = await loadDay(offset), viewOffset == offset, s != viewSnapshot { viewSnapshot = s }
-        }
-        await refreshNeighborDays()
+        await browser.refresh(db: core.db, now: t, today: snapshot)
         if !isDemo {
             let due = await notifier.sync(InboxStore(core.db), now: t)
             if due != dueReminderIDs { dueReminderIDs = due }
