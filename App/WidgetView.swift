@@ -558,15 +558,24 @@ struct SphereCardView: View {
         VStack(alignment: .leading, spacing: Space.s1) {
             HStack(spacing: Space.s2) {
                 if renaming {
-                    TextField("线名", text: $newName).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
-                        .foregroundStyle(Theme.ink)
-                        .padding(.horizontal, Space.s1)
-                        .background(RoundedRectangle(cornerRadius: Space.bar).fill(Color.black.opacity(0.25)))
-                        .focused($nameFocused)
-                        .onSubmit { commitRename() }
-                        .onExitCommand { renaming = false }
-                        .onChange(of: nameFocused) { _, f in if !f, renaming { commitRename() } }
-                        .onAppear { nameFocused = true }
+                    // ↵ or ✓ saves, Esc or ✕ cancels, a click anywhere else saves (the widget panel doesn't take the
+                    // field's focus away on such a click, so it is watched for directly).
+                    HStack(spacing: Space.s1) {
+                        TextField("线名", text: $newName).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .padding(.horizontal, Space.s1)
+                            .background(RoundedRectangle(cornerRadius: Space.bar).fill(Color.black.opacity(0.25)))
+                            .focused($nameFocused)
+                            .onSubmit { commitRename() }
+                            .onExitCommand { renaming = false }
+                            .onChange(of: nameFocused) { _, f in if !f, renaming { commitRename() } }
+                            .onAppear { nameFocused = true }
+                        Button { commitRename() } label: { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
+                            .buttonStyle(MiniButton(color: Theme.sphere("s3"))).help("保存（↵）")
+                        Button { renaming = false } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
+                            .buttonStyle(MiniButton(color: Theme.faint)).help("取消（Esc）")
+                    }
+                    .onClickOutside { if renaming { commitRename() } }
                 } else {
                     Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 }
@@ -1305,5 +1314,33 @@ struct RetimeButton: View {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         submit(t); text = ""; open = false
+    }
+}
+
+
+extension View {
+    /// Calls `action` when the mouse goes down in this window outside this view (the click still goes through).
+    func onClickOutside(_ action: @escaping () -> Void) -> some View { modifier(ClickOutside(action: action)) }
+}
+
+private struct ClickOutside: ViewModifier {
+    let action: () -> Void
+    @State private var frame: CGRect = .zero
+    @State private var monitor: Any?
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { g in
+                Color.clear.onAppear { frame = g.frame(in: .global) }.onChange(of: g.frame(in: .global)) { _, f in frame = f }
+            })
+            .onAppear {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { e in
+                    guard let w = e.window, let cv = w.contentView else { return e }
+                    // SwiftUI's global space is the content view, top-left origin; the event's is bottom-left.
+                    let p = CGPoint(x: e.locationInWindow.x, y: cv.bounds.height - e.locationInWindow.y)
+                    if !frame.contains(p) { DispatchQueue.main.async { action() } }
+                    return e
+                }
+            }
+            .onDisappear { if let m = monitor { NSEvent.removeMonitor(m) }; monitor = nil }
     }
 }
