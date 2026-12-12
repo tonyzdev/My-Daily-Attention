@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 SelfTest.log("probe shots interval=\(m.shotInterval) skips=\(m.shotSkips) err=\(m.shotError ?? "-")")
                 SelfTest.log("probe daydream run=\(m.daydream.map { "\($0.day) \($0.status) step=\($0.step ?? "-") err=\($0.error ?? "-")" } ?? "none") report=\(m.report?.day ?? "none") report_window=\(self?.reports.windowNumber ?? -1)")
                 SelfTest.log("probe chip now=\(m.recordingNow.map { "\($0.app) | \($0.detail ?? "-")" } ?? "nil")")
-                SelfTest.log("probe recorder recording=\(m.recording) ax=\(m.permAccessibility) automation=\(m.permAutomation) screen=\(m.permScreen) \(m.recorderDebug)")
+                SelfTest.log("probe recorder recording=\(m.recording) ax=\(m.permAccessibility) automation=\(m.permAutomation.label) screen=\(m.permScreen) \(m.recorderDebug)")
             }
         }
         sig.resume()
@@ -153,7 +153,7 @@ final class AppModel {
         return lineOrder.displayed.compactMap { byID[$0] }
     }
 
-    private let notifier = ReminderNotifier()
+    let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
     var codexOK = true
     var activity: DashboardActivity?
@@ -168,24 +168,14 @@ final class AppModel {
         didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); if recordingPaused { projects.pause() } }
     }
     var permAccessibility = false
-    var permAutomation = "未知"
+    var permAutomation: PermissionStatus = .unchecked
     var permScreen = false
 
     func refreshPermissions() {
         permAccessibility = ActivityRecorder.axTrusted
         permScreen = CGPreflightScreenCaptureAccess()
-        let st = ActivityRecorder.egoAutomationStatus(ask: false)
-        permAutomation = switch st {
-        case noErr: "已允许"
-        case OSStatus(errAEEventNotPermitted): "已拒绝"
-        case OSStatus(errAEEventWouldRequireUserConsent): "未询问"
-        case OSStatus(procNotFound): "ego lite 未运行"
-        default: "状态 \(st)"
-        }
-    }
-
-    func requestEgoAutomation() {
-        Task.detached { _ = ActivityRecorder.egoAutomationStatus(ask: true); await MainActor.run { AppModel.shared.refreshPermissions() } }
+        permAutomation = .automation(ActivityRecorder.egoAutomationStatus(ask: false))
+        if !isDemo { Task { await notifier.refreshAuthorization() } }
     }
 
     private var screenshotter: Screenshotter?

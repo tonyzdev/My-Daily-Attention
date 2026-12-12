@@ -8,7 +8,7 @@ extension AppModel {
         if isDemo { return nil }
         if !permScreen { return "缺少屏幕录制权限" }
         if !permAccessibility { return "缺少辅助功能权限" }
-        if permAutomation == "已拒绝" { return "自动化权限已拒绝" }
+        if permAutomation == .denied { return "自动化权限已拒绝" }
         if shotError != nil { return "最近一次截图失败" }
         return nil
     }

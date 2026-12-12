@@ -80,6 +80,6 @@ extension AppModel {
         Task { await refresh() }
     }
     func openNotificationSettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+        PermissionPane.notifications.open()
     }
 }

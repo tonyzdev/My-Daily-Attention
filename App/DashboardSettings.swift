@@ -8,7 +8,7 @@ struct DashboardSettings: View {
     let page: DashboardPage
     let navigation: DashboardNavigation
     @State private var theme = ThemeStore.shared
-    @State private var loginItem = SMAppService.mainApp.status == .enabled
+    @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError: String?
 
     var body: some View {
@@ -74,13 +74,26 @@ struct DashboardSettings: View {
     }
 
     @ViewBuilder private var permissions: some View {
-        PermRow(title: "辅助功能（窗口标题）", ok: model.permAccessibility, status: model.permAccessibility ? "已允许" : "未允许",
-                url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        PermRow(title: "自动化（ego lite 网址）", ok: model.permAutomation == "已允许", status: model.permAutomation,
-                url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
-        if model.permAutomation == "未询问" { Button("请求 ego lite 自动化权限") { model.requestEgoAutomation() }.font(Theme.font(.caption)) }
-        PermRow(title: "屏幕录制（截图）", ok: model.permScreen, status: model.permScreen ? "已允许" : "未允许",
-                url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        Group {
+            PermRow(title: "辅助功能（窗口标题）", status: model.permAccessibility ? .allowed : .unchecked,
+                    pane: .accessibility) {
+                ActivityRecorder.requestAccessibility()
+            }
+            PermRow(title: "自动化（ego lite 网址）", status: model.permAutomation, pane: .automation) {
+                _ = await Task.detached { ActivityRecorder.egoAutomationStatus(ask: true) }.value
+            }
+            PermRow(title: "屏幕录制（截图）", status: model.permScreen ? .allowed : .unchecked,
+                    pane: .screen, hint: "若已开启仍未生效，请退出并重新打开本应用。") {
+                _ = CGRequestScreenCaptureAccess()
+            }
+            PermRow(title: "通知（提醒）", status: model.notifier.authorized.map { $0 ? .allowed : .denied } ?? .notDetermined,
+                    pane: .notifications) {
+                await model.notifier.requestAuthorization()
+            }
+            .disabled(model.notifier.requesting)
+        }
+        .environment(model)
+        .disabled(model.isDemo)
     }
 
     @ViewBuilder private var dreamStatus: some View {
@@ -114,11 +127,23 @@ struct DashboardSettings: View {
 
     @ViewBuilder private var login: some View {
         Row("开机自启") {
-            Toggle("开机自启", isOn: $loginItem).labelsHidden().disabled(model.isDemo).onChange(of: loginItem) { _, on in
-                guard on != (SMAppService.mainApp.status == .enabled) else { return }
-                do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; loginError = nil }
-                catch { loginItem = SMAppService.mainApp.status == .enabled; loginError = "\(error.localizedDescription)" }
+            if loginStatus == .requiresApproval {
+                Button("前往系统设置允许") { SMAppService.openSystemSettingsLoginItems() }
+            } else {
+                Toggle("开机自启", isOn: Binding(get: { loginStatus == .enabled }, set: { on in
+                    let service = SMAppService.mainApp
+                    do {
+                        if on { try service.register() } else { try service.unregister() }
+                        loginError = nil
+                    } catch { loginError = error.localizedDescription }
+                    loginStatus = service.status
+                })).labelsHidden()
             }
+        }
+        .disabled(model.isDemo)
+        .onAppear { loginStatus = SMAppService.mainApp.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginStatus = SMAppService.mainApp.status
         }
         if let loginError { Note(text: loginError, color: Theme.error) }
     }
@@ -286,15 +311,54 @@ private struct Note: View {
 }
 
 private struct PermRow: View {
-    let title: String, ok: Bool, status: String, url: String
+    @Environment(AppModel.self) private var model
+    let title: String
+    let status: PermissionStatus
+    let pane: PermissionPane
+    var hint = ""
+    let request: @MainActor () async -> Void
+    @State private var requesting = false
+    @State private var attempted = false
+    @State private var openFailed = false
+
     var body: some View {
-        HStack {
-            Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(ok ? Theme.dim : Theme.warning)
-            Text(title)
-            Spacer()
-            Text(status).foregroundStyle(Theme.dim)
-            if !ok { Button("打开") { NSWorkspace.shared.open(URL(string: url)!) } }
+        let ok = status == .allowed
+        VStack(alignment: .leading, spacing: Space.s1) {
+            HStack {
+                Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle")
+                    .foregroundStyle(ok ? Theme.dim : Theme.warning)
+                Text(title)
+                Spacer()
+                Text(status.label).foregroundStyle(Theme.dim)
+                switch status.action(attempted: attempted) {
+                case .request:
+                    Button(requesting ? "请求中…" : "请求授权") {
+                        requesting = true
+                        Task {
+                            await request()
+                            model.refreshPermissions()
+                            attempted = true
+                            requesting = false
+                        }
+                    }.disabled(requesting)
+                case .settings:
+                    Button("系统设置") { openFailed = !pane.open() }
+                case .refresh:
+                    Button("刷新") { model.refreshPermissions() }
+                case nil: EmptyView()
+                }
+            }
+            .buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4))
+            if !ok && openFailed {
+                Note(text: "无法打开设置，请手动前往系统设置开启。", color: Theme.error)
+            } else if !ok && attempted && status.action(attempted: true) == .settings {
+                Note(text: "若系统未弹窗，请在系统设置中允许 My Daily Attention。" + hint, color: Theme.dim)
+            }
         }
         .font(.callout)
+        .onChange(of: status) { _, _ in
+            attempted = false
+            openFailed = false
+        }
     }
 }
