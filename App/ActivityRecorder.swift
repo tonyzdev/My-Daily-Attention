@@ -16,6 +16,7 @@ final class ActivityRecorder {
     private let titles = TitleProbe()
     private var pending: Task<Void, Never>?
     private var retry: Timer?
+    private var waitingForQuietPID: pid_t?
     private(set) var reading: WindowSnapshot.Reading?
     private var gate = InteractionGate()
     private var scriptRunning = false
@@ -83,8 +84,18 @@ final class ActivityRecorder {
         sink(segmenter.stop(at: Date()))
     }
 
+    private func deferSample(forProbe pid: pid_t? = nil) {
+        waitingForQuietPID = pid
+        reading = nil
+        retry?.invalidate()
+        retry = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
     func tick() {
         guard running else { return }
+        let retrying = retry != nil
         retry?.invalidate()
         retry = nil
         let front = NSWorkspace.shared.frontmostApplication
@@ -92,14 +103,17 @@ final class ActivityRecorder {
         let pid = front?.processIdentifier
         if locked || lastSample?.bundleID != bundle { reading = nil }
         let now = ProcessInfo.processInfo.systemUptime
-        let action = gate.action(active: !locked && PointerActivity.active, now: now)
+        // Give a moving pointer the first chance to start a drag, before
+        // enumerating windows. On a retry allow cheap native titles through.
+        let requiresQuiet = TitleProbe.isLark(bundle) || bundle == Self.egoBundle ||
+            (retrying && waitingForQuietPID == pid)
+        let busy = !locked && PointerActivity.interrupted(since: now, motion: !retrying || requiresQuiet)
+        let action = gate.action(active: busy, now: now)
         if action != .full {
             // Coalesce activation, Space changes and timer firings into one post-drag read.
             pending?.cancel()
             pending = nil
-            retry = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
-            }
+            deferSample(forProbe: requiresQuiet ? pid : nil)
             if action == .appOnly, lastSample == nil || lastSample?.locked == true || lastSample?.bundleID != bundle {
                 finish(ActivitySample(at: Date(), bundleID: bundle, appName: front?.localizedName))
             }
@@ -130,16 +144,22 @@ final class ActivityRecorder {
             finish(sample)
             return
         }
-        let electron = front.map(Self.isElectron) ?? false
+        // Native titles (including Codex) require no remote calls and remain
+        // usable during ordinary mouse movement. Defer expensive probes only.
+        let probe = pid != ProcessInfo.processInfo.processIdentifier &&
+            TitleProbe.needsProbe(window: window, bundle: bundle, appName: sample.appName)
+        let quiet = probe || bundle == Self.egoBundle
+        if PointerActivity.interrupted(since: now, motion: quiet) { deferSample(forProbe: quiet ? pid : nil); return }
+        let electron = probe && (front.map(Self.isElectron) ?? false)
         pending = Task(priority: .utility) { [weak self, titles, claudeSessions] in
-            if let pid, pid != ProcessInfo.processInfo.processIdentifier {
+            if let pid, probe {
                 sample.windowTitle = await titles.resolve(pid: pid, window: window, bundle: bundle,
-                                                          appName: sample.appName, electron: electron)
+                                                          appName: sample.appName, electron: electron, since: now)
             }
             guard !Task.isCancelled, let self else { return }
             // A click during an AX query can invalidate its result. Use the
             // same coalesced retry as a click at the start of a poll.
-            if PointerActivity.active { tick(); return }
+            if PointerActivity.interrupted(since: now, motion: quiet) { deferSample(forProbe: quiet ? pid : nil); return }
             if bundle == Self.egoBundle {
                 guard !scriptRunning else { return }
                 scriptRunning = true
@@ -148,6 +168,7 @@ final class ActivityRecorder {
                 }
                 scriptRunning = false
                 guard !Task.isCancelled else { return }
+                if PointerActivity.interrupted(since: now, motion: true) { deferSample(forProbe: pid); return }
                 switch result {
                 case .success(let tab): sample.url = tab.url; sample.tabTitle = tab.title; lastScriptError = nil
                 case .failure(let e): lastScriptError = e.message

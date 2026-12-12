@@ -52,6 +52,31 @@ import Testing
         #expect(b.ready(at: t + 4))
     }
 
+    @Test func motionProtectsDragOnsetButNativeTitleCanStillBeRead() {
+        #expect(PointerQuietPeriod.busy(pressed: false, sinceRelease: 2, sinceMove: 0.08))
+        #expect(!PointerQuietPeriod.busy(pressed: false, sinceRelease: 2))
+        #expect(!PointerQuietPeriod.busy(pressed: false, sinceRelease: 2, sinceMove: 0.13))
+        #expect(PointerQuietPeriod.busy(pressed: true, sinceRelease: 8, sinceMove: 5))
+        #expect(PointerQuietPeriod.busy(pressed: false, sinceRelease: 2, sinceDrag: 0.03))
+        #expect(PointerQuietPeriod.busy(pressed: false, sinceRelease: 0.19))
+        #expect(!PointerQuietPeriod.busy(pressed: false, sinceRelease: 0.21))
+    }
+
+    @Test func delayedCompletionCannotOutliveAnInterveningClickOrMove() {
+        // A 600 ms ScreenCaptureKit lookup outlives both cooldowns.
+        #expect(PointerQuietPeriod.busy(pressed: false, sinceRelease: 0.4, elapsed: 0.6))
+        #expect(PointerQuietPeriod.busy(pressed: false, sinceRelease: 2, sinceMove: 0.5, elapsed: 0.6))
+        #expect(!PointerQuietPeriod.busy(pressed: false, sinceRelease: 2, sinceMove: 1, elapsed: 0.6))
+    }
+
+    @Test func switchInSameWindowRequiresFreshChatAfterClick() {
+        let old = WindowSnapshot.Reading(window: window(), title: "会话：A", at: 10)
+        let fresh = WindowSnapshot.Reading(window: window(), title: "会话：B", at: 10.8)
+        let age = PointerQuietPeriod.readingAge(sinceRelease: 0.5, maxAge: 2.5) // click at 10.5, screenshot at 11
+        #expect(old.resolvedTitle(for: window(), now: 11, maxAge: age) == "Lark")
+        #expect(fresh.resolvedTitle(for: window(), now: 11, maxAge: age) == "会话：B")
+    }
+
     @Test func busyInputCoalescesButPreservesLongAppSwitches() {
         var gate = InteractionGate()
         #expect(gate.action(active: true, now: 10) == .wait)

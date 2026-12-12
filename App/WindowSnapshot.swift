@@ -17,10 +17,21 @@ extension WindowSnapshot {
 }
 
 enum PointerActivity {
-    static var active: Bool {
-        CGEventSource.buttonState(.combinedSessionState, button: .left)
-            || CGEventSource.buttonState(.combinedSessionState, button: .right)
-            || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp) < 0.2
-            || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseUp) < 0.2
+    static var sinceRelease: TimeInterval {
+        min(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseUp))
+    }
+
+    static func interrupted(since start: TimeInterval, motion: Bool = false) -> Bool {
+        // Trackpad-generated drag events can outlast a button-state transition.
+        let sinceDrag = min(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDragged),
+                            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDragged))
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        return PointerQuietPeriod.busy(
+            pressed: CGEventSource.buttonState(.combinedSessionState, button: .left)
+                || CGEventSource.buttonState(.combinedSessionState, button: .right),
+            sinceRelease: sinceRelease, sinceDrag: sinceDrag,
+            sinceMove: motion ? CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .mouseMoved) : nil,
+            elapsed: elapsed)
     }
 }

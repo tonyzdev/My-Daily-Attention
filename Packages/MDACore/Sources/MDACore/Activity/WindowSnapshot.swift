@@ -76,6 +76,22 @@ public struct ProbeBackoff: Sendable {
     }
 }
 
+/// A poll can span several async calls. A click that finished while waiting
+/// still invalidates that poll, even after the release cooldown has expired.
+public enum PointerQuietPeriod {
+    public static func readingAge(sinceRelease: TimeInterval, maxAge: TimeInterval) -> TimeInterval {
+        min(maxAge, sinceRelease)
+    }
+
+    public static func busy(pressed: Bool, sinceRelease: TimeInterval,
+                            sinceDrag: TimeInterval = .infinity, sinceMove: TimeInterval? = nil,
+                            elapsed: TimeInterval = 0) -> Bool {
+        if pressed || min(sinceRelease, sinceDrag) < max(0.2, elapsed) { return true }
+        guard let sinceMove else { return false }
+        return sinceMove < 0.12 + max(0, elapsed)
+    }
+}
+
 /// Coalesce rapid clicks, but don't lose an entire app switch during a long drag.
 public struct InteractionGate: Sendable {
     public enum Action: Sendable { case wait, appOnly, full }

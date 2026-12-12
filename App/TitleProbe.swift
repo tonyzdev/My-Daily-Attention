@@ -6,24 +6,32 @@ import MDACore
 /// conversation string: Lark can switch chats without changing its native title.
 actor TitleProbe {
     private static let lark = ["com.larksuite.larkApp", "com.bytedance.macos.feishu"]
-    private var enabled = Set<pid_t>()
+    private var checkedAccessibility = Set<pid_t>()
     private var cache: (name: AXUIElement?, tab: AXUIElement, at: TimeInterval)?
     private var identity: (pid_t, UInt32)?
     private var backoff = ProbeBackoff()
     private var lastSearch: TimeInterval = 0
+    private var started: TimeInterval = 0
     private var deadline: TimeInterval = 0
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    private var available: Bool { !Task.isCancelled && now < deadline && !PointerActivity.active }
+    private var available: Bool {
+        !Task.isCancelled && now < deadline && !PointerActivity.interrupted(since: started, motion: true)
+    }
 
-    func resolve(pid: pid_t, window: WindowSnapshot.Window?, bundle: String?, appName: String?, electron: Bool) -> String? {
+    static func isLark(_ bundle: String?) -> Bool { lark.contains(bundle ?? "") }
+
+    static func needsProbe(window: WindowSnapshot.Window?, bundle: String?, appName: String?) -> Bool {
+        isLark(bundle) || window?.title == nil || window?.title == appName
+    }
+
+    func resolve(pid: pid_t, window: WindowSnapshot.Window?, bundle: String?, appName: String?, electron: Bool, since start: TimeInterval) -> String? {
         let raw = window?.title
-        let lark = Self.lark.contains(bundle ?? "")
-        if !lark, let raw, raw != appName { return raw }
+        started = start
         deadline = now + 0.15
         guard available, AXIsProcessTrusted() else { return raw }
-        let app = AXUIElementCreateApplication(pid)
+        let app: AXUIElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.04)
-        if lark {
+        if Self.isLark(bundle) {
             let key = (pid, window?.id ?? 0)
             if identity?.0 != key.0 || identity?.1 != key.1 {
                 identity = key
@@ -43,9 +51,21 @@ actor TitleProbe {
 
     /// Only ask for a Chromium tree if the ordinary read didn't expose one.
     private func enableIfNeeded(_ app: AXUIElement, pid: pid_t) {
-        guard available, !enabled.contains(pid) else { return }
-        enabled.insert(pid)
-        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        guard available, !checkedAccessibility.contains(pid) else { return }
+        let key = "AXManualAccessibility" as CFString
+        var writable: DarwinBoolean = false
+        let status = AXUIElementIsAttributeSettable(app, key, &writable)
+        guard available else { return }
+        if status == .attributeUnsupported || (status == .success && !writable.boolValue) {
+            checkedAccessibility.insert(pid)
+            return
+        }
+        guard status == .success else { return }
+        if attr(app, key as String) as? Bool == true {
+            checkedAccessibility.insert(pid)
+        } else if available, AXUIElementSetAttributeValue(app, key, kCFBooleanTrue) == .success {
+            checkedAccessibility.insert(pid)
+        }
     }
 
     private func attr(_ e: AXUIElement, _ key: String) -> AnyObject? {
@@ -78,7 +98,7 @@ actor TitleProbe {
     }
 
     private func chat(_ app: AXUIElement, pid: pid_t) -> String? {
-        let lastClick = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp)
+        let lastClick = PointerActivity.sinceRelease
         if let c = cache {
             let age = now - c.at
             if LarkNavigation.canReuse(age: age, timeSinceClick: lastClick),
@@ -101,9 +121,9 @@ actor TitleProbe {
             return nil
         }
         let found = walk(root)
-        guard !Task.isCancelled, !PointerActivity.active else { return nil }
+        guard !Task.isCancelled, !PointerActivity.interrupted(since: started, motion: true) else { return nil }
         let title = label(tab: found.tabLabel, name: found.name)
-        guard !Task.isCancelled, !PointerActivity.active else { return nil }
+        guard !Task.isCancelled, !PointerActivity.interrupted(since: started, motion: true) else { return nil }
         backoff.record(success: title != nil, at: now)
         if title != nil, let tab = found.tab {
             cache = (found.name, tab, now)
@@ -118,6 +138,7 @@ actor TitleProbe {
     }
 
     private func batch(_ e: AXUIElement, _ keys: CFArray) -> [Any]? {
+        guard available else { return nil }
         AXUIElementSetMessagingTimeout(e, 0.04)
         var result: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(e, keys, [], &result) == .success,
@@ -127,7 +148,7 @@ actor TitleProbe {
 
     private func selectedTab(_ e: AXUIElement) -> String? {
         let keys = [kAXSelectedAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] as CFArray
-        guard available, let v = batch(e, keys), v[0] as? Bool == true else { return nil }
+        guard let v = batch(e, keys), v[0] as? Bool == true else { return nil }
         return LarkNavigation.tabLabel(title: v[1] as? String, value: v[2] as? String,
                                        description: v[3] as? String) ?? text(e)
     }
@@ -136,7 +157,7 @@ actor TitleProbe {
     private func text(_ e: AXUIElement, depth: Int = 0, requireHeader: Bool = false) -> String? {
         var keys = [kAXTitleAttribute, kAXValueAttribute, kAXChildrenAttribute]
         if requireHeader { keys.append("AXDOMClassList") }
-        guard available, let v = batch(e, keys as CFArray) else { return nil }
+        guard let v = batch(e, keys as CFArray) else { return nil }
         if requireHeader, (v[3] as? [String])?.contains("chatWindow_chatName") != true { return nil }
         for case let s as String in v.prefix(2) where !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return s
@@ -158,9 +179,11 @@ actor TitleProbe {
         let keys = ["AXDOMClassList", kAXSubroleAttribute, kAXChildrenAttribute] as CFArray
         while let e = stack.popLast(), visited < 4000, name == nil || tab == nil {
             guard !Task.isCancelled, now < deadline - 0.015 else { break }
-            if visited.isMultiple(of: 8), PointerActivity.active { break }
             visited += 1
-            guard let values = batch(e, keys) else { continue }
+            guard let values = batch(e, keys) else {
+                guard available else { break }
+                continue
+            }
             let classes = values[0] as? [String] ?? []
             if name == nil, classes.contains("chatWindow_chatName") { name = e; continue }
             if tab == nil, values[1] as? String == "AXTabButton", let selected = selectedTab(e) {
