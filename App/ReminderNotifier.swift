@@ -31,11 +31,16 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// them itself (DueRemindersCard) until the user says 知道了.
     /// Each refresh asks ReminderPolicy what may go out now (conditions met; not in a focus block; at the computer)
     /// and sends it at once. Nothing is scheduled ahead: whether a reminder may go out depends on the user's state.
-    func sync(_ store: InboxStore, now: Date) async {
-        guard authorized == true else { return }
-        guard let due = try? store.dueReminders(now: now), !due.isEmpty else { return }
+    func sync(_ store: InboxStore, now: Date) async -> [String] {
+        let due = await Task.detached(priority: .utility) {
+            (try? store.dueReminders(now: now)) ?? []
+        }.value
+        guard authorized == true, !due.isEmpty else { return due.map(\.id) }
         for r in due { await add(r) }
-        try? store.markNotified(due.map(\.id), at: now)
+        await Task.detached(priority: .utility) {
+            try? store.markNotified(due.map(\.id), at: now)
+        }.value
+        return []
     }
 
     private func add(_ r: InboxStore.Due) async {
