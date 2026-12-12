@@ -168,13 +168,3 @@ public struct LLMRunner: Sendable {
         } catch { return nil }
     }
 }
-
-/// All "day" keys use Beijing time.
-public enum DayKey {
-    public static let timeZone = TimeZone(identifier: "Asia/Shanghai")!
-    public static func string(for date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = timeZone; f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date)
-    }
-}
