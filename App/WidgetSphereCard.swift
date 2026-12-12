@@ -87,24 +87,7 @@ struct SphereCardView: View {
                 }
                 if isToday, !renaming {
                     Spacer(minLength: 0)
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 11)).foregroundStyle(Theme.dim)
-                        .opacity(hovering ? 1 : 0)
-                        .animation(.easeOut(duration: 0.12), value: hovering)
-                        .frame(width: 24, height: 18).contentShape(Rectangle())
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 3, coordinateSpace: .named("workLines"))
-                                .updating(moveTarget) { value, targetID, _ in
-                                    targetID = target(at: value.location)
-                                }
-                                .onEnded { value in
-                                    if let id = target(at: value.location) {
-                                        model.lineOrder.move(card.id, to: id)
-                                    }
-                                }
-                        )
-                        .help("拖到另一张卡片排序，跨组时跟随目标的置顶状态")
-                        .accessibilityLabel("拖动调整工作线顺序")
+                    reorderHandle
                 }
             }
             .frame(height: 16)
@@ -171,33 +154,58 @@ struct SphereCardView: View {
         .allowsWindowActivationEvents()
         .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击查看工作线与 Agent，右键更多操作" : "右键更多操作"))
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
-        .contextMenu {
-            if isToday {
-                Button(model.lineOrder.pinned.contains(card.id) ? "取消置顶" : "置顶") {
-                    model.lineOrder.togglePin(card.id)
-                }
-                let ids = model.lineOrder.displayed
-                if let i = ids.firstIndex(of: card.id) {
-                    if i > 0 { Button("上移") { model.lineOrder.move(card.id, to: ids[i - 1]) } }
-                    if i + 1 < ids.count { Button("下移") { model.lineOrder.move(card.id, to: ids[i + 1]) } }
-                }
-            }
-            if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
-            if isToday { Button("目标与等待…") { editingBrief = true } }
-            Button("改名") { newName = card.name; renaming = true }
-            if card.status == "active" || card.status == "shelved" {
-                Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
-            }
-            if card.status == "active" { Button("搁置这条线") { model.shelveSphere(card.id) } }
-            if isToday, card.claimedSeconds > 0 { Button("撤销追溯的 \(Fmt.minutes(card.claimedSeconds))") { model.undoClaim(sphereID: card.id, name: card.name) } }
-        }
+        .contextMenu { cardActions }
         // Drop a shelved line here: it comes in, this one goes to the shelf.
         .dropDestination(for: String.self) { ids, _ in
             guard isToday, let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
             model.activateSphere(id, replacing: card.id); return true
         } isTargeted: { dropTarget = isToday && $0 }
     }
+
+    private var reorderHandle: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 11)).foregroundStyle(Theme.dim)
+            .opacity(hovering ? 1 : 0)
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .frame(width: 24, height: 18).contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named("workLines"))
+                    .updating(moveTarget) { value, targetID, _ in
+                        targetID = target(at: value.location)
+                    }
+                    .onEnded { value in
+                        if let id = target(at: value.location) {
+                            model.lineOrder.move(card.id, to: id)
+                        }
+                    }
+            )
+            .help("拖到另一张卡片排序，跨组时跟随目标的置顶状态")
+            .accessibilityLabel("拖动调整工作线顺序")
+    }
+
+    @ViewBuilder private var cardActions: some View {
+        if isToday {
+            Button(model.lineOrder.pinned.contains(card.id) ? "取消置顶" : "置顶") {
+                model.lineOrder.togglePin(card.id)
+            }
+            let ids = model.lineOrder.displayed
+            if let i = ids.firstIndex(of: card.id) {
+                if i > 0 { Button("上移") { model.lineOrder.move(card.id, to: ids[i - 1]) } }
+                if i + 1 < ids.count { Button("下移") { model.lineOrder.move(card.id, to: ids[i + 1]) } }
+            }
+        }
+        if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
+        if isToday { Button("目标与等待…") { editingBrief = true } }
+        Button("改名") { newName = card.name; renaming = true }
+        if card.status == "active" || card.status == "shelved" {
+            Button("完成这条线（归档）") { model.completeSphere(card.id, name: card.name) }
+        }
+        if card.status == "active" { Button("搁置这条线") { model.shelveSphere(card.id) } }
+        if isToday, card.claimedSeconds > 0 { Button("撤销追溯的 \(Fmt.minutes(card.claimedSeconds))") { model.undoClaim(sphereID: card.id, name: card.name) } }
+    }
+
     private func commitRename() {
+        guard renaming else { return }
         renaming = false
         let n = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !n.isEmpty, n != card.name { model.renameSphere(card.id, to: n) }

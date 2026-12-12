@@ -71,11 +71,10 @@ private struct WidgetLineList: View {
     let day: TodaySnapshot
     let off: Int
     @AppStorage("widget.barLegendSeen") private var legendSeen = false
-    /// Bottom edge of the visible part of the card list (for the "下面还有 N 条" cue).
     @State private var cardFrames: [String: CGRect] = [:]
     @GestureState private var moveTarget: String?
     @State private var visibleCards: Set<String> = []
-    @State private var scrollBottom: CGFloat = .infinity
+    @State private var viewport = CardViewport(height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap)
     /// Natural heights of the scrolling parts, so each takes no more than its content.
     @State private var cardsH: CGFloat = 0
 
@@ -96,11 +95,7 @@ private struct WidgetLineList: View {
                 return (j + 1, cards[j].colorToken, u)
             }
         }()
-        let rows = cards.count + (slot == nil ? 0 : 1)
-        // Cards whose middle is below the visible part of the list (the undo slot isn't a card). Derived on every
-        // render, so it is right after a card is archived even though the scroll position didn't move.
-        let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
-        let below = (0..<rows).filter { $0 != slot?.index && CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > scrollBottom + 0.5 }.count
+        let below = viewport.hiddenCards(count: cards.count, undoIndex: slot?.index)
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: Space.s2) {
                 HStack(spacing: Space.s2) {
@@ -174,7 +169,10 @@ private struct WidgetLineList: View {
                     .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
+                .onScrollGeometryChange(for: CardViewport.self) { geometry in
+                    CardViewport(bottom: geometry.contentOffset.y + geometry.containerSize.height,
+                                 height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap)
+                } action: { _, boundary in viewport = boundary }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
                 .modifier(FadesOverflow())
                 // Natural height, growing into all the free space above the bottom group; scrolls only when the
