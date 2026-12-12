@@ -1,10 +1,11 @@
 import Foundation
+import Observation
 import MDACore
 import UserNotifications
 
 /// Turns pending reminders (from pastes like "明天 3 点提醒我打电话") into macOS notifications.
 /// Reminders may also wait for a state (睡醒后, 回到电脑前, 这段计划结束后); see ReminderPolicy.
-@MainActor
+@MainActor @Observable
 final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private(set) var authorized: Bool?
@@ -17,7 +18,22 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.removeAllPendingNotificationRequests()
     }
 
+    private(set) var requesting = false
+
+    func refreshAuthorization() async {
+        let settings = await center.notificationSettings()
+        guard !requesting else { return }
+        switch settings.authorizationStatus {
+        case .notDetermined: authorized = nil
+        case .denied: authorized = false
+        default: authorized = true
+        }
+    }
+
     func requestAuthorization() async {
+        guard !requesting else { return }
+        requesting = true
+        defer { requesting = false }
         do {
             authorized = try await center.requestAuthorization(options: [.alert, .sound])
         } catch {
@@ -35,7 +51,10 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         let due = await Task.detached(priority: .utility) {
             (try? store.dueReminders(now: now)) ?? []
         }.value
-        guard authorized == true, !due.isEmpty else { return due.map(\.id) }
+        guard !due.isEmpty else { return [] }
+        // The widget can open System Settings without the dashboard ever becoming key.
+        await refreshAuthorization()
+        guard authorized == true else { return due.map(\.id) }
         for r in due { await add(r) }
         await Task.detached(priority: .utility) {
             try? store.markNotified(due.map(\.id), at: now)

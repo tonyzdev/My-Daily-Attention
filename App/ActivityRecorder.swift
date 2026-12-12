@@ -1,5 +1,5 @@
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
 import MDACore
 
 /// Polls every 2 s (plus immediately on app/Space switches): front app, window title (WindowServer, then AX if needed),
@@ -233,7 +233,12 @@ final class ActivityRecorder {
         return .success(Tab(url: url?.isEmpty == false ? url : nil, title: title?.isEmpty == false ? title : nil))
     }
 
-    /// Automation permission for ego lite without prompting. nil = ego lite not running (can't tell).
+    static func requestAccessibility() {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
+    /// Only an explicit button press should pass ask: true.
     nonisolated static func egoAutomationStatus(ask: Bool) -> OSStatus {
         var target = AEAddressDesc()
         let id = egoBundle.data(using: .utf8)!
