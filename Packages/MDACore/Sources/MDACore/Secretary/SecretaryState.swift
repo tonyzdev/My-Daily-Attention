@@ -164,6 +164,63 @@ public struct SecretaryState: Codable, Sendable, Equatable {
 
     // MARK: Compute
 
+    // Equivalent to the last merged presence ending within presentWithin.
+    // Ignore zero-length and future segments, just as in presenceHistory.
+    static func atComputer(_ db: Database, now: Date) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM activity_segments
+              WHERE end_at >= ? AND start_at < ? AND end_at > start_at
+                AND event NOT IN ('idle','locked'))
+            """, arguments: [now.unix - presentWithin, now.unix]) == true
+    }
+
+    private static func presenceHistory(_ db: Database, now n: Double) throws -> [(Double, Double)] {
+        merge(try WakingPeriods.presence(db, from: n - 48 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+    }
+
+    private static func statements(_ db: Database, period: DayPeriod, now n: Double) throws -> [StatedStatus] {
+        // What the user said in this waking period (and the last 24 h), judged against the record. Every statement is
+        // kept with its time; one replaced by a newer one of its kind, or past its expiry, is marked stale.
+        // Per entry only the row of its newest tidy (a re-tidy restates or drops the status).
+        return try Row.fetchAll(db, sql: """
+            SELECT s.* FROM stated_status s WHERE s.said_at <= ? AND s.said_at >= ?
+              AND (s.entry_id IS NULL OR s.derivation_id IS NULL OR s.derivation_id = (
+                   SELECT d.id FROM entry_tidies t JOIN derivations d ON d.id = t.derivation_id WHERE t.entry_id = s.entry_id
+                   ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1))
+            ORDER BY s.said_at
+            """, arguments: [n, max(n - 24 * 3600, period.start.unix - 3600)]).map { r in
+            StatedStatus(id: r["id"], entryId: r["entry_id"], kind: StatedStatus.Kind(rawValue: r["kind"]) ?? .other, text: r["text"],
+                         sphereId: r["sphere_id"], saidAt: Date(timeIntervalSince1970: r["said_at"]),
+                         until: (r["until_at"] as Double?).map(Date.init(timeIntervalSince1970:)), expiresAt: Date(timeIntervalSince1970: r["expires_at"]))
+        }
+    }
+
+    static func standingSleep(_ db: Database, period: DayPeriod, now: Date) throws -> Bool {
+        // Only the newest sleep statement can stand, even when it has expired.
+        guard let sleep = try statements(db, period: period, now: now.unix).last(where: { $0.kind == .sleep }),
+              sleep.saidAt >= period.start, sleep.expiresAt > now else { return false }
+        // Sleep, unlike a "doing" statement, is judged solely from presence.
+        let result = try judge(sleep, presence: presenceHistory(db, now: now.unix), runs: [], names: [:], now: now.unix)
+        return result.conflict == nil && !result.fulfilled
+    }
+
+    static func assessPlan(_ snap: TodaySnapshot, names: [String: String], now: Date) -> (Block?, [Block], [Block]) {
+        // Plan: current, rest of the period, missed (mostly not done in its time).
+        func block(_ b: TimelineBlock) -> Block {
+            Block(start: b.start, end: b.end, sphereId: b.sphereId, line: b.sphereId.flatMap { names[$0] }, title: b.title, isFocus: b.isFocus, source: b.suggested ? "suggestion" : b.source)
+        }
+        let currentBlock = snap.plan.first { $0.start <= now && now < $0.end }.map(block)
+        let remaining = snap.plan.filter { $0.start > now }.map(block)
+        // A block whose to-do got done (then or since) wasn't missed.
+        let missed = snap.plan.filter { !$0.suggested && $0.sphereId != nil && $0.end <= now && !$0.doneEarly && !$0.stepDone }.filter { b in
+            let len = b.end.timeIntervalSince(b.start)
+            let did = snap.runs.filter { $0.sphereId == b.sphereId }.reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
+            return did < 0.5 * len
+        }.map(block)
+
+        return (currentBlock, remaining, missed)
+    }
+
     public static func compute(_ db: Database, now: Date) throws -> SecretaryState {
         let period = try TodayReader.period(db, for: now, now: now)
         let snap = try TodayReader.snapshot(db, now: now, period: period)
@@ -175,7 +232,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         let all = try Sphere.fetchAll(db)
         var names = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
         names[Leisure.id] = Leisure.name
-        let pres = merge(try WakingPeriods.presence(db, from: n - 48 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
+        let pres = try presenceHistory(db, now: n)
 
         // Where the user is.
         let lastEnd = pres.last?.1
@@ -183,20 +240,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         var presence: Presence = atComputer ? .atComputer : .away
         var since: Date? = atComputer ? nil : lastEnd.map(Date.init(timeIntervalSince1970:))
 
-        // What the user said in this waking period (and the last 24 h), judged against the record. Every statement is
-        // kept with its time; one replaced by a newer one of its kind, or past its expiry, is marked stale.
-        // Per entry only the row of its newest tidy (a re-tidy restates or drops the status).
-        let statuses = try Row.fetchAll(db, sql: """
-            SELECT s.* FROM stated_status s WHERE s.said_at <= ? AND s.said_at >= ?
-              AND (s.entry_id IS NULL OR s.derivation_id IS NULL OR s.derivation_id = (
-                   SELECT d.id FROM entry_tidies t JOIN derivations d ON d.id = t.derivation_id WHERE t.entry_id = s.entry_id
-                   ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1))
-            ORDER BY s.said_at
-            """, arguments: [n, max(n - 24 * 3600, period.start.unix - 3600)]).map { r in
-            StatedStatus(id: r["id"], entryId: r["entry_id"], kind: StatedStatus.Kind(rawValue: r["kind"]) ?? .other, text: r["text"],
-                         sphereId: r["sphere_id"], saidAt: Date(timeIntervalSince1970: r["said_at"]),
-                         until: (r["until_at"] as Double?).map(Date.init(timeIntervalSince1970:)), expiresAt: Date(timeIntervalSince1970: r["expires_at"]))
-        }
+        let statuses = try statements(db, period: period, now: n)
         // A newer statement of the same kind replaces an older one (for acting on it; both are shown).
         var latest: [StatedStatus.Kind: String] = [:]
         for s in statuses { latest[s.kind] = s.id }
@@ -237,18 +281,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         let current = snap.active.first(where: \.isCurrent)
         let streak = snap.streaks.last.flatMap { s -> Int? in s.end.unix >= n - 300 ? Int(s.end.timeIntervalSince(s.start) / 60) : nil } ?? 0
 
-        // Plan: current, rest of the period, missed (mostly not done in its time).
-        func block(_ b: TimelineBlock) -> Block {
-            Block(start: b.start, end: b.end, sphereId: b.sphereId, line: b.sphereId.flatMap { names[$0] }, title: b.title, isFocus: b.isFocus, source: b.suggested ? "suggestion" : b.source)
-        }
-        let currentBlock = snap.plan.first { $0.start <= now && now < $0.end }.map(block)
-        let remaining = snap.plan.filter { $0.start > now }.map(block)
-        // A block whose to-do got done (then or since) wasn't missed.
-        let missed = snap.plan.filter { !$0.suggested && $0.sphereId != nil && $0.end <= now && !$0.doneEarly && !$0.stepDone }.filter { b in
-            let len = b.end.timeIntervalSince(b.start)
-            let did = snap.runs.filter { $0.sphereId == b.sphereId }.reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
-            return did < 0.5 * len
-        }.map(block)
+        let (currentBlock, remaining, missed) = assessPlan(snap, names: names, now: now)
 
         // Free time from now to the expected sleep (or 16 h after waking), outside plan blocks, ≥ 15 min.
         // Up later than usual: the expected sleep is past, so look 2 h ahead at least.
