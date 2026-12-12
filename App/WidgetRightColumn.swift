@@ -1,0 +1,208 @@
+import AppKit
+import MDACore
+import SwiftUI
+
+struct RightColumn: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    @State private var checksH: CGFloat = 0
+    var body: some View {
+        // Record of the viewed day (follows the left timeline); proposals, checks, shelf and paste box are "now".
+        let day = model.timelineSnapshot(today: snap)
+        let off = model.viewOffset
+        // Two groups and one gap between them: stats → cards → checks/proposals at the top; folds → log → paste box
+        // at the bottom. An open fold list grows upward into the gap.
+        VStack(alignment: .leading, spacing: Space.s3) {
+            stats(day: day, offset: off)
+            WidgetLineList(model: model, snap: snap, day: day, off: off)
+            if off == 0, snap.active.isEmpty {
+                Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
+                    .font(Theme.font(.body)).foregroundStyle(Theme.faint)
+            }
+            Spacer(minLength: 0)   // the only blank area in the column
+            prompts(offset: off)
+            ShelfBar(model: model, snap: snap, isToday: off == 0)
+                .layoutPriority(1)   // an open list takes the gap; past that it scrolls (≥ 2 rows) before the log shrinks
+            CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
+                .layoutPriority(1.5)   // the log gives up rows before checks scroll; the paste box itself never shrinks
+        }
+        .padding(Space.margin)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func stats(day: TodaySnapshot, offset off: Int) -> some View {
+        let stats = off > 0 ? ["—", "—", "—"]
+            : [Fmt.hours(day.stats.atComputerSeconds), Fmt.minutes(day.stats.longestRunSeconds), "\(day.stats.switches)"]
+        return HStack(spacing: Space.s2) {
+            StatTile(value: stats[0], label: "在电脑前")
+            StatTile(value: stats[1], label: "最长连续段")
+            StatTile(value: stats[2], label: "工作线切换")
+        }
+        // Digits roll to the new value (day switch, or the live minute ticking over), rolling the way the day moved.
+        .contentTransition(.numericText(countsDown: model.lastShift < 0))
+        .animation(Motion.settle, value: stats)
+    }
+
+    @ViewBuilder
+    private func prompts(offset off: Int) -> some View {
+        // Checks and proposals sit with the bottom group (above the shelf). Natural height while there's room; in a short window they scroll (after the log
+        // has given up rows) so the paste box is never cut.
+        let due = off == 0 ? snap.upcoming.filter { $0.kind == "remind" && (model.isDemo ? $0.due <= snap.now : model.dueReminderIDs.contains($0.id)) } : []
+        if !due.isEmpty || !snap.checks.isEmpty || !snap.proposed.isEmpty {
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if !due.isEmpty { DueRemindersCard(model: model, reminders: due, now: snap.now) }
+                    ForEach(snap.checks) { CheckRow(model: model, check: $0) }
+                    if !snap.proposed.isEmpty { ProposalPager(model: model, proposals: snap.proposed) }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in checksH = h }
+            .modifier(FadesOverflow())
+            .frame(minHeight: min(checksH, 48), maxHeight: checksH)
+            .layoutPriority(2)
+        }
+    }
+}
+
+private struct WidgetLineList: View {
+    let model: AppModel
+    let snap: TodaySnapshot
+    let day: TodaySnapshot
+    let off: Int
+    @AppStorage("widget.barLegendSeen") private var legendSeen = false
+    /// Bottom edge of the visible part of the card list (for the "下面还有 N 条" cue).
+    @State private var scrollBottom: CGFloat = .infinity
+    /// Natural height of the card list.
+    @State private var cardsH: CGFloat = 0
+
+    var body: some View {
+        let cards = Self.cards(day: day, off: off)
+        let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
+        // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
+        // Any day: on another day (or for a step whose card isn't in view) the slot goes to the top of the list.
+        let slot: (index: Int, color: String, offer: AppModel.UndoOffer)? = {
+            guard let u = model.undo else { return nil }
+            switch u.place {
+            case let .card(i, color): return (off == 0 ? min(i, cards.count) : 0, color, u)
+            case let .step(id):
+                return cards.contains { $0.doneSteps.contains { $0.id == id } } ? nil : (0, "s3", u)
+            case let .line(id):   // right under the line's card, where its 认领 row was
+                guard let j = cards.firstIndex(where: { $0.id == id }) else { return (0, "s3", u) }
+                return (j + 1, cards[j].colorToken, u)
+            }
+        }()
+        let rows = cards.count + (slot == nil ? 0 : 1)
+        // Cards whose middle is below the visible part of the list (the undo slot isn't a card). Derived on every
+        // render, so it is right after a card is archived even though the scroll position didn't move.
+        let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
+        let below = (0..<rows).filter { $0 != slot?.index && CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > scrollBottom + 0.5 }.count
+        VStack(alignment: .leading, spacing: Space.s2) {
+            SectionLabel(left: (off == 0 ? "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)")
+                         + (below > 0 ? " · 下面还有 \(below) 条" : ""))
+                .contentTransition(.numericText())
+            if !legendSeen, !cards.isEmpty {
+                // First use: what the bar means (replaces the old "计划 ┃ 实际" header).
+                BarLegend { legendSeen = true }.padding(.leading, WidgetGrid.textX)   // on the 220 line, above the bars
+            }
+            // More than three: the list shows half of the fourth card, so it's plain there's more below.
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
+                    // One scale for every card: the day's largest actual or plan.
+                    let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
+                    ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
+                        if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                        SphereCardView(model: model, card: card, isToday: off == 0, scale: scale, appearIndex: i)
+                            // One after another, from the side the timeline slid in from.
+                            .modifier(StaggerIn(index: i, from: model.lastShift))
+                        // Earlier time of today that may be this line's (suggested; nothing moves without 认领).
+                        if off == 0, let sug = snap.claims.first(where: { $0.sphereId == card.id }) {
+                            ClaimRow(model: model, suggestion: sug, lineName: card.name, color: Theme.sphere(card.colorToken))
+                                .padding(.top, -Space.s1)   // 4 from its card, not the 8 between cards
+                                .transition(.opacity)
+                        }
+                    }
+                    if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                    if !untouched.isEmpty {
+                        Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
+                            .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
+                    }
+                }
+                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
+                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
+                .id(off)   // a new day is a new list: its cards enter (staggered) instead of morphing in place
+                .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
+            .modifier(FadesOverflow())
+            // Natural height, growing into all the free space above the bottom group; scrolls only when the
+            // window can't fit every card. In a short window it gives way last.
+            .frame(minHeight: min(cardsH, WidgetGrid.cardHeight), maxHeight: cardsH)
+        }
+        .layoutPriority(3)   // on the stack the column sees: cards give way last
+    }
+
+    /// Today: the active lines. Another day: every line that had plan, activity or a ticked step that day
+    /// (incl. since-shelved or completed ones), most time first; planned-but-untouched lines stay (that's the mismatch).
+    static func cards(day: TodaySnapshot, off: Int) -> [SphereCard] {
+        if off == 0 { return day.active }
+        let all = (day.active + day.dayLines).filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty }
+        return all.sorted { off > 0 ? $0.plannedSeconds > $1.plannedSeconds : ($0.actualSeconds, $0.plannedSeconds) > ($1.actualSeconds, $1.plannedSeconds) }
+    }
+}
+
+/// "▭ 计划  ▬ 实际 · 知道了": shown until dismissed.
+struct BarLegend: View {
+    let onDismiss: () -> Void
+    var body: some View {
+        HStack(spacing: Space.s1) {
+            RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.45), lineWidth: 1).frame(width: 16, height: 8)
+            Text("计划")
+            RoundedRectangle(cornerRadius: 2).fill(Theme.dim).frame(width: 16, height: 4).padding(.leading, Space.s1)
+            Text("实际")
+            Spacer(minLength: 0)
+            Button("知道了", action: onDismiss).buttonStyle(MiniButton(color: Theme.faint))
+        }
+        .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+    }
+}
+
+/// An archived line's card slot for the few seconds its undo is offered: same 60pt box and 4pt bar at 188,
+/// "「杂务」已完成并归档" at 200, 撤销 flush right. When the offer lapses the slot collapses.
+struct UndoSlotRow: View {
+    let offer: AppModel.UndoOffer
+    let color: String
+    let action: () -> Void
+    var body: some View {
+        let c = Theme.sphere(color)
+        HStack(spacing: Space.s1) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(c.opacity(0.8)).frame(width: WidgetGrid.icon)
+            Text(offer.text).foregroundStyle(Theme.dim).lineLimit(1)
+            Spacer(minLength: Space.s2)
+            Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
+        }
+        .font(Theme.font(.body))
+        .padding(.leading, WidgetGrid.nameX)
+        .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight)
+        .background(c.opacity(0.06))
+        .overlay(alignment: .leading) { Rectangle().fill(c.opacity(0.4)).frame(width: 4) }
+        .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
+        .transition(.opacity)
+    }
+}
+
+/// A row framed like a line card: 4pt colour bar at 188, title at 200, details at 220.
+struct BarredRow<Content: View>: View {
+    let color: Color
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s1) { content() }
+            .padding(.leading, WidgetGrid.nameX).padding(.trailing, Space.s2).padding(.vertical, Space.s2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.opacity(0.06))
+            .overlay(alignment: .leading) { Rectangle().fill(color.opacity(0.8)).frame(width: 4) }
+            .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
+    }
+}
