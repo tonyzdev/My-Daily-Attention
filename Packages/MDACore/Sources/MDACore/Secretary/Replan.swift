@@ -7,7 +7,7 @@ import GRDB
 /// is one plan derivation over [now, expected sleep), so the past plan stays for "计划 vs 实际".
 public struct Replan: LLMTask {
     public static let name = "Replan"
-    public static let promptVersion = "replan.v2"
+    public static let promptVersion = "replan.v3"
     public static let tier = LLMTier.fast
 
     public struct StepRef: Codable, Sendable {

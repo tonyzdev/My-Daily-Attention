@@ -114,6 +114,7 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         let oldFact = ProfileFact(id: "f-old", statement: "下午专注更好", confidence: 0.62, evidence: "[]", derivationId: nil, createdAt: 0, supersededBy: nil)
         try await db.writer.write { db in
             try paper.insert(db); try app.insert(db); try oldFact.insert(db)
+            try ProjectMemory.add(db, sphere: paper.id, kind: .decision, text: "保留原始采样率", now: bj("2026-12-07 08:20"))
             // A to-do without a line: the plan may place it too.
             try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at) VALUES ('tx', NULL, '买火车票', 0)")
         }
@@ -133,10 +134,15 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
             if schema.contains("profile_updates") {
                 #expect(r.images.count == 2)
                 #expect(r.prompt.contains("R1"))
+                #expect(r.prompt.contains("保留原始采样率"))
                 return #"""
                 {"mismatch":"计划给论文，实际给了 App","patterns":[{"statement":"上午先做 App","occurrences":1,"evidence":["R2"]}],
                  "profile_updates":[{"fact_id":"f-old","statement":"下午专注更好","confidence":0.71,"evidence":["R4","S1"]},
                                     {"fact_id":null,"statement":"卡住时转向 App","confidence":0.55,"evidence":["R2"]}],
+                 "line_checks":[],"project_updates":[
+                     {"sphere_id":"\#(paper.id)","kind":"progress","text":"已完成方法草稿","ref":"R1"},
+                     {"sphere_id":"\#(paper.id)","kind":"decision","text":"错误引用","ref":"R2"},
+                     {"sphere_id":"\#(paper.id)","kind":"blocker","text":"不存在的证据","ref":"R9999"}],
                  "suggestions":[{"sphere_id":null,"text":"论文块放到下午"}],"question":"11:30 后是离开了还是在纸上工作？","notes_for_planner":"下午留给论文"}
                 """#
             }
@@ -175,6 +181,10 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         #expect(rep.report.rows.first?.actual_min == 120)
         #expect(rep.report.plan.count == 3 && rep.report.question != nil)
         #expect(rep.report.plan.last?.sphere == "未归线")
+        let notes = try await db.writer.read { try ProjectMemory.history($0, sphere: paper.id) }
+        #expect(notes.filter { $0.proposal != nil }.map(\.text) == ["已完成方法草稿"])
+        #expect(planCalls.items[0].contains("保留原始采样率"))
+        #expect(!planCalls.items[0].contains("已完成方法草稿"))
         #expect(planCalls.items[0].contains("买火车票"))           // lineless to-dos are in the plan's input
         #expect(rep.report.trace.contains { $0.contains("置信度 0.62 → 0.71") })
         #expect(rep.report.trace.contains { $0.contains("v1 → 自检") && $0.contains("v2 自检通过") })

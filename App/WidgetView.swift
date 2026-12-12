@@ -61,7 +61,11 @@ struct WidgetView: View {
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
             HeaderBand(model: model, snap: snap)
-            if model.viewOffset == 0 { DecisionBar(model: model, snap: snap) }
+            if model.viewOffset == 0 {
+                if let h = model.projects.hint, model.widgetVisible, snap.focus == nil {
+                    ProjectHintBar(model: model, hint: h, snap: snap)
+                } else { DecisionBar(model: model, snap: snap) }
+            }
             HStack(spacing: 0) {
                 DayTimeline(model: model, today: snap)
                     .frame(width: WidgetGrid.leftColumn - 1)
@@ -712,6 +716,7 @@ struct SphereCardView: View {
         .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu {
+            if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
             if isToday { Button("目标与等待…") { editingBrief = true } }
             Button("改名") { newName = card.name; renaming = true }
             if card.status == "active" || card.status == "shelved" {

@@ -334,7 +334,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v8"
+    public static let promptVersion = "daydream_review.v9"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -373,6 +373,12 @@ public struct DaydreamReview: LLMTask {
         public var fact_id: String?; public var statement: String; public var confidence: Double; public var evidence: [String]
     }
     public struct Suggestion: Codable, Sendable, Equatable { public var sphere_id: String?; public var text: String }
+    public struct ProjectUpdate: Codable, Sendable, Equatable {
+        public var sphere_id: String
+        public var kind: String
+        public var text: String
+        public var ref: String
+    }
     public struct LineCheck: Codable, Sendable, Equatable { public var sphere_id: String; public var kind: String; public var evidence: String }
     public struct Output: Codable, Sendable, Equatable {
         public var mismatch: String
@@ -383,12 +389,13 @@ public struct DaydreamReview: LLMTask {
         public var notes_for_planner: String
         /// Optional only so review outputs stored before v2 still decode.
         public var line_checks: [LineCheck]? = nil
+        public var project_updates: [ProjectUpdate]? = nil
     }
 
     public static let outputSchema = """
     {
       "type": "object", "additionalProperties": false,
-      "required": ["mismatch","patterns","profile_updates","suggestions","question","notes_for_planner","line_checks"],
+      "required": ["mismatch","patterns","profile_updates","suggestions","question","notes_for_planner","line_checks","project_updates"],
       "properties": {
         "mismatch": {"type": "string", "description": "计划与实际的错位，1–2 句，只用记录值"},
         "patterns": {"type": "array", "items": {
@@ -411,6 +418,10 @@ public struct DaydreamReview: LLMTask {
           "properties": {"sphere_id": {"type": ["string","null"]}, "text": {"type": "string"}}}},
         "question": {"type": ["string","null"]},
         "notes_for_planner": {"type": "string"},
+        "project_updates": {"type":"array","items":{
+          "type":"object","additionalProperties":false,"required":["sphere_id","kind","text","ref"],
+          "properties":{"sphere_id":{"type":"string"},"kind":{"type":"string","enum":["progress","decision","blocker"]},
+                        "text":{"type":"string"},"ref":{"type":"string"}}}},
         "line_checks": {"type": "array", "items": {
           "type": "object", "additionalProperties": false, "required": ["sphere_id","kind","evidence"],
           "properties": {"sphere_id": {"type": "string"}, "kind": {"type": "string", "enum": ["maybe_done","stale"]}, "evidence": {"type": "string"}}}}
@@ -442,6 +453,9 @@ public struct DaydreamReview: LLMTask {
            - stale：days_since_active ≥ 7 且没有任何完成迹象，只是问用户还在不在做，evidence 写"N 天没有记录"。
            只是在等（截止日未到、等审稿、等下一轮）的迹象明显时不要问。没有就给 []。最多 2 条。用户会自己确认，不要据此改计划。
 
+        8. project_updates：只提取有直接证据的新进展、已作出的决定及理由、或具体阻塞。每条给同一工作线的时间线 R 编号 ref。
+           不能用时长、打开窗口、计划或自己的建议证明任务已完成。不要记录敏感信息或私人对话。每条最多 100 字，总计最多 3 条，无证据填 []。
+           这些只是待核实的草稿，不得当成用户已经确认的项目记忆。
         对账里的「休息/娱乐」(sphere_id=leisure) 是固定类别，不是工作线：如实记录，不评价，不要建议减少它，排计划时也不为它排块。
         原则：数字只引用下面给出的记录值，不要自己编数字；不评价用户；截图里如有聊天、邮件等私人内容，只说活动类型，不转述内容、人名或数字。
 
@@ -460,7 +474,7 @@ public struct DaydreamReview: LLMTask {
         \((input.todos ?? []).isEmpty ? "（无）" : (input.todos ?? []).joined(separator: "\n"))
         已有偏好档案：
         \((try? JSON.string(input.facts)) ?? "[]")
-        过去 14 天对账（日梦写下的记录值）：
+        过去 14 天对账与已确认项目记忆：
         \(input.history.isEmpty ? "（暂无）" : input.history.joined(separator: "\n"))
         用户对之前问题的回答：
         \(input.answers.isEmpty ? "（暂无）" : input.answers.joined(separator: "\n"))
@@ -472,7 +486,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v10"
+    public static let promptVersion = "daydream_plan.v11"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {
@@ -1093,7 +1107,7 @@ public struct DaydreamStepJob: JobHandler {
                                        evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count,
                                        source: $0["source"], evidence_days: $0["evidence_days"])
             }
-            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names)
+            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names) + ProjectBrief.context(db)
             let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
             let answers = try Row.fetchAll(db, sql: """
                 SELECT a.question, a.answer, r.day FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id ORDER BY a.created_at DESC LIMIT 10
@@ -1177,6 +1191,21 @@ public struct DaydreamStepJob: JobHandler {
                 } else {
                     trace.append("偏好档案：新增「\(u.statement)」(\(u.evidence.count) 条证据, 置信度 \(String(format: "%.2f", conf)))")
                 }
+            }
+            // An inferred update always stays outside the planner until explicitly confirmed.
+            let kinds: [String: ProjectMemory.Kind] = ["progress": .proposedProgress, "decision": .proposedDecision, "blocker": .proposedBlocker]
+            for update in (out.project_updates ?? []).prefix(3) {
+                guard let kind = kinds[update.kind], let row = recon.timeline.first(where: { $0.ref == update.ref }),
+                      let line = g.spheres.first(where: { $0.id == update.sphere_id && $0.name == row.sphere }),
+                      g.spheres.filter({ $0.name == row.sphere }).count == 1 else { continue }
+                try ProjectMemory.add(db, sphere: line.id, kind: kind, text: String(update.text.prefix(120)),
+                                      now: Date(timeIntervalSince1970: run.end), origin: "日梦 " + row.ref + " · " + row.time,
+                                      id: "draft:\(run.day):\(line.id):\(update.kind):\(row.run_id)")
+            }
+            for (index, suggestion) in out.suggestions.prefix(3).enumerated() {
+                guard let sid = suggestion.sphere_id, g.spheres.contains(where: { $0.id == sid }) else { continue }
+                try ProjectMemory.add(db, sphere: sid, kind: .review, text: suggestion.text, now: Date(timeIntervalSince1970: run.end),
+                                      origin: "日梦 " + run.day, id: "review:\(run.id):\(index)")
             }
             // "Is this line over?" — only questions; the user answers in the widget.
             let eligible = Set(g.spheres.filter { ($0.status == "active" || $0.status == "shelved") && !$0.check_open }.map(\.id))

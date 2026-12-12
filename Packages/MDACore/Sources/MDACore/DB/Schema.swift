@@ -523,6 +523,27 @@ public enum Schema {
                 );
                 """)
         }
+        m.registerMigration("v18_project_history") { db in
+            try db.execute(sql: """
+                CREATE TABLE project_folders (
+                    path TEXT PRIMARY KEY, sphere_id TEXT NOT NULL REFERENCES spheres(id), linked_at REAL NOT NULL
+                );
+                CREATE TABLE project_history (
+                    id TEXT PRIMARY KEY, sphere_id TEXT NOT NULL REFERENCES spheres(id),
+                    kind TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL, origin TEXT,
+                    retired_at REAL
+                );
+                CREATE INDEX history_by_sphere ON project_history(sphere_id,at DESC);
+                CREATE TABLE agent_notices (
+                    event TEXT PRIMARY KEY, sphere_id TEXT NOT NULL REFERENCES spheres(id),
+                    shown REAL, deferred REAL, acknowledged REAL
+                );
+                INSERT INTO project_history(id,sphere_id,kind,body,at)
+                    SELECT lower(hex(randomblob(16))),sphere_id,'goal',goal,updated_at FROM project_briefs WHERE goal<>'';
+                INSERT INTO project_history(id,sphere_id,kind,body,at)
+                    SELECT lower(hex(randomblob(16))),sphere_id,'waiting',waiting,updated_at FROM project_briefs WHERE waiting<>'';
+                """)
+        }
         return m
     }
 }

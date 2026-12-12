@@ -11,6 +11,12 @@ public struct ProjectBrief: Equatable, Sendable {
     }
 
     public func save(_ db: Database, sphere: String, now: Date) throws {
+        let previous = try Row.fetchOne(db, sql: "SELECT goal,waiting FROM project_briefs WHERE sphere_id=?", arguments: [sphere])
+        for (kind, value) in [(ProjectMemory.Kind.goal, goal), (.waiting, waiting)] {
+            if (previous?[kind.rawValue] as String? ?? "") != value {
+                try ProjectMemory.add(db, sphere: sphere, kind: kind, text: value.isEmpty ? "已清空" : value, now: now)
+            }
+        }
         try db.execute(sql: """
             INSERT INTO project_briefs(sphere_id,goal,waiting,updated_at) VALUES (?,?,?,?)
             ON CONFLICT(sphere_id) DO UPDATE SET goal=excluded.goal, waiting=excluded.waiting, updated_at=excluded.updated_at
@@ -27,10 +33,19 @@ public struct ProjectBrief: Equatable, Sendable {
 
     static func context(_ db: Database) throws -> [String] {
         let briefs = try active(db)
-        return try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status='active' ORDER BY slot").compactMap { s in
+        let current = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status='active' ORDER BY slot").compactMap { s -> String? in
             guard let brief = briefs[s.id] else { return nil }
-            return "用户填写的「\(s.name)」目标：\(brief.goal)" + (brief.waiting.isEmpty ? "" : "。正在等待：\(brief.waiting)，暂停自动排程")
+            return "用户填写的「\(s.name.prefix(40))」目标：\(brief.goal.prefix(120))" + (brief.waiting.isEmpty ? "" : "。正在等待：\(brief.waiting.prefix(120))，暂停自动排程")
         }
+        // Bound prompt growth even if a note contains pasted logs. Keep current
+        // instructions ahead of older facts, and include only whole history rows.
+        var remaining = 3600
+        var lines: [String] = []
+        for line in current + (try ProjectMemory.context(db)) {
+            let size = line.unicodeScalars.count + 1
+            if size <= remaining { lines.append(line); remaining -= size }
+        }
+        return lines
     }
 }
 

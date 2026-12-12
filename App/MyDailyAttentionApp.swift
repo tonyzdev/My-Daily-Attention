@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if args.contains("--selftest") { await SelfTest.run(widget: widget, status: status) }
             if args.contains("--selftest-m2") { await SelfTest.runM2(widget: widget, model: model) }
             if args.contains("--daydream-now") { await model.daydreamNow() }
+            if args.contains("--demo-projects"), model.isDemo { model.projects.seedDemo(model); model.projects.show(model) }
             if args.contains("--open-subtitles") { self.subtitles.show() }
             if args.contains("--open-appearance") { self.appearance.show() }
             if let i = args.firstIndex(of: "--timeline-shift"), i + 1 < args.count, let n = Int(args[i + 1]) {
@@ -125,6 +126,7 @@ final class AppModel {
     private var forceExpanded = false
     private var refreshTask: Task<Void, Never>?
 
+    let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
     private let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
@@ -137,7 +139,7 @@ final class AppModel {
     private var recorder: ActivityRecorder?
     /// User switch "暂停记录" (persisted).
     var recordingPaused = ud.object(forKey: "record.paused") as? Bool ?? false {
-        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording() }
+        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); if recordingPaused { projects.pause() } }
     }
     var permAccessibility = false
     var permAutomation = "未知"
@@ -757,6 +759,7 @@ final class AppModel {
             if due != dueReminderIDs { dueReminderIDs = due }
         }
         await refreshDaydream()
+        if let snapshot { await projects.refresh(self, snap: snapshot) }
     }
 
     /// Reminders ReminderPolicy lets out now, shown in the widget when system notifications are off.
