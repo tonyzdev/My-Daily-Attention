@@ -4,6 +4,7 @@ import GRDB
 extension TodayReader {
     struct Timeline {
         let period: DayPeriod
+        let waking: (horizon: Double, periods: [DayPeriod])?
         let now: Date
         let allSpheres: [Sphere]
         let color: [String: String]
@@ -77,18 +78,16 @@ extension TodayReader {
     static func timeline(_ db: Database, now: Date, period given: DayPeriod? = nil,
                          cache: RuleAttribution.Cache? = nil) throws -> Timeline {
         // Resolving the day and predicting its end use the same activity horizon.
-        let periods: [DayPeriod]?
+        var waking: (horizon: Double, periods: [DayPeriod])?
         let p: DayPeriod
         if let given {
-            periods = nil
             p = given
         } else if try WakingPeriods.mode(db) == .waking {
             let horizon = max(now.unix, try WakingPeriods.horizon(db) ?? 0)
             let all = try WakingPeriods.all(db, now: horizon)
-            periods = all
+            waking = (horizon, all)
             p = WakingPeriods.period(for: now, in: all)
         } else {
-            periods = nil
             p = .calendar(for: now)
         }
         let nowU = now.unix
@@ -103,7 +102,7 @@ extension TodayReader {
         }
         color[Leisure.id] = Leisure.colorToken
 
-        let (plan, planTo) = try plan(db, period: p, now: now, periods: periods, color: color)
+        let (plan, planTo) = try plan(db, period: p, now: now, periods: waking?.periods, color: color)
         let (resolved, confirmedClaims) = try activity(db, period: p, now: now, allSpheres: allSpheres, cache: cache)
         let effective = resolved.map(\.0)
         let actual = resolved.map { r, p in
@@ -144,7 +143,7 @@ extension TodayReader {
                 switchAways: aways[sid] ?? 0)
         }
 
-        return Timeline(period: p, now: now, allSpheres: allSpheres, color: color, planTo: planTo,
+        return Timeline(period: p, waking: waking, now: now, allSpheres: allSpheres, color: color, planTo: planTo,
                         plan: plan, actual: actual, runs: effective, confirmedClaims: confirmedClaims,
                         streaks: streaks, stats: stats, current: current, perSphere: perSphere)
     }

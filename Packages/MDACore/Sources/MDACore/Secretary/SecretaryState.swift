@@ -222,8 +222,8 @@ public struct SecretaryState: Codable, Sendable, Equatable {
     }
 
     public static func compute(_ db: Database, now: Date) throws -> SecretaryState {
-        let period = try TodayReader.period(db, for: now, now: now)
-        let snap = try TodayReader.timeline(db, now: now, period: period)
+        let snap = try TodayReader.timeline(db, now: now)
+        let period = snap.period
         return try compute(db, now: now, period: period, snapshot: snap)
     }
 
@@ -259,7 +259,12 @@ public struct SecretaryState: Codable, Sendable, Equatable {
 
         // Expectations from recent closed periods (median, at most 7).
         // The first period starts at the first record, not at a wake: left out.
-        let ps = try WakingPeriods.all(db, now: n).dropFirst()
+        // A future segment can extend the display horizon beyond the time
+        // used for expectations and history. Only share matching horizons.
+        let periods: [DayPeriod]
+        if let waking = snap.waking, waking.horizon == n { periods = waking.periods }
+        else { periods = try WakingPeriods.all(db, now: n) }
+        let ps = periods.dropFirst()
         let closed = ps.filter { $0.end != nil && $0.sleepStart != nil && !$0.fallback && !$0.isCalendar }.suffix(7)
         let awake = median(closed.map { $0.sleepStart!.unix - $0.start.unix })
         let slept = median(closed.map { $0.end!.unix - $0.sleepStart!.unix })
@@ -305,7 +310,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
                               expectedWake: expectedWake, basis: closed.count, medianAwake: awake, medianSleep: slept, lastLongAbsence: lastLong,
                               currentLine: current?.name, currentLineId: current?.id, currentStreakMin: current == nil ? 0 : streak,
                               said: said, currentBlock: currentBlock, remaining: remaining, missed: missed, freeGaps: free,
-                              todos: todos, focusBaselineMin: try? FocusBaseline.compute(db, now: now))
+                              todos: todos, focusBaselineMin: try? FocusBaseline.compute(db, now: now, periods: periods))
     }
 
     // MARK: Prompt

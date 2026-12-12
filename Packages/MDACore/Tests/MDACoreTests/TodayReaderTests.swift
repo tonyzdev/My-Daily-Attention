@@ -38,3 +38,29 @@ import Testing
         }
     }
 }
+
+@Test func snapshotAndStateReuseOnlyMatchingWakingHorizons() throws {
+    let store = try AppDatabase.inMemory()
+    let now = bj("2026-12-09 12:00")
+    try store.writer.write { db in
+        try db.execute(sql: """
+            INSERT INTO activity_segments(id,start_at,end_at,event) VALUES ('a',?,?,'start');
+            INSERT INTO jobs(kind,priority,payload,status,not_before,created_at) VALUES
+                ('quick_tidy',1,'{}','running',0,0),('other',1,'{}','queued',0,0),('other',1,'{}','done',0,0);
+            """, arguments: [now.unix - 1200, now.unix])
+        var reads = 0
+        db.trace { if $0.description.contains("FROM waking_periods w") { reads += 1 } }
+        defer { db.trace(nil) }
+        let snap = try TodayReader.snapshot(db, now: now)
+        #expect(snap.pendingJobs == 2 && snap.tidyRunning)
+        #expect(reads == 1)
+        reads = 0
+        let state = try SecretaryState.compute(db, now: now)
+        #expect(state.period.start == snap.dayStart && reads == 1)
+        try db.execute(sql: "INSERT INTO activity_segments(id,start_at,end_at,event) VALUES ('future',?,?,'start')",
+                       arguments: [now.unix + 86400, now.unix + 86500])
+        reads = 0
+        _ = try SecretaryState.compute(db, now: now)
+        #expect(reads == 2)
+    }
+}

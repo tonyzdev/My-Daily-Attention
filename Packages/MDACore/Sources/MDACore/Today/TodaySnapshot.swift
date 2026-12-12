@@ -279,7 +279,7 @@ public enum TodayReader {
     /// Reminders that fall in [from, to]: clock reminders at their time; condition reminders when the condition was
     /// met (ReminderPolicy.moment), else at their expected time, marked estimated. One with no basis for a guess
     /// (回到电脑前 while the user is here) isn't placed — it stays in the 提醒 list.
-    static func markers(_ db: Database, period p: DayPeriod, from: Date, to: Date, now: Date, plan: [TimelineBlock]) throws -> [TimelineMarker] {
+    static func markers(_ db: Database, period p: DayPeriod, from: Date, to: Date, now: Date, plan: [TimelineBlock], waking: [DayPeriod]?) throws -> [TimelineMarker] {
         let rows = try Row.fetchAll(db, sql: """
             SELECT id, text, trigger, due_at, created_at, delay_min, not_before, block_id, notified_at FROM reminders
             WHERE kind = 'remind' AND cancelled_at IS NULL AND (notified_at IS NULL OR notified_at >= ?) AND created_at < ?
@@ -310,13 +310,21 @@ public enum TodayReader {
             }
             let m = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [ReminderKeys.afterWakeMinutes])
                 .flatMap { try? JSON.decode(Int.self, $0) } ?? ReminderPolicy.defaultAfterWakeMin
-            let cur = try WakingPeriods.period(db, for: now, now: now)
+            let cur: DayPeriod
+            if let waking {
+                periods = waking
+                cur = WakingPeriods.period(for: now, in: periods)
+            } else if try WakingPeriods.mode(db) == .waking {
+                periods = try WakingPeriods.all(db, now: max(n, try WakingPeriods.horizon(db) ?? 0))
+                cur = WakingPeriods.period(for: now, in: periods)
+            } else {
+                cur = .calendar(for: now)
+            }
             ctx = ReminderPolicy.Context(now: now, presence: (present.last?.1 ?? 0) >= n - SecretaryState.presentWithin ? .atComputer : .away,
                                          present: present, periodStart: cur.start, focusEnd: nil, blockEnds: ends,
                                          blocks: plan.map { (start: $0.start, end: $0.end) },
                                          afterWakeMin: min(max(m, ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound),
                                          minSleep: try WakingPeriods.config(db).minSleep)
-            if try WakingPeriods.mode(db) == .waking { periods = try WakingPeriods.all(db, now: max(n, try WakingPeriods.horizon(db) ?? 0)) }
         }
         func guess(_ r: ReminderPolicy.Reminder, _ c: ReminderPolicy.Context) throws -> Date? {
             let delay = TimeInterval(r.delayMin ?? 0) * 60
@@ -611,13 +619,17 @@ public enum TodayReader {
         let t = try timeline(db, now: now, period: given, cache: cache)
         let cards = try cards(db, timeline: t)
         let items = try inboxSection(db, period: t.period, now: now, allSpheres: t.allSpheres, doneByEntry: cards.doneByEntry)
+        let jobs = try Row.fetchOne(db, sql: """
+            SELECT count(*) AS pending, count(CASE WHEN kind = 'quick_tidy' AND status = 'running' THEN 1 END) AS tidy
+            FROM jobs WHERE status IN ('queued','running')
+            """)
         var snap = TodaySnapshot(
             day: t.day, now: now, dayStart: t.period.start, plan: t.plan, actual: t.actual, streaks: t.streaks, stats: t.stats,
             active: cards.active, shelved: cards.shelved,
             proposedCount: items.proposed.count, proposed: items.proposed,
-            pendingJobs: try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0,
+            pendingJobs: jobs?["pending"] ?? 0,
             untidied: try Int.fetchOne(db, sql: "SELECT count(*) FROM entries WHERE id NOT IN (SELECT entry_id FROM entry_tidies)") ?? 0,
-            tidyRunning: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = 'quick_tidy' AND status = 'running')") ?? false,
+            tidyRunning: (jobs?["tidy"] as Int? ?? 0) > 0,
             recent: items.recent,
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: cards.focus, band: nil)
@@ -628,7 +640,7 @@ public enum TodayReader {
         snap.todos = try todos(db, timeline: t)
         snap.inbox = items.inbox
         snap.upcoming = items.upcoming
-        snap.markers = try markers(db, period: t.period, from: t.period.start, to: t.planTo, now: now, plan: t.plan)
+        snap.markers = try markers(db, period: t.period, from: t.period.start, to: t.planTo, now: now, plan: t.plan, waking: t.waking?.periods)
         snap.runs = t.runs
         snap.dayLines = cards.dayLines
         snap.checks = cards.checks

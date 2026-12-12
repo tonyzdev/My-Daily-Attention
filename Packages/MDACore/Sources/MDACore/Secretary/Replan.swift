@@ -233,8 +233,8 @@ public struct Replan: LLMTask {
     }
 
     static func prepare(_ db: Database, now: Date, reason: String) throws -> Prepared {
-        let period = try TodayReader.period(db, for: now, now: now)
-        let snap = try TodayReader.timeline(db, now: now, period: period)
+        let snap = try TodayReader.timeline(db, now: now)
+        let period = snap.period
         let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let t0 = TodayReader.dayStart(for: now).unix
         let n = now.unix
