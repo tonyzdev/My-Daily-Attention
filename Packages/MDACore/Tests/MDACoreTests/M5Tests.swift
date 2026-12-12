@@ -178,6 +178,10 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         let rep = try #require(try await db.writer.read { try Daydream.latestReport($0) })
         #expect(rep.day == "2026-12-07" && rep.report.tomorrow == "2026-12-08")
         #expect(rep.report.rows.map(\.name) == ["论文", "App"])
+        #expect(rep.report.rows.compactMap(\.colorToken) == ["s1", "s2"])
+        let legacy = try JSONDecoder().decode(MorningReport.Row.self, from: Data(
+            #"{"name":"论文","status":"active","planned_min":60,"actual_min":120,"longest_min":60,"switch_aways":1}"#.utf8))
+        #expect(legacy.colorToken == nil)
         #expect(rep.report.rows.first?.actual_min == 120)
         #expect(rep.report.plan.count == 3 && rep.report.question != nil)
         #expect(rep.report.plan.last?.sphere == "未归线")

@@ -10,7 +10,7 @@ extension DaydreamStepJob {
         let plan = try await stepOutput(PlanStepOutput.self, run: run, step: DaydreamStep.plan.rawValue)
         let tomorrow = plan.planDay ?? run.nextDate.day
         return try await commit(run) { db in
-            let names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
+            let spheres = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0) })
             let steps = try Row.fetchAll(db, sql: "SELECT step, llm_call_ids FROM daydream_steps WHERE run_id = ? ORDER BY created_at", arguments: [run.id])
             let callIDs = steps.flatMap { (try? JSON.decode([String].self, $0["llm_call_ids"] as String)) ?? [] }
             var calls: [MorningReport.Call] = []
@@ -43,12 +43,14 @@ extension DaydreamStepJob {
 
             var rep = MorningReport(
                 runID: run.id, day: run.day, tomorrow: tomorrow, trigger: run.trigger, generatedAt: Date().unix,
-                rows: recon.rows.map { .init(name: $0.name, status: $0.status, planned_min: $0.planned_min, actual_min: $0.actual_min,
+                rows: recon.rows.map { .init(name: $0.name, status: $0.status,
+                                             colorToken: $0.sphere_id == Leisure.id ? Leisure.colorToken : spheres[$0.sphere_id]?.displayColorToken,
+                                             planned_min: $0.planned_min, actual_min: $0.actual_min,
                                              longest_min: $0.longest_min, switch_aways: $0.switch_aways) },
                 atComputerMin: recon.at_computer_min, longestMin: recon.longest_min, switches: recon.switches,
                 unattributedMin: recon.unattributed_min, mismatch: rev.review.mismatch, patterns: rev.review.patterns,
                 adjustments: plan.output?.adjustments ?? [],
-                plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: $0.sphere_id.isEmpty ? "未归线" : names[$0.sphere_id] ?? "?", title: $0.title, is_focus: $0.is_focus) },
+                plan: plan.final.map { .init(start: $0.start, end: $0.end, sphere: $0.sphere_id.isEmpty ? "未归线" : spheres[$0.sphere_id]?.name ?? "?", title: $0.title, is_focus: $0.is_focus) },
                 suggestions: rev.review.suggestions.map(\.text), question: rev.review.question, trace: trace, calls: calls,
                 wallSeconds: Date().unix - run.startedAt, archiveDir: archive,
                 lineChecks: try Row.fetchAll(db, sql: """

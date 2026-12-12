@@ -85,42 +85,6 @@ struct Dashboard: View {
     }
 }
 
-/// Each button owns its hover state, even when the style is shared by a whole toolbar.
-struct DashboardButtonStyle: ButtonStyle {
-    var color: Color = Theme.dim
-    var inset: CGFloat = 6
-
-    func makeBody(configuration: Configuration) -> some View {
-        Content(label: configuration.label, pressed: configuration.isPressed, color: color, inset: inset)
-    }
-
-    private struct Content: View {
-        let label: ButtonStyleConfiguration.Label
-        let pressed: Bool
-        let color: Color
-        let inset: CGFloat
-        @Environment(\.isEnabled) private var enabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var hovered = false
-
-        var body: some View {
-            let active = enabled && (hovered || pressed)
-            return label
-                .foregroundStyle(active ? Theme.ink : color)
-                .padding(inset)
-                .background(Theme.ink.opacity(active ? (pressed ? 0.18 : 0.10) : 0),
-                            in: .rect(cornerRadius: Space.card))
-                .contentShape(Rectangle())
-                .onHover { hovered = $0 }
-                .pointerStyle(enabled ? .link : nil)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
-                .opacity(enabled ? 1 : 0.45)
-                // Extend the hit area into the existing gutters without moving the label.
-                .padding(-inset)
-        }
-    }
-}
-
 private struct DashboardLink: View {
     let title: String
     let icon: String
@@ -159,7 +123,7 @@ private struct DashboardActions: View {
                 DashboardLink(title: model.projects.hint == nil ? "项目记忆与 Agent" : "有新动态 · 查看项目",
                               icon: "rectangle.stack") { model.projects.show(model) }
                 if let error = model.lastError {
-                    Text(error).foregroundStyle(Theme.now).textSelection(.enabled).padding(8)
+                    Text(error).foregroundStyle(Theme.error).textSelection(.enabled).padding(8)
                 }
                 if let feedback { Text(feedback).foregroundStyle(Theme.dim).padding(8) }
                 Divider().padding(.vertical, 12)

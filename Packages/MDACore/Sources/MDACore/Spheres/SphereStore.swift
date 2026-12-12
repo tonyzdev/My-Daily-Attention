@@ -199,3 +199,11 @@ public struct SphereStore: Sendable {
                        arguments: [IDs.new(), id, now.unix, kind, try JSON.string(payload)])
     }
 }
+
+extension Sphere {
+    var displayColorToken: String {
+        if let color { return color }
+        guard status == .active else { return "s4" }
+        return SphereStore.activeColors[min(max(slot ?? 0, 0), SphereStore.maxActive - 1)]
+    }
+}

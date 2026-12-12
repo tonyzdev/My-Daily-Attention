@@ -66,6 +66,7 @@ public struct PlanStepOutput: Codable, Sendable {
 public struct MorningReport: Codable, Sendable, Equatable {
     public struct Row: Codable, Sendable, Equatable {
         public var name: String; public var status: String
+        public var colorToken: String? = nil // Absent from older reports.
         public var planned_min: Int; public var actual_min: Int; public var longest_min: Int; public var switch_aways: Int
     }
     public struct PlanBlock: Codable, Sendable, Equatable {

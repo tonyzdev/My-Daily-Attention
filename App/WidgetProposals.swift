@@ -23,7 +23,7 @@ struct CheckRow: View {
                     Button("还在做") { model.answerCheck(check, .ongoing) }.buttonStyle(MiniButton(color: Theme.dim))
                     Button("搁置") { model.answerCheck(check, .shelved) }.buttonStyle(MiniButton(color: Theme.dim))
                     Spacer()
-                    Button("完成归档") { model.answerCheck(check, .completed) }.buttonStyle(MiniButton(color: Theme.sphere("s3")))
+                    Button("完成归档") { model.answerCheck(check, .completed) }.buttonStyle(MiniButton(color: Theme.success))
                 }
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
@@ -57,7 +57,7 @@ struct ProposalRow: View {
     @State private var name = ""
     @State private var editing = false
     var body: some View {
-        BarredRow(color: Theme.sphere("s4")) {
+        BarredRow(color: Theme.warning) {
             HStack(spacing: Space.s1) {
                 if editing {
                     TextField("线名", text: $name).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
@@ -67,7 +67,7 @@ struct ProposalRow: View {
                 } else {
                     Text(proposal.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 }
-                Text("AI 提议的新线").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")).fixedSize()
+                Text("AI 提议的新线").font(Theme.font(.caption)).foregroundStyle(Theme.warning).fixedSize()
                 Spacer(minLength: 0)
                 if total > 1 {
                     Button { onStep(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(MiniButton(color: Theme.dim))
@@ -91,7 +91,7 @@ struct ProposalRow: View {
                         if editing { model.confirmSphere(proposal.id, name: name) } else { name = proposal.name; editing = true }
                     }.buttonStyle(MiniButton(color: Theme.dim))
                     Spacer()
-                    if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.sphere("s4"))) }
+                    if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.warning)) }
                 }
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)

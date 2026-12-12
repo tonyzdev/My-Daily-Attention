@@ -2,45 +2,6 @@ import AppKit
 import MDACore
 import SwiftUI
 
-struct MiniButton: ButtonStyle {
-    var color: Color
-    func makeBody(configuration: Configuration) -> some View {
-        Body(label: configuration.label, color: color, pressed: configuration.isPressed)
-    }
-    /// Hover: brighter text and fill, pointing-hand cursor, so it reads as clickable.
-    private struct Body<L: View>: View {
-        let label: L
-        let color: Color
-        let pressed: Bool
-        @State private var hover = false
-        @Environment(\.isEnabled) private var enabled
-        var body: some View {
-            let on = hover && enabled
-            label.font(Theme.font(.caption)).foregroundStyle(on ? Theme.ink : color)
-                .padding(.horizontal, Space.s2).frame(height: 16)
-                .background(Capsule().fill(Theme.ink.opacity(pressed ? 0.2 : on ? 0.14 : 0.07)))
-                .overlay(Capsule().strokeBorder(Theme.ink.opacity(on ? 0.18 : 0), lineWidth: 1))
-                .contentShape(Capsule())
-                .onHover { hover = $0 }
-                .pointerStyle(enabled ? .link : nil)
-                .animation(.easeOut(duration: 0.12), value: on)
-        }
-    }
-}
-
-/// Hover feedback for plain buttons (shelf segments): faint fill + pointing hand.
-struct HoverHighlight: ViewModifier {
-    @State private var hover = false
-    @Environment(\.isEnabled) private var enabled
-    func body(content: Content) -> some View {
-        content
-            .background(Capsule().fill(Theme.ink.opacity(hover && enabled ? 0.06 : 0)))
-            .onHover { hover = $0 }
-            .pointerStyle(enabled ? .link : nil)
-            .animation(.easeOut(duration: 0.12), value: hover)
-    }
-}
-
 struct SectionLabel: View {
     let left: String
     var right: String?
@@ -66,7 +27,7 @@ struct StatTile: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
-        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
+        .cardSurface()
     }
 }
 

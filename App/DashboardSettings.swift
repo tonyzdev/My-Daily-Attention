@@ -21,25 +21,25 @@ struct DashboardSettings: View {
                 }
                 Section("系统权限") {
                     permissions
-                    if let error = model.shotError { Note(text: error, color: Theme.now) }
+                    if let error = model.shotError { Note(text: error, color: Theme.error) }
                 }
                 Section("操作") {
                     Row("记录字幕") { Button("查看字幕") { model.presentSubtitles?() } }
                     Row("剪贴板") {
                         Button("添加剪贴板内容") { Task { await model.pasteFromPasteboard() } }
                     }
-                    if let error = model.inboxError { Note(text: error, color: Theme.now) }
+                    if let error = model.inboxError { Note(text: error, color: Theme.error) }
                 }
             case .ai:
                 Section("模型与服务") { aiSettings }
                 Section("任务") {
-                    if let issue = model.aiIssue { Note(text: issue, color: Theme.now) }
-                    else if model.backend == .codex { Text(model.codexStatus).foregroundStyle(.secondary) }
+                    if let issue = model.aiIssue { Note(text: issue, color: Theme.error) }
+                    else if model.backend == .codex { Text(model.codexStatus).foregroundStyle(Theme.dim) }
                     if model.backend == .codex, let until = model.codexPausedUntil {
                         QuotaLine(model: model, until: until)
                     }
                     Row("归线") { Button("立即归线") { Task { await model.attributeNow() } } }
-                    if let error = model.inboxError { Note(text: error, color: Theme.now) }
+                    if let error = model.inboxError { Note(text: error, color: Theme.error) }
                 }
             case .dream:
                 Section("最近一次") {
@@ -88,9 +88,9 @@ struct DashboardSettings: View {
             Text(d.status == "running" ? "日梦中（\(d.day)）：\(d.stepTitle)，已 \(Int(Date().timeIntervalSince(d.startedAt) / 60)) 分钟"
                  : d.status == "failed" ? "上次日梦失败（\(d.day)）：\(LLMError.displayCause(d.error ?? ""))"
                  : "上次日梦 \(d.day)，用时 \(Int((d.finishedAt ?? d.startedAt).timeIntervalSince(d.startedAt) / 60)) 分钟")
-                .font(Theme.font(.caption)).foregroundStyle(d.status == "failed" ? Theme.now : Color.secondary).lineLimit(3)
+                .font(Theme.font(.caption)).foregroundStyle(d.status == "failed" ? Theme.error : Theme.dim).lineLimit(3)
         }
-        if let e = model.daydreamError { Note(text: e, color: Theme.now) }
+        if let e = model.daydreamError { Note(text: e, color: Theme.error) }
     }
 
     @ViewBuilder private var widgetSettings: some View {
@@ -117,7 +117,7 @@ struct DashboardSettings: View {
                 catch { loginItem = SMAppService.mainApp.status == .enabled; loginError = "\(error.localizedDescription)" }
             }
         }
-        if let loginError { Note(text: loginError, color: Theme.now) }
+        if let loginError { Note(text: loginError, color: Theme.error) }
     }
 
     @ViewBuilder private var recordSettings: some View {
@@ -129,7 +129,7 @@ struct DashboardSettings: View {
             Text("不截图的 App")
             TextField("不截图的 App", text: $model.shotExcluded, prompt: Text("输入 Bundle ID，多个用逗号分隔")).labelsHidden().textFieldStyle(.roundedBorder)
         }
-        Text("密码管理器、银行支付类 App 和无痕窗口默认不截。").font(Theme.font(.caption)).foregroundStyle(.secondary)
+        Text("密码管理器、银行支付类 App 和无痕窗口默认不截。").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
     }
 
     @ViewBuilder private var aiSettings: some View {
@@ -145,7 +145,7 @@ struct DashboardSettings: View {
             Row("日梦档", help: "夜里的日梦；开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsDeepModel) }
             CredentialLink(navigation: navigation, credential: model.deepseekKey)
             Text("用 DeepSeek 时，窗口标题、网址、截图的 OCR 文字和本机抓取的网页正文会发给 DeepSeek。图片先在本机识别成文字再发。")
-                .font(Theme.font(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(Theme.font(.caption)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -201,9 +201,9 @@ struct QuotaLine: View {
                 Button(model.probing ? "重试中…" : "现在重试") { Task { await model.retryCodex() } }
                     .buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4)).disabled(model.probing)
             }
-            .foregroundStyle(Theme.sphere("s4"))
-            Text(model.probeNote ?? "AI 任务排队等待，恢复后自动补做").foregroundStyle(.secondary).lineLimit(1)
-            Text("可在 AI 模型里切到 DeepSeek").foregroundStyle(.tertiary).lineLimit(1)
+            .foregroundStyle(Theme.warning)
+            Text(model.probeNote ?? "AI 任务排队等待，恢复后自动补做").foregroundStyle(Theme.dim).lineLimit(1)
+            Text("可在 AI 模型里切到 DeepSeek").foregroundStyle(Theme.faint).lineLimit(1)
         }
         .font(.callout)
     }
@@ -220,7 +220,7 @@ private struct CredentialLink: View {
     let credential: Credential
     var body: some View {
         Row(credential.title) {
-            Text(credential.status.rawValue).foregroundStyle(.secondary)
+            Text(credential.status.rawValue).foregroundStyle(Theme.dim)
             Button("管理…") { navigation.push(.credentials) }.buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4))
         }
     }
@@ -239,7 +239,7 @@ private struct PhoneStatusLine: View {
         case .off: ("iphone.slash", "手机：未设置", false)
         }
         HStack(spacing: 4) { Image(systemName: icon); Text(text).lineLimit(1) }
-            .font(.caption).foregroundStyle(bad ? Theme.sphere("s4") : Color.secondary)
+            .font(.caption).foregroundStyle(bad ? Theme.warning : Theme.dim)
     }
 }
 
@@ -254,7 +254,7 @@ private struct PhoneSettings: View {
             TextField("中转地址", text: $relay.relayURL, prompt: Text("https://….vercel.app")).labelsHidden().textFieldStyle(.roundedBorder)
         }
         CredentialLink(navigation: navigation, credential: model.relayToken)
-        Text("手机上把截图、文字、链接发到这个地址，会像粘贴一样进来。").font(.caption).foregroundStyle(.secondary)
+        Text("手机上把截图、文字、链接发到这个地址，会像粘贴一样进来。").font(.caption).foregroundStyle(Theme.dim)
     }
 }
 
@@ -286,10 +286,10 @@ private struct PermRow: View {
     let title: String, ok: Bool, status: String, url: String
     var body: some View {
         HStack {
-            Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(ok ? Color.secondary : Theme.sphere("s4"))
+            Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(ok ? Theme.dim : Theme.warning)
             Text(title)
             Spacer()
-            Text(status).foregroundStyle(.secondary)
+            Text(status).foregroundStyle(Theme.dim)
             if !ok { Button("打开") { NSWorkspace.shared.open(URL(string: url)!) } }
         }
         .font(.callout)

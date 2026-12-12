@@ -103,7 +103,7 @@ private struct PlanChoice: View {
             }
         } else {
             HStack(spacing: Space.s2) {
-                Text(status).foregroundStyle(block.suggested ? Theme.dim : Theme.sphere("s3"))
+                Text(status).foregroundStyle(block.suggested ? Theme.dim : Theme.success)
                 Text(time).font(Theme.num(.caption)).fixedSize()
                 Text(block.title ?? "安排").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     .help([block.title, block.reason].compactMap { $0 }.joined(separator: "\n"))
@@ -142,8 +142,8 @@ struct BriefEditor: View {
             TextField("当前目标", text: $goal, axis: .vertical).lineLimit(1...4)
             TextField("在等谁或什么结果？", text: $waiting, axis: .vertical).lineLimit(1...4)
             Text("填写等待项后暂停这条线的自动排程，保留已确认安排。清空等待项即可恢复。目标和等待项会提供给排程模型。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error { Text(error).foregroundStyle(Theme.now) }
+                .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+            if let error { Text(error).foregroundStyle(Theme.error) }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }

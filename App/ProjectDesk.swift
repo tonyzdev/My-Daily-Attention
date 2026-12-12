@@ -145,7 +145,7 @@ struct ProjectHintBar: View {
     var body: some View {
         HStack(spacing: Space.s2) {
             Image(systemName: "bell.badge")
-            Text(hint.activity.phase.label).foregroundStyle(Theme.sphere("s4"))
+            Text(hint.activity.phase.label).foregroundStyle(Theme.warning)
             Text(snap.active.first { $0.id == hint.sphere }?.name ?? hint.activity.client).lineLimit(1)
             Text(hint.activity.client).foregroundStyle(Theme.dim)
             Spacer(minLength: 0)

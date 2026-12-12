@@ -20,7 +20,7 @@ struct CredentialSettings: View {
             }
             Section {
                 Label("凭据保存在 macOS 钥匙串中，已有值不会显示。Codex 登录由 Codex CLI 管理。", systemImage: "lock.shield")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Theme.dim)
             }
         }
         .formStyle(.grouped)
@@ -43,11 +43,11 @@ private struct CredentialEditor: View {
             Label(credential.title, systemImage: icon).fontWeight(.medium)
             Spacer()
             if credential.busy { ProgressView().controlSize(.small) }
-            Text(credential.status.rawValue).foregroundStyle(.secondary)
+            Text(credential.status.rawValue).foregroundStyle(Theme.dim)
         }
         if credential.status == .environment {
             Text("当前由 \(credential.variable) 提供。移除环境变量并重新启动后可管理钥匙串中的值。")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(Theme.dim)
         } else if editing {
             SecureField("输入新的\(credential.title)", text: $draft)
                 .textFieldStyle(.roundedBorder).focused($focused)
@@ -78,7 +78,7 @@ private struct CredentialEditor: View {
             }.disabled(credential.busy)
         }
         if let error = credential.error {
-            Text(error).font(.callout).foregroundStyle(Theme.now)
+            Text(error).font(.callout).foregroundStyle(Theme.error)
         }
     }
 
