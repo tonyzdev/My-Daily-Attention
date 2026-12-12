@@ -9,6 +9,7 @@ struct CodexWorkspace: Sendable {
   struct Candidate: Sendable {
     var folder: String
     var submissions: [Date]
+    var replies: [ReplyEvidence] = []
   }
   struct Group: Sendable {
     var candidates: [Candidate] = []

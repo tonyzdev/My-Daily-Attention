@@ -37,6 +37,7 @@ public struct AgentActivity: Identifiable, Equatable, Sendable {
     public let phase: AgentPhase
     public let time: Date
     var submissions: [Date] = []
+    var replies: [ReplyEvidence] = []
     public var title: String = ""
     public let detail: String
     public init(client: String, session: String, folder: String, phase: AgentPhase, time: Date, detail: String) {
@@ -116,6 +117,7 @@ struct AgentLog {
         let decoder = JSONDecoder()
         var last: AgentActivity?
         var submissions: [Date] = []
+        var replies: [ReplyEvidence] = []
         var title = ""
         var detail = ""
         for bytes in data.split(separator: 10) where bytes.count <= 512 * 1024 {
@@ -141,6 +143,10 @@ struct AgentLog {
                     switch item.type {
                     case "AgentMessage":
                         text = item.content?.compactMap(\.text).joined(separator: "\n") ?? ""
+                        if text.count >= 36 {
+                            replies.append(ReplyEvidence(at: at, text: text))
+                            if replies.count > 10 { replies.removeFirst() }
+                        }
                         phase = .running
                     case "CommandExecution", "McpToolCall", "FileChange", "UserMessage", "ToolCall":
                         phase = .running
@@ -173,6 +179,7 @@ struct AgentLog {
             else if phase == .running && last?.phase != .running || phase == .interrupted { detail = "" }
             last = AgentActivity(client: client, session: session, folder: folder, phase: phase, time: at, detail: detail)
         }
+        last?.replies = replies
         last?.submissions = Array(submissions.suffix(32))
         last?.title = title
         return last
@@ -202,8 +209,10 @@ public actor AgentMonitor {
         return group.incomplete || group.candidates.count > 1
     }
 
-    func observeHeader(title: String, at: Date, lines: [String]) {
-        guard let folder = workspaces.headerFolder(title: title, lines: lines) else { return }
+    func observeHeader(title: String, at: Date, lines: [String], body: [String] = []) {
+        let header = workspaces.headerFolder(title: title, lines: lines)
+        let response = workspaces.replyFolder(title: title, at: at, lines: body)
+        guard let folder = header ?? response, response == nil || header == nil || header == response else { return }
         markers.removeAll { at.timeIntervalSince($0.at) > 180 }
         markers.append(.init(at: at, title: title, folder: folder))
     }
@@ -284,6 +293,10 @@ public actor AgentMonitor {
                 if activity?.title == "" { activity?.title = title }
                 if client == "Codex", var update = activity, let previous = cache[file]?.activity {
                     update.submissions = Array(Set(previous.submissions + update.submissions).sorted().suffix(32))
+                    if let previousTime = previous.replies.last?.at {
+                        let newer = update.replies.filter { $0.at > previousTime }
+                        update.replies = Array((previous.replies + newer).suffix(10))
+                    }
                     activity = update
                 }
                 next[file] = Cached(modified: modified, size: size, activity: activity ?? cache[file]?.activity,
@@ -333,7 +346,7 @@ public actor AgentMonitor {
                 for (id, file) in matching {
                     guard let name = names[id], let folder = next[file]?.codexFolder else { continue }
                     next[file]?.activity?.title = String(AgentLog.excerpt(name).prefix(48))
-                    selected[id] = .init(folder: folder, submissions: next[file]?.activity?.submissions ?? [])
+                    selected[id] = .init(folder: folder, submissions: next[file]?.activity?.submissions ?? [], replies: next[file]?.activity?.replies ?? [])
                 }
                 workspaces = CodexWorkspace(names: names, selected: selected, complete: size <= 1048576)
                 for (id, file) in matching {

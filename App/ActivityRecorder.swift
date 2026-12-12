@@ -13,6 +13,24 @@ final class ActivityRecorder {
     private var segmenter = ActivitySegmenter()
     private var timer: Timer?
     private var locked = false
+    private var widget = WidgetInteraction()
+
+    private func widgetSample() {
+        pending?.cancel()
+        pending = nil
+        reading = nil
+        finish(ActivitySample(at:Date(),bundleID:Bundle.main.bundleIdentifier,
+                              appName:"My Daily Attention",windowTitle:"桌面组件"))
+    }
+
+    private func localInput(_ event: NSEvent) {
+        guard running, !locked else { return }
+        guard event.window is WidgetPanel else { widget.reset(); return }
+        widget.received(at:event.timestamp)
+        if lastSample?.windowTitle != "桌面组件" || lastSample?.bundleID != Bundle.main.bundleIdentifier {
+            widgetSample()
+        }
+    }
     private let titles = TitleProbe()
     private var pending: Task<Void, Never>?
     private var retry: Timer?
@@ -39,27 +57,31 @@ final class ActivityRecorder {
         running = true
         let ws = NSWorkspace.shared.notificationCenter
         observers.append(ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+            MainActor.assumeIsolated { self?.widget.reset(); self?.tick() }
         })
         observers.append(ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.segmenter.mark("space_switch"); self?.tick() }
+            MainActor.assumeIsolated { self?.widget.reset(); self?.segmenter.mark("space_switch"); self?.tick() }
         })
         for (name, lock) in [(NSWorkspace.willSleepNotification, true), (NSWorkspace.screensDidSleepNotification, true),
                              (NSWorkspace.didWakeNotification, false), (NSWorkspace.screensDidWakeNotification, false)] {
             observers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.locked = lock; self?.tick() }
+                MainActor.assumeIsolated { self?.widget.reset(); self?.locked = lock; self?.tick() }
             })
         }
         let dnc = DistributedNotificationCenter.default()
         for (name, lock) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
             observers.append(dnc.addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.locked = lock; self?.tick() }
+                MainActor.assumeIsolated { self?.widget.reset(); self?.locked = lock; self?.tick() }
             })
         }
         if Self.axTrusted, let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.keyCount += 1 }
         }) { keyMonitors.append(g) }
         if let l = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in self?.keyCount += 1; return e }) { keyMonitors.append(l) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel], handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.localInput(event) }
+            return event
+        }) { keyMonitors.append(local) }
         timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -69,6 +91,7 @@ final class ActivityRecorder {
     func stop() {
         guard running else { return }
         running = false
+        widget.reset()
         gate = InteractionGate()
         keyCount = 0
         pending?.cancel()
@@ -103,6 +126,13 @@ final class ActivityRecorder {
         let pid = front?.processIdentifier
         if locked || lastSample?.bundleID != bundle { reading = nil }
         let now = ProcessInfo.processInfo.systemUptime
+        if !locked, widget.active(at:now,sinceOtherInput:.infinity) {
+            let elapsed = [CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel].map {
+                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType:$0)
+            }.min() ?? 0
+            if widget.active(at:now,sinceOtherInput:elapsed) { widgetSample(); return }
+            widget.reset()
+        }
         // Give a moving pointer the first chance to start a drag, before
         // enumerating windows. On a retry allow cheap native titles through.
         let requiresQuiet = TitleProbe.isLark(bundle) || bundle == Self.egoBundle ||
@@ -140,6 +170,14 @@ final class ActivityRecorder {
         }
         if sample.idleSeconds >= ActivitySegmenter.idleThreshold && !sample.mediaPlaying {
             reading = nil
+            sample.windowTitle = nil
+            finish(sample)
+            return
+        }
+        if let pid, let label = snapshot?.missingForeground(pid:pid,bundle:bundle,ownPID:ProcessInfo.processInfo.processIdentifier) {
+            reading = nil
+            sample.bundleID = WindowSnapshot.desktopBundle
+            sample.appName = label
             sample.windowTitle = nil
             finish(sample)
             return

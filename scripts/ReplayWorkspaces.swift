@@ -100,18 +100,23 @@ import ImageIO
         meta.type == "session_meta", meta.payload?.id == id, meta.payload?.cwd == path
       else { continue }
       var times = [Date]()
+      var replies = [ReplyEvidence]()
       if names.values.filter({ $0 == title }).count > 1 {
-        let token = Data("UserMessage".utf8)
+        let token = Data("Message".utf8)
         for l in data.split(separator: 10) where l.count < 524288 && l.range(of: token) != nil {
           guard let o = try? decoder.decode(AgentLog.Line.self, from: Data(l)),
             o.type == "event_msg",
-            o.payload?.type == "item_completed", o.payload?.item?.type == "UserMessage",
+            o.payload?.type == "item_completed", let item = o.payload?.item,
             let t = o.timestamp.flatMap(AgentLog.date), t.unix >= start
           else { continue }
-          times.append(t)
+          if item.type == "UserMessage" { times.append(t) }
+          if item.type == "AgentMessage" {
+            let text = item.content?.compactMap(\.text).joined(separator:" ") ?? ""
+            if text.count >= 36 { replies.append(.init(at:t,text:text)) }
+          }
         }
       }
-      selected[id] = .init(folder: path, submissions: times)
+      selected[id] = .init(folder: path, submissions: times, replies: replies)
       created[title] = min(created[title] ?? .infinity, row["created_at"] as Double)
     }
     let table = CodexWorkspace(names: names, selected: selected)
@@ -126,6 +131,10 @@ import ImageIO
     }
     var markers = [CodexWorkspace.Marker]()
     var headers = [String: [String]]()
+    var bodies = [String:[String]]()
+    let prior = try source.read { db in
+      Set(try String.fetchAll(db,sql:"SELECT json_extract(r.segment_ids,'$[0]') FROM attributed_runs r JOIN derivations d ON d.id=r.derivation_id WHERE d.note=?",arguments:[CodexReplay.version]))
+    }
     for row in shots {
       guard let title: String = row["window_title"], let group = table.groups[title],
         group.incomplete || group.candidates.count > 1, let file: String = row["path"]
@@ -133,7 +142,7 @@ import ImageIO
       let t: Double = row["captured_at"]
       guard
         segments.contains(where: {
-          $0.start_at <= t && $0.end_at > t && $0.window_title == title
+          !prior.contains($0.id) && $0.codexSphere == nil && $0.start_at <= t && $0.end_at > t && $0.window_title == title
             && SubtitleBatcher.extraValue($0, "fullscreen") == "1"
         })
       else { continue }
@@ -146,10 +155,13 @@ import ImageIO
           guard let src = CGImageSourceCreateWithURL(path as CFURL, nil),
             let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
           else { return [] }
+          bodies[file] = ScreenshotPipeline.codexPane(img)
           return ScreenshotPipeline.codexHeader(img)
         }
       }
-      if let p = table.headerFolder(title: title, lines: headers[file] ?? []) {
+      let header = table.headerFolder(title: title, lines: headers[file] ?? [])
+      let reply = table.replyFolder(title:title,at:Date(timeIntervalSince1970:t),lines:bodies[file] ?? [])
+      if let p = header ?? reply, header == nil || reply == nil || header == reply {
         markers.append(.init(at: Date(timeIntervalSince1970: t), title: title, folder: p))
       }
     }

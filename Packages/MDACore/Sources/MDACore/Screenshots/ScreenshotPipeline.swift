@@ -112,13 +112,31 @@ public actor ScreenshotPipeline {
     /// - appName / windowTitle: the front window at capture time, as the recorder would title it.
     public func process(_ img: CGImage, at: Date, bundleID: String?, appName: String? = nil, windowTitle: String? = nil,
                         ocrRect: CGRect? = nil, quality: Double = 0.5) async throws -> Outcome {
-        let windowTitle = PrivacyRules.isSensitive(bundleID) ? nil : windowTitle
+        var windowTitle = PrivacyRules.isSensitive(bundleID) ? nil : windowTitle
+        if LarkNavigation.isLark(bundleID), LarkNavigation.needsHeader(windowTitle ?? ""), let ocrRect,
+           let projects = try? await db.writer.read({ db -> [String:String] in
+               guard try !AttentionRules.privateApps(db).contains(appName ?? "") else { return [:] }
+               return ActivityKinds.chatMap(try Sphere.fetchAll(db))
+           }), !projects.isEmpty {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLanguages = ["zh-Hans","en-US"]
+            request.regionOfInterest = CGRect(x:0.25,y:0.75,width:0.75,height:0.25)
+            try? VNImageRequestHandler(cgImage:Self.crop(img,ocrRect)).perform([request])
+            let boxes = (request.results ?? []).compactMap { result -> OCRLayout.Box? in
+                guard let text = result.topCandidates(1).first?.string else {return nil}
+                let r = result.boundingBox
+                return .init(text,x:0.25 + r.minX * 0.75,y:(1-r.maxY)*0.25,w:r.width*0.75,h:r.height*0.25)
+            }
+            windowTitle = LarkNavigation.header(boxes,projects:projects) ?? windowTitle
+        }
         // Only inspect the project header of an already permitted foreground capture.
         // Recheck even near-duplicates: a workspace change may leave the dHash unchanged.
         if bundleID == CodexWorkspace.bundle, let title = windowTitle, let ocrRect,
            let agents, await agents.needsHeader(title) {
-            let lines = Self.codexHeader(Self.crop(img, ocrRect))
-            await agents.observeHeader(title: title, at: at, lines: lines)
+            let window = Self.crop(img, ocrRect)
+            let lines = Self.codexHeader(window)
+            let pane = Self.codexPane(window)
+            await agents.observeHeader(title: title, at: at, lines: lines, body: pane)
         }
         return try persist(img, at: at, bundleID: bundleID, appName: appName, windowTitle: windowTitle,
                            ocrRect: ocrRect, quality: quality)
@@ -155,6 +173,15 @@ public actor ScreenshotPipeline {
         }
         last = (id, fp)
         return Outcome(id: id, duplicate: false, ocrChars: text.count)
+    }
+
+    static func codexPane(_ window: CGImage) -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans","en-US"]
+        request.usesLanguageCorrection = false
+        request.regionOfInterest = CGRect(x: 0.24, y: 0.16, width: 0.56, height: 0.76)
+        try? VNImageRequestHandler(cgImage: window).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 
     static func codexHeader(_ window: CGImage) -> [String] {
