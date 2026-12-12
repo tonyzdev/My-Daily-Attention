@@ -4,19 +4,24 @@ import GRDB
 extension DaydreamStepJob {
     // MARK: report (local)
 
-    func report(run: Run) async throws -> (String, [String], String) {
+    func report(run: Run) async throws -> String {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let rev = try await stepOutput(ReviewStepOutput.self, run: run, step: DaydreamStep.review.rawValue)
         let plan = try await stepOutput(PlanStepOutput.self, run: run, step: DaydreamStep.plan.rawValue)
         let tomorrow = plan.planDay ?? run.nextDate.day
-        let reportID = try await db.writer.write { db -> String in
+        return try await commit(run) { db in
             let names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
             let steps = try Row.fetchAll(db, sql: "SELECT step, llm_call_ids FROM daydream_steps WHERE run_id = ? ORDER BY created_at", arguments: [run.id])
             let callIDs = steps.flatMap { (try? JSON.decode([String].self, $0["llm_call_ids"] as String)) ?? [] }
             var calls: [MorningReport.Call] = []
             var archive: String?
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT id, task_name, model, reasoning_effort, duration_ms, status, archive_dir
+                FROM llm_calls WHERE id IN (SELECT value FROM json_each(?))
+                """, arguments: [try JSON.string(callIDs)])
+            let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0["id"] as String, $0) })
             for id in callIDs {
-                guard let c = try Row.fetchOne(db, sql: "SELECT * FROM llm_calls WHERE id = ?", arguments: [id]) else { continue }
+                guard let c = byID[id] else { continue }
                 calls.append(.init(id: id, task: c["task_name"], model: "\(c["model"] as String)/\(c["reasoning_effort"] as String)",
                                    seconds: Double(c["duration_ms"] as Int) / 1000, status: c["status"]))
                 if archive == nil, let dir = c["archive_dir"] as String? { archive = URL(fileURLWithPath: dir).deletingLastPathComponent().path }
@@ -61,8 +66,7 @@ extension DaydreamStepJob {
                            arguments: [id, run.day, d.id, Date().unix, try JSON.string(rep)])
             try db.execute(sql: "UPDATE daydream_runs SET status = 'done', finished_at = ?, report_id = ?, current_step = NULL WHERE id = ?",
                            arguments: [Date().unix, id, run.id])
-            return id
+            return (try JSON.string(["report_id": id]), [], "report \(id)")
         }
-        return (try JSON.string(["report_id": reportID]), [], "report \(reportID)")
     }
 }

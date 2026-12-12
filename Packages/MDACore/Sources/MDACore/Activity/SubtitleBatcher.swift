@@ -43,7 +43,7 @@ public enum SubtitleBatcher {
 
     static let maxLines = 300
 
-    public static func lines(_ segs: [SegmentRow], shots: [ShotRow] = []) -> [Line] {
+    static func groups(_ segs: [SegmentRow]) -> [[SegmentRow]] {
         var groups: [[SegmentRow]] = []
         for s in segs.sorted(by: { $0.start_at < $1.start_at }) {
             if let last = groups.last?.last, last.mergeKey == s.mergeKey, s.start_at - last.end_at < 5 {
@@ -64,6 +64,11 @@ public enum SubtitleBatcher {
             }
             groups = folded
         }
+        return groups
+    }
+
+    public static func lines(_ segs: [SegmentRow], shots: [ShotRow] = []) -> [Line] {
+        let groups = groups(segs)
         let owner = assignShots(shots, to: groups)
         return groups.enumerated().map { i, g in
             let start = g.first!.start_at, end = g.map(\.end_at).max()!

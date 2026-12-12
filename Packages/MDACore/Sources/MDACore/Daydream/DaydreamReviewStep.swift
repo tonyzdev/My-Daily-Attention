@@ -14,17 +14,22 @@ extension DaydreamStepJob {
     static func history(_ db: Database, before day: String, waking: Bool, names: [String: String]) throws -> [String] {
         let version = statsVersion(waking: waking)
         var history: [String] = []
-        let days = try String.fetchAll(db, sql: """
-            SELECT DISTINCT s.day FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
-            WHERE s.day < ? AND d.prompt_version = ? ORDER BY s.day DESC LIMIT 14
-            """, arguments: [day, version])
-        for day in days.reversed() {
-            guard let did = try String.fetchOne(db, sql: """
-                SELECT s.derivation_id FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
-                WHERE s.day = ? AND d.prompt_version = ? ORDER BY d.created_at DESC LIMIT 1
-                """, arguments: [day, version]) else { continue }
+        let rows = try Row.fetchAll(db, sql: """
+            WITH days AS (
+                SELECT DISTINCT s.day FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
+                WHERE s.day < ? AND d.prompt_version = ? ORDER BY s.day DESC LIMIT 14
+            ), latest AS MATERIALIZED (
+                SELECT day, (SELECT s.derivation_id FROM daily_stats s JOIN derivations d ON d.id = s.derivation_id
+                    WHERE s.day = days.day AND d.prompt_version = ? ORDER BY d.created_at DESC LIMIT 1) AS id
+                FROM days
+            )
+            SELECT l.day, s.sphere_id, s.metric, s.value FROM latest l
+            JOIN daily_stats s ON s.day = l.day AND s.derivation_id = l.id
+            """, arguments: [day, version, version])
+        let byDay = Dictionary(grouping: rows) { $0["day"] as String }
+        for day in byDay.keys.sorted() {
             var per: [String: [String: Double]] = [:]
-            for r in try Row.fetchAll(db, sql: "SELECT sphere_id, metric, value FROM daily_stats WHERE derivation_id = ?", arguments: [did]) {
+            for r in byDay[day] ?? [] {
                 per[(r["sphere_id"] as String?) ?? "", default: [:]][r["metric"]] = r["value"]
             }
             let parts = per.filter { !$0.key.isEmpty }.sorted { ($0.value["actual_seconds"] ?? 0) > ($1.value["actual_seconds"] ?? 0) }.map { sid, m in
@@ -127,7 +132,7 @@ extension DaydreamStepJob {
         return result
     }
 
-    func review(run: Run, jobID: Int64) async throws -> (String, [String], String) {
+    func review(run: Run, jobID: Int64) async throws -> String {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let g = try await gatherReview(run: run, recon: recon)
         let shots = try Self.prepareShots(g.shots, textOnly: runner.textOnly)
@@ -137,19 +142,17 @@ extension DaydreamStepJob {
                                          secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: run.end)).promptBlock(.full) },
                                          todos: g.todos)
         let result = try await runner.run(DaydreamReview(), input, jobID: jobID)
-        let (trace, newIDs) = try await saveReview(result, run: run, recon: recon, gathered: g, shots: shots)
-        let stepOut = ReviewStepOutput(review: result.output, trace: trace, newFactIDs: newIDs, shotIDs: shots.ids)
-        return (try JSON.string(stepOut), [result.callID], "\(result.output.patterns.count) patterns, \(newIDs.count) facts, \(shots.ids.count) shots")
+        return try await saveReview(result, run: run, recon: recon, gathered: g, shots: shots)
     }
 
     private func saveReview(_ result: LLMRunner.Result<DaydreamReview.Output>, run: Run,
-                            recon: Reconciliation, gathered g: Gathered, shots: ReviewShots) async throws -> ([String], [String]) {
+                            recon: Reconciliation, gathered g: Gathered, shots: ReviewShots) async throws -> String {
         let d0 = run.d0
         let out = result.output
         let refs = Dictionary(uniqueKeysWithValues: recon.timeline.map { ($0.ref, $0.run_id) })
         let shotByRef = Dictionary(uniqueKeysWithValues: zip(shots.refs.map(\.ref), shots.ids))
         let oldFacts = Dictionary(uniqueKeysWithValues: g.facts.map { ($0.id, $0) })
-        return try await db.writer.write { db -> ([String], [String]) in
+        return try await commit(run) { db in
             let d = Derivation(kind: "profile", producer: .daydream, promptVersion: DaydreamReview.promptVersion, llmCallId: result.callID,
                                scopeStart: d0, scopeEnd: run.end, note: "daydream:\(run.id)")
             try d.insert(db)
@@ -217,7 +220,8 @@ extension DaydreamStepJob {
                     trace.append("工作线状态：「\(n)」\(c.kind == "maybe_done" ? "可能已完成" : "很久没动") → 等你确认（\(c.evidence)）")
                 }
             }
-            return (trace, newIDs)
+            let stepOut = ReviewStepOutput(review: out, trace: trace, newFactIDs: newIDs, shotIDs: shots.ids)
+            return (try JSON.string(stepOut), [result.callID], "\(out.patterns.count) patterns, \(newIDs.count) facts, \(shots.ids.count) shots")
         }
     }
 }
