@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pasteSource: (any DispatchSourceSignal)?
 
     func applicationWillTerminate(_ notification: Notification) {
-        AppModel.shared.stopRecordingForQuit()
+        AppModel.shared.stopServicesForQuit()
         Thread.sleep(forTimeInterval: 0.3)   // let the last segment write land
     }
 
@@ -235,7 +235,14 @@ final class AppModel {
         return .init(app: app, detail: d)
     }
 
-    func stopRecordingForQuit() { recorder?.stop(); screenshotter?.stop() }
+    func stopServicesForQuit() {
+        refreshCoordinator.stopPolling()
+        healthTask?.cancel()
+        phone?.stop()
+        phone = nil
+        recorder?.stop()
+        screenshotter?.stop()
+    }
 
     var recorderDebug: String {
         guard let s = recorder?.lastSample else { return "no sample" }
@@ -541,62 +548,64 @@ final class AppModel {
         }
     }
 
+    @ObservationIgnored private var startup: Task<Void, Never>?
+
     func boot() async {
+        if let startup { await startup.value; return }
+        guard core == nil else { return }
+        let task = Task { await startSession() }
+        startup = task
+        await task.value
+        startup = nil
+    }
+
+    private func startSession() async {
         do {
-            let backend = CodexCLIBackend()
             await deepseekKey.perform(.refresh)
-            let deepseek = DeepSeekBackend(apiKey: { [deepseekKey] in deepseekKey.value })
+            let session = try await AppStartup.makeCore(
+                demo: isDemo, arguments: CommandLine.arguments, now: now(),
+                primary: CodexCLIBackend(), secondary: DeepSeekBackend(apiKey: { [deepseekKey] in deepseekKey.value }))
+            core = session
+            loadSettings(session.settings)
             if isDemo {
-                let db = try AppDatabase.inMemory()
-                if CommandLine.arguments.contains("--demo-design") { try DemoSeed.seed(db, now: now()) }
-                else { try DemoFragmentedDay.seed(db, now: now()) }
-                let args = CommandLine.arguments
-                if args.contains("--demo-stress") { try DemoStress.seed(db, now: now()) }   // layout checks: long text, many reminders
-                if args.contains("--demo-claim") || args.contains("--demo-claimed") {
-                    try DemoClaim.seed(db, now: now(), claim: args.contains("--demo-claimed"))
-                }
-                if CommandLine.arguments.contains("--demo-quota") {   // screenshots: codex out of quota until 12/12 16:52
-                    var c = Calendar(identifier: .gregorian); c.timeZone = DayKey.timeZone
-                    let t = c.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 16, minute: 52))!
-                    try BackendGate(SettingsStore(db)).pause(backend.name, until: t)
-                }
-                if CommandLine.arguments.contains("--demo-deepseek") { try BackendGate(SettingsStore(db)).setChoice(.deepseek) }
-                core = await AppCore(db: db, backend: backend, secondary: deepseek, archiveRoot: nil)  // queue not started: no codex calls
+                recording = true
+                recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention")
             } else {
-                let core = await AppCore(db: try AppDatabase.onDisk(), backend: backend, secondary: deepseek)
-                self.core = core
-                try await core.start()
+                await notifier.requestAuthorization()
             }
-            aiPaused = core?.settings.get(SettingKey.aiPaused, default: false) ?? false
-            if isDemo { recording = true; recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention") }
-            if let st = core?.settings {
-                let d = DaydreamSettings.load(st)
-                ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes; ddSleepAwayMinutes = d.sleepAwayMinutes
-                minSleepMinutes = st.get(DayKeys.minSleepMinutes, default: 180)
-                afterWakeMinutes = min(max(st.get(ReminderKeys.afterWakeMinutes, default: ReminderPolicy.defaultAfterWakeMin),
-                                           ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound)
-                dayBoundary = st.get(DayKeys.boundary, default: DayBoundaryMode.waking)
-                fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
-                deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
-                let g = BackendGate(st)
-                self.backend = g.choice
-                dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
-            }
-            if !isDemo { await notifier.requestAuthorization() }
             refreshCodexHealth()
             await refresh()
             if isDemo { await applyDemoStage() }
             await refreshCounts()
-            startRefreshLoop()
-            refreshPermissions()
-            applyRecording()
-            // Phone → Mac relay. Off in demo mode unless a test relay is given in the environment.
-            if !isDemo || ProcessInfo.processInfo.environment["MDA_RELAY_URL"] != nil {
-                await relayToken.perform(.refresh)
-                let p = PhoneRelay(model: self); phone = p; p.start()
-            }
+            await startServices()
         } catch {
             lastError = "\(error)"
+        }
+    }
+
+    private func loadSettings(_ st: SettingsStore) {
+        aiPaused = st.get(SettingKey.aiPaused, default: false)
+        let d = DaydreamSettings.load(st)
+        ddEnabled = d.enabled; ddAfterHour = d.afterHour; ddAwayMinutes = d.awayMinutes; ddSleepAwayMinutes = d.sleepAwayMinutes
+        minSleepMinutes = st.get(DayKeys.minSleepMinutes, default: 180)
+        afterWakeMinutes = min(max(st.get(ReminderKeys.afterWakeMinutes, default: ReminderPolicy.defaultAfterWakeMin),
+                                   ReminderPolicy.afterWakeRange.lowerBound), ReminderPolicy.afterWakeRange.upperBound)
+        dayBoundary = st.get(DayKeys.boundary, default: DayBoundaryMode.waking)
+        fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
+        deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
+        let g = BackendGate(st)
+        self.backend = g.choice
+        dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
+    }
+
+    private func startServices() async {
+        startRefreshLoop()
+        refreshPermissions()
+        applyRecording()
+        // Phone → Mac relay. Off in demo mode unless a test relay is given in the environment.
+        if !isDemo || ProcessInfo.processInfo.environment["MDA_RELAY_URL"] != nil {
+            await relayToken.perform(.refresh)
+            let p = PhoneRelay(model: self); phone = p; p.start()
         }
     }
 

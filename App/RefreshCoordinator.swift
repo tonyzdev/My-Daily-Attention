@@ -10,6 +10,11 @@ final class RefreshCoordinator {
 
     deinit { polling?.cancel() }
 
+    func stopPolling() {
+        polling?.cancel()
+        polling = nil
+    }
+
     func start(busy: @escaping @MainActor () -> Bool, refresh: @escaping @MainActor () async -> Void) {
         polling?.cancel()
         polling = Task {

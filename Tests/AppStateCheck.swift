@@ -1,6 +1,6 @@
 // From repo root after a Debug build with -derivedDataPath build/DerivedData:
 // B=build/DerivedData/Build/Products/Debug
-// swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx27.0 -I "$B" -I build/DerivedData/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite "$B/MDACore.o" "$B/GRDB.o" -lsqlite3 App/RefreshCoordinator.swift App/TimelineBrowser.swift Tests/AppStateCheck.swift -o build/state-check && build/state-check
+// swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx27.0 -I "$B" -I build/DerivedData/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite "$B/MDACore.o" "$B/GRDB.o" -lsqlite3 App/AppStartup.swift App/RefreshCoordinator.swift App/TimelineBrowser.swift Tests/AppStateCheck.swift -o build/state-check && build/state-check
 import Foundation
 import MDACore
 
@@ -31,6 +31,14 @@ struct AppStateCheck {
 
         let store = try AppDatabase.inMemory()
         let now = Date(timeIntervalSince1970: 1_796_788_800)
+        let demo = try await AppStartup.makeCore(
+            demo: true, arguments: ["--demo-deepseek", "--demo-quota"], now: now,
+            primary: CodexCLIBackend(), secondary: DeepSeekBackend(apiKey: { nil }))
+        precondition(demo.gate.choice == .deepseek)
+        let seeded = try await demo.db.todaySnapshot(now: now)
+        precondition(!seeded.active.isEmpty)
+        let job = await demo.queue.currentJobID
+        precondition(job == nil)
         try DemoFragmentedDay.seed(store, now: now)
         let today = try await store.todaySnapshot(now: now)
         let browser = TimelineBrowser()
