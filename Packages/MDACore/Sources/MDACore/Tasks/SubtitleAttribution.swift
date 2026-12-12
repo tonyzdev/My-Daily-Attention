@@ -247,6 +247,7 @@ public enum RuleAttribution {
         let segments: String
     }
     final class Cache: Sendable {
+        let missingSegments = Mutex(false)
         let value = Mutex<(inputs: [Input], map: [String: String])?>(nil)
     }
 
@@ -299,7 +300,11 @@ public enum RuleAttribution {
         }
         // Only complete sets are stable: raw segments are append-only, but
         // a missing referenced segment could still arrive later.
-        if found == ids.count { cache?.value.withLock { $0 = (inputs, map) } }
+        if found == ids.count {
+            cache?.value.withLock { $0 = (inputs, map) }
+        } else {
+            cache?.missingSegments.withLock { $0 = true }
+        }
         return map
     }
 
