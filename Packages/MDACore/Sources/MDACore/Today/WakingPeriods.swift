@@ -206,10 +206,10 @@ public enum WakingPeriods {
         return byStart.values.sorted { $0.start < $1.start }
     }
 
-    /// Presence stretches (non-away segments) from `from` on.
+    /// Presence stretches (non-away segments) from `from` on, unordered. merge sorts by start after filtering.
     static func presence(_ db: Database, from: Double) throws -> [(Double, Double)] {
         let rows = try Row.fetchCursor(db, sql: """
-            SELECT start_at, end_at FROM activity_segments WHERE end_at > ? AND event NOT IN ('idle','locked') ORDER BY start_at
+            SELECT start_at, end_at FROM activity_segments WHERE end_at > ? AND event NOT IN ('idle','locked')
             """, arguments: [from])
         var result: [(Double, Double)] = []
         while let row = try rows.next() { result.append((row[0], row[1])) }
