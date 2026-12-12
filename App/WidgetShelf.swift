@@ -44,56 +44,12 @@ enum IntentText {
     }
 }
 
-/// One row of five segments — 搁置 / 已完成 / 收集箱 / 待办 / 提醒 — each opening its own list below
-/// (one at a time). Shelved lines are paused (换上); completed are history (重新打开); the inbox holds pastes
-/// with no clear line; reminders and deadlines still ahead.
-struct ShelfBar: View {
+struct ShelfRows: View {
     let model: AppModel
     let snap: TodaySnapshot
-    var isToday = true
-    enum Open: String { case none, shelved, completed, inbox, todos, reminders }
-    @AppStorage("widget.shelf.open") private var open = Open.none
+    let open: ShelfBar.Open
+
     var body: some View {
-        // The fold row stays put just above the log; an open list sits on top of it, growing upward into the
-        // column's gap, and scrolls once it would push into the cards.
-        VStack(alignment: .leading, spacing: Space.s1) {
-            if open != .none {
-                ScrollView(.vertical) { VStack(alignment: .leading, spacing: 0) { list } }
-                                        .frame(minHeight: CGFloat(min(listRows, 2)) * Self.rowH, maxHeight: CGFloat(listRows) * Self.rowH)
-                    .id(open)        // switching folds swaps the list rather than morphing one into the other
-                    .transition(.rise)   // rises out of the fold row it belongs to
-            }
-            HStack(spacing: Space.s1) {
-                segment(.shelved, "搁置", snap.shelved.count, dot: snap.shelved.contains { $0.unseen > 0 } ? Theme.sphere("s4") : nil) {
-                    model.markShelvedSeen()
-                }
-                segment(.completed, "完成", snap.completedCount)
-                segment(.inbox, "收集箱", isToday ? snap.inbox.count : 0)
-                segment(.todos, "待办", isToday ? snap.todos.count : 0,
-                        detail: isToday ? snap.todos.compactMap(\.scheduledStart).min().map { Fmt.when($0, now: snap.now) } : nil)
-                segment(.reminders, "提醒", isToday ? snap.upcoming.count : 0,
-                        detail: isToday ? snap.upcoming.first.map { $0.condition ?? Fmt.when($0.due, now: snap.now) } : nil)
-            }
-            .lineLimit(1)
-        }
-        .font(Theme.font(.body)).foregroundStyle(Theme.faint)
-        .onChange(of: count(open)) { _, n in if n == 0, isToday { open = .none } }   // another day: keep the choice
-    }
-
-    static let rowH: CGFloat = 24
-    /// Rows the open list shows (its natural height in rows).
-    private var listRows: Int {
-        switch open {
-        case .shelved: snap.shelved.count
-        case .completed: snap.completed.count + (snap.completedCount > snap.completed.count ? 1 : 0)
-        case .inbox: isToday ? snap.inbox.count : 0
-        case .todos: isToday ? snap.todos.count : 0
-        case .reminders: isToday ? snap.upcoming.count : 0
-        case .none: 0
-        }
-    }
-
-    @ViewBuilder private var list: some View {
         switch open {
         case .shelved:
             ForEach(snap.shelved) { s in
@@ -171,30 +127,8 @@ struct ShelfBar: View {
         }
     }
 
-    private func count(_ o: Open) -> Int {
-        switch o {
-        case .shelved: snap.shelved.count
-        case .completed: snap.completedCount
-        case .inbox: isToday ? snap.inbox.count : 0
-        case .todos: isToday ? snap.todos.count : 0
-        case .reminders: isToday ? snap.upcoming.count : 0
-        case .none: 1
-        }
-    }
-
-    private func segment(_ o: Open, _ title: String, _ n: Int, dot: Color? = nil, detail: String? = nil, onOpen: (() -> Void)? = nil) -> some View {
-        Button {
-            withAnimation(Motion.snappy) { open = open == o ? .none : o }
-            if open == o { onOpen?() }
-        } label: {
-            FoldLabel(title: title, count: n, isOpen: open == o, dot: dot)
-        }
-        .help(detail.map { "下一个 \($0)" } ?? "")
-        .buttonStyle(.plain).disabled(n == 0)
-    }
-
     /// List rows: text at the 220 line, controls flush with 516.
     private func row<C: View>(@ViewBuilder _ c: () -> C) -> some View {
-        HStack(spacing: Space.s2) { c() }.frame(height: Self.rowH).padding(.leading, WidgetGrid.textX)
+        HStack(spacing: Space.s2) { c() }.frame(height: ShelfBar.rowH).padding(.leading, WidgetGrid.textX)
     }
 }
