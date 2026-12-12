@@ -53,7 +53,7 @@ struct Dashboard: View {
                 HStack {
                     Button { navigation.back() } label: {
                         Label("返回", systemImage: "chevron.left")
-                    }.buttonStyle(.plain).foregroundStyle(Theme.dim).keyboardShortcut(.escape, modifiers: [])
+                    }.buttonStyle(DashboardButtonStyle()).keyboardShortcut(.escape, modifiers: [])
                     Spacer()
                 }
                 .overlay { Text(navigation.page.rawValue).font(.headline) }
@@ -85,11 +85,46 @@ struct Dashboard: View {
     }
 }
 
+/// Each button owns its hover state, even when the style is shared by a whole toolbar.
+struct DashboardButtonStyle: ButtonStyle {
+    var color: Color = Theme.dim
+    var inset: CGFloat = 6
+
+    func makeBody(configuration: Configuration) -> some View {
+        Content(label: configuration.label, pressed: configuration.isPressed, color: color, inset: inset)
+    }
+
+    private struct Content: View {
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+        let color: Color
+        let inset: CGFloat
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var hovered = false
+
+        var body: some View {
+            let active = enabled && (hovered || pressed)
+            return label
+                .foregroundStyle(active ? Theme.ink : color)
+                .padding(inset)
+                .background(Theme.ink.opacity(active ? (pressed ? 0.18 : 0.10) : 0),
+                            in: .rect(cornerRadius: Space.card))
+                .contentShape(Rectangle())
+                .onHover { hovered = $0 }
+                .pointerStyle(enabled ? .link : nil)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+                .opacity(enabled ? 1 : 0.45)
+                // Extend the hit area into the existing gutters without moving the label.
+                .padding(-inset)
+        }
+    }
+}
+
 private struct DashboardLink: View {
     let title: String
     let icon: String
     var action: () -> Void
-    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -100,10 +135,8 @@ private struct DashboardLink: View {
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.dim)
             }
             .padding(.horizontal, 10).frame(height: 44)
-            .background(Theme.ink.opacity(hovered ? 0.08 : 0), in: .rect(cornerRadius: Space.card))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }
+        .buttonStyle(DashboardButtonStyle(color: Theme.ink, inset: 0))
     }
 }
 
@@ -140,7 +173,7 @@ private struct DashboardActions: View {
                         Text(Fmt.when(event.time, now: model.now())).monospacedDigit().foregroundStyle(Theme.dim)
                         Text(event.title)
                         Spacer()
-                        Button(event.action, action: event.open).buttonStyle(.link)
+                        Button(event.action, action: event.open).buttonStyle(DashboardButtonStyle(color: Theme.accent))
                     }.font(.callout).frame(minHeight: 32)
                 }
             }.padding(18)

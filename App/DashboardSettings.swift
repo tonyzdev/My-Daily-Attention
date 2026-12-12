@@ -199,7 +199,7 @@ struct QuotaLine: View {
                 Text("Codex 额度用完，\(until.monthDayHM) 恢复").lineLimit(1)
                 Spacer(minLength: 4)
                 Button(model.probing ? "重试中…" : "现在重试") { Task { await model.retryCodex() } }
-                    .buttonStyle(.borderless).disabled(model.probing)
+                    .buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4)).disabled(model.probing)
             }
             .foregroundStyle(Theme.sphere("s4"))
             Text(model.probeNote ?? "AI 任务排队等待，恢复后自动补做").foregroundStyle(.secondary).lineLimit(1)
@@ -221,7 +221,7 @@ private struct CredentialLink: View {
     var body: some View {
         Row(credential.title) {
             Text(credential.status.rawValue).foregroundStyle(.secondary)
-            Button("管理…") { navigation.push(.credentials) }.buttonStyle(.borderless)
+            Button("管理…") { navigation.push(.credentials) }.buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4))
         }
     }
 }

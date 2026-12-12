@@ -58,10 +58,10 @@ struct DashboardOverview: View {
                     Task { await model.refresh(); await model.refreshCounts() }
                 } label: {
                     TimelineView(.everyMinute) { _ in
-                        Text(Fmt.hm(model.now())).monospacedDigit().font(.callout).foregroundStyle(Theme.dim)
+                        Text(Fmt.hm(model.now())).monospacedDigit().font(.callout)
                     }
                 }
-                .buttonStyle(.plain).keyboardShortcut("r").help("刷新运行状态（⌘R）")
+                .buttonStyle(DashboardButtonStyle()).keyboardShortcut("r").help("刷新运行状态（⌘R）")
                 .accessibilityLabel("刷新运行状态")
             }.padding(.horizontal, 20).frame(height: 37)
             Spacer(minLength: 4)
@@ -102,7 +102,7 @@ struct DashboardOverview: View {
                           systemImage: model.projects.hint == nil ? "ellipsis" : "bell.badge")
                 }
             }
-            .buttonStyle(.plain).font(.callout).foregroundStyle(Theme.dim)
+            .buttonStyle(DashboardButtonStyle()).font(.callout)
             .padding(.horizontal, 20).frame(height: 46)
         }
         .background {
@@ -165,7 +165,7 @@ struct DashboardOverview: View {
                     Spacer()
                     if warning { Image(systemName: "chevron.right").foregroundStyle(Theme.dim) }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(detail + " · 打开" + page.rawValue)
+            }.buttonStyle(DashboardButtonStyle(color: Theme.ink, inset: 5)).help(detail + " · 打开" + page.rawValue)
             control()
         }.frame(height: 56)
     }
@@ -190,7 +190,7 @@ struct DashboardOverview: View {
                     Circle().frame(width: 6, height: 6)
                     Text(status)
                 }.font(.callout).foregroundStyle(color)
-            }.buttonStyle(.plain).help("管理手机连接")
+            }.buttonStyle(DashboardButtonStyle(color: color, inset: 5)).help("管理手机连接")
         }
     }
 }
