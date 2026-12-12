@@ -66,6 +66,16 @@ final class WidgetController {
             let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             panel.setFrame(NSRect(x: vf.maxX - 528 - 24, y: vf.maxY - 720 - 24, width: 528, height: 720), display: false)
         }
+        // Layout checks (`--demo-size 528x460`): a fixed size, not saved, so the real widget's saved frame is untouched.
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--demo-size"), i + 1 < args.count {
+            let wh = args[i + 1].split(separator: "x").compactMap { Double($0) }
+            if wh.count == 2 {
+                let f = panel.frame
+                panel.setFrame(NSRect(x: f.minX, y: f.maxY - wh[1], width: max(wh[0], panel.minSize.width), height: max(wh[1], panel.minSize.height)), display: false)
+                return
+            }
+        }
         panel.setFrameAutosaveName(Self.autosaveName)
     }
 

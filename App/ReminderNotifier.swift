@@ -28,7 +28,7 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Without notification permission nothing is sent or marked: due reminders stay pending and the widget shows
-    /// them itself (DueReminderRow) until the user says 知道了.
+    /// them itself (DueRemindersCard) until the user says 知道了.
     /// Each refresh asks ReminderPolicy what may go out now (conditions met; not in a focus block; at the computer)
     /// and sends it at once. Nothing is scheduled ahead: whether a reminder may go out depends on the user's state.
     func sync(_ store: InboxStore, now: Date) async {
