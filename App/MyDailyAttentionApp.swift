@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var reports: ReportController!
     var subtitles: SubtitleController!
     var appearance: AppearanceController!
+    let credentials = CredentialWindow()
     private var probeSource: (any DispatchSourceSignal)?
     private var pasteSource: (any DispatchSourceSignal)?
 
@@ -55,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.presentReport = { [weak self] in self?.reports.show() }
         subtitles = SubtitleController(model: model)
         model.presentSubtitles = { [weak self] in self?.subtitles.show() }
+        model.presentCredentials = { [weak self] in self?.credentials.show(.shared) }
         appearance = AppearanceController(model: model)
         model.presentAppearance = { [weak self] in self?.appearance.show() }
 
@@ -305,6 +307,7 @@ final class AppModel {
     var presentReport: (() -> Void)?
     var phone: PhoneRelay?
     var presentSubtitles: (() -> Void)?
+    var presentCredentials: (() -> Void)?
     var presentAppearance: (() -> Void)?
     /// A manual run the user started here: open its report as soon as it is done.
     private var awaitingManualRun: String?
@@ -336,18 +339,28 @@ final class AppModel {
     }
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
-    var deepseekHasKey = DeepSeekKey.shared.isSet
+    let deepseekKey = Credential("DeepSeek API 密钥", variable: "MDA_DEEPSEEK_API_KEY",
+        item: KeychainItem(service: "My Daily Attention · DeepSeek", account: "api_key"))
+    let relayToken = Credential("手机中转口令", variable: "MDA_RELAY_TOKEN",
+        item: KeychainItem(service: "My Daily Attention · phone relay", account: "token"))
+    var deepseekHasKey: Bool { deepseekKey.status == .saved || deepseekKey.status == .environment }
     /// Codex out of quota until this time (nil: not paused). Refreshed with the counts.
     var codexPausedUntil: Date?
     /// Result of the last "现在重试" probe, shown under the quota line for a while.
     var probeNote: String?
     var probing = false
 
-    func saveDeepSeekKey(_ k: String) {
-        DeepSeekKey.shared.save(k); deepseekHasKey = DeepSeekKey.shared.isSet
-        if let core { Task { try? await core.deepseekKeyChanged() } }
+    func updateCredential(_ credential: Credential, _ action: Credential.Action) async -> Bool {
+        let old = credential.value
+        guard await credential.perform(action) else { return false }
+        guard old != credential.value else { return true }
+        if credential === relayToken {
+            phone?.restart()
+        } else if credential.value != nil, let core {
+            try? await core.deepseekKeyChanged()
+        }
+        return true
     }
-    func forgetDeepSeekKey() { DeepSeekKey.shared.forget(); deepseekHasKey = DeepSeekKey.shared.isSet }
 
     /// "现在重试": one tiny codex call; back → the queue drains and missed work is queued again.
     func retryCodex() async {
@@ -642,7 +655,8 @@ final class AppModel {
     func boot() async {
         do {
             let backend = CodexCLIBackend()
-            let deepseek = DeepSeekBackend(apiKey: { DeepSeekKey.shared.value })
+            await deepseekKey.perform(.refresh)
+            let deepseek = DeepSeekBackend(apiKey: { [deepseekKey] in deepseekKey.value })
             if isDemo {
                 let db = try AppDatabase.inMemory()
                 if CommandLine.arguments.contains("--demo-design") { try DemoSeed.seed(db, now: now()) }
@@ -691,6 +705,7 @@ final class AppModel {
             applyRecording()
             // Phone → Mac relay. Off in demo mode unless a test relay is given in the environment.
             if !isDemo || ProcessInfo.processInfo.environment["MDA_RELAY_URL"] != nil {
+                await relayToken.perform(.refresh)
                 let p = PhoneRelay(model: self); phone = p; p.start()
             }
         } catch {
