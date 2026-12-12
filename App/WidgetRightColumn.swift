@@ -108,12 +108,12 @@ private struct WidgetLineList: View {
                             withAnimation(Motion.settle) { proxy.scrollTo(current.id, anchor: .center) }
                         } label: {
                             HStack(spacing: Space.s1) {
-                                Text(current.name).truncationMode(.middle)
+                                Text(current.name).widgetContent().truncationMode(.middle)
                                 Image(systemName: "arrow.up.right")
                             }
                         }
                         .buttonStyle(.plain).foregroundStyle(Theme.sphere(current.colorToken))
-                        .help("定位当前工作线 · \(current.name)")
+                        .widgetHelp("定位当前工作线 · \(current.name)")
                         .accessibilityLabel("定位当前工作线，\(current.name)")
                     }
                 }
@@ -158,7 +158,7 @@ private struct WidgetLineList: View {
                         }
                         if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
                         if !untouched.isEmpty {
-                            Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
+                            Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、")).widgetContent()
                                 .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
                         }
                     }
@@ -252,7 +252,7 @@ struct UndoSlotRow: View {
         let c = Theme.sphere(color)
         HStack(spacing: Space.s1) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(c.opacity(0.8)).frame(width: WidgetGrid.icon)
-            Text(offer.text).foregroundStyle(Theme.dim).lineLimit(1)
+            Text(offer.text).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)
             Spacer(minLength: Space.s2)
             TimedUndoButton(offer: offer, tint: c, action: action)
         }

@@ -4,6 +4,7 @@ import SwiftUI
 /// Vertical timeline over one waking period, Beijing time (scrolls inside DayTimeline): plan lane, actual lane, blue band (M6), white line,
 /// red "now" arrow. Geometry follows merged.html (176 px wide column).
 struct TimelineCanvas: View {
+    @Environment(\.blurWidgetContent) private var masked
     let snap: TodaySnapshot
     var showBand = true
     var showWhiteLine = true
@@ -56,6 +57,7 @@ struct TimelineCanvas: View {
         let names = Dictionary((snap.active + snap.dayLines).map { ($0.id, $0.name) } + snap.shelved.map { ($0.id, $0.name) },
                                uniquingKeysWith: { a, _ in a })
         let style = TimelineStyle()
+        let hideLabels = masked
         Canvas { ctx, size in
             let W = size.width, H = size.height
             func y(_ hour: Double) -> CGFloat { Self.y(hour: hour) }
@@ -152,7 +154,7 @@ struct TimelineCanvas: View {
                 }
                 if b.source == "user" { ctx.stroke(shape, with: .color(style.ink.opacity(0.7)), lineWidth: 1) }
                 // Plan blocks tall enough carry the line's first two characters (11pt); short ones rely on colour.
-                if b.lane == .plan, rect.height >= Self.labelMinHeight, let id = b.sphereId, let name = names[id] {
+                if !hideLabels, b.lane == .plan, rect.height >= Self.labelMinHeight, let id = b.sphereId, let name = names[id] {
                     ctx.draw(Text(String(name.prefix(2))).font(Theme.font(.caption, .semibold)).foregroundStyle(style.ink),
                              at: CGPoint(x: rect.minX + Space.s2, y: rect.minY + Space.s1), anchor: .topLeading)
                 }
@@ -179,7 +181,7 @@ struct TimelineCanvas: View {
                 let yy = yd(m.at)
                 let estimated = group.allSatisfy(\.estimated)
                 let c = style.marker.opacity(group.allSatisfy(\.sent) ? 0.5 : 1)
-                let label = group.count > 1 ? String(group[0].text.prefix(3)) + " +\(group.count - 1)" : (m.estimated ? "≈" : "") + String(m.text.prefix(4))
+                let label = hideLabels ? "提醒" : group.count > 1 ? String(group[0].text.prefix(3)) + " +\(group.count - 1)" : (m.estimated ? "≈" : "") + String(m.text.prefix(4))
                 let text = Text("\(Image(systemName: estimated ? "bell" : "bell.fill")) \(label)")
                 let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(estimated ? style.ink.opacity(0.75) : style.ink))
                 let sz = resolved.measure(in: CGSize(width: Self.planW + Self.actW + 8, height: 20))

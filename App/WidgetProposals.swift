@@ -13,9 +13,9 @@ struct CheckRow: View {
         default: "「\(check.sphereName)」还在进行吗？"
         }
         BarredRow(color: Theme.dim) {
-            Text(title).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            Text(title).widgetContent().font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("依据：" + check.evidence).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
+                Text("依据：" + check.evidence).widgetContent().font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
                 HStack(spacing: Space.s1) {
                     if check.kind == "stale" {
                         Button("在等") { model.answerCheck(check, .waiting) }.buttonStyle(MiniButton(color: Theme.dim))
@@ -65,7 +65,7 @@ struct ProposalRow: View {
                         .background(RoundedRectangle(cornerRadius: Space.bar).fill(Theme.inset))
                         .onSubmit { model.confirmSphere(proposal.id, name: name) }
                 } else {
-                    Text(proposal.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                    Text(proposal.name).widgetContent().font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 }
                 Text("AI 提议的新线").font(Theme.font(.caption)).foregroundStyle(Theme.warning).fixedSize()
                 Spacer(minLength: 0)
@@ -77,10 +77,10 @@ struct ProposalRow: View {
             }
             VStack(alignment: .leading, spacing: Space.s1) {
                 if let r = proposal.reproposal {
-                    Text(r).font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(r).widgetContent().font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
                 }
                 if !proposal.evidence.isEmpty {
-                    Text("依据：" + proposal.evidence.joined(separator: " · ")).font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
+                    Text("依据：" + proposal.evidence.joined(separator: " · ")).widgetContent().font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
                 }
                 HStack(spacing: Space.s1) {
                     Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))

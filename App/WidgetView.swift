@@ -45,6 +45,7 @@ struct WidgetRoot: View {
         .containerShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: Space.window, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Space.window, style: .continuous).strokeBorder(Theme.line))
+        .environment(\.blurWidgetContent, model.blurWidgetContent)
         .environment(\.colorScheme, Theme.scheme)
         .tint(Theme.accent)
         .onChange(of: Theme.scheme, initial: true) { _, scheme in
@@ -111,7 +112,7 @@ struct TopBar: View {
                 }
             }
             .buttonStyle(.plain)
-            .help(model.recordingNow.map { "正在记录：\($0.app)" + ($0.detail.map { "\n" + $0 } ?? "") + "\n点击查看今天的字幕" } ?? "点击查看今天的字幕")
+            .widgetHelp(model.recordingNow.map { "正在记录：\($0.app)" + ($0.detail.map { "\n" + $0 } ?? "") + "\n点击查看今天的字幕" } ?? "点击查看今天的字幕")
             if snap.untidied > 0 { Chip(text: "待处理 \(snap.untidied)", color: Theme.warning) }
             if let d = model.daydream, d.status == "running" {
                 Chip(text: "日梦中 · \(d.stepTitle)", color: Theme.accent)
@@ -219,7 +220,7 @@ struct ShelfBar: View {
         } label: {
             FoldLabel(title: title, count: n, isOpen: open == o, dot: dot)
         }
-        .help(detail.map { "下一个 \($0)" } ?? "")
+        .widgetHelp(detail.map { "下一个 \($0)" } ?? "")
         .buttonStyle(.plain).disabled(n == 0)
     }
 }
@@ -265,9 +266,9 @@ struct CaptureArea: View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             Text(Fmt.hm(r.at)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
             VStack(alignment: .leading, spacing: Space.s1) {
-                summary(r)
+                summary(r).widgetContent()
                 if let answer = r.answer {
-                    Text(answer).foregroundStyle(Theme.accent)
+                    Text(answer).widgetContent().foregroundStyle(Theme.accent)
                 }
             }
             .lineLimit(detailed ? nil : 1)
@@ -383,6 +384,7 @@ struct CaptureArea: View {
 
 /// Collapsed widget during a focus block: 12 margin, 11 / 13 / 11 type, 4pt progress capsule.
 struct MiniView: View {
+    @Environment(\.blurWidgetContent) private var masked
     let focus: FocusBlockState
     let now: Date
     let onExpand: () -> Void
@@ -390,11 +392,11 @@ struct MiniView: View {
         let total = focus.end.timeIntervalSince(focus.start)
         let left = max(0, focus.end.timeIntervalSince(now))
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text("专注中 · \(focus.sphereName) · 还剩 \(Int((left / 60).rounded())) 分钟")
+            Text((masked ? "专注中" : "专注中 · \(focus.sphereName)") + " · 还剩 \(Int((left / 60).rounded())) 分钟")
                 .font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
-            Text(focus.title ?? focus.sphereName).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            Text(focus.title ?? focus.sphereName).widgetContent().font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
             if let s = focus.nextStep {
-                Text("下一步（你写的）：\(s)").font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
+                Text("下一步（你写的）：\(s)").widgetContent().font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {

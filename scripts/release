@@ -22,16 +22,22 @@ clean() {
 }
 clean
 
+sparkle=build/ReleaseData/SourcePackages/artifacts/sparkle/Sparkle/bin
 if [[ $action == publish ]]; then
   repo=tonyzdev/My-Daily-Attention
   [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$head" ]] || fail "Checkout the tagged commit first."
   checksum=$(shasum -a 256 "$out/$zip" | awk '{print $1}')
-  [[ $(git tag -l --format='%(contents:body)' "$tag") == "SHA256: $checksum" ]] || fail "ZIP differs from tagged build."
+  bundle=$(unzip -p "$out/$zip" MyDailyAttention.app/Contents/Info.plist | plutil -extract CFBundleIdentifier raw -)
+  [[ $bundle =~ ^[a-zA-Z0-9.-]+$ ]] || fail "Invalid bundle identifier."
+  feed="$out/appcast-$bundle.xml"
+  feedChecksum=$(shasum -a 256 "$feed" | awk '{print $1}')
+  expected=$(printf 'SHA256: %s\nAppcast-SHA256: %s' "$checksum" "$feedChecksum")
+  [[ $(git tag -l --format='%(contents:body)' "$tag") == "$expected" ]] || fail "ZIP or signed feed differs from tagged build."
   (cd "$out" && shasum -a 256 "$zip" > "$zip.sha256")
   remote="https://github.com/$repo.git"
   [[ $(git ls-remote "$remote" refs/heads/main | cut -f1) == "$head" ]] || fail "Release commit must match GitHub main."
   git push "$remote" "refs/tags/$tag:refs/tags/$tag"
-  gh release create "$tag" "$out/$zip" "$out/$zip.sha256" --repo "$repo" --verify-tag \
+  gh release create "$tag" "$out/$zip" "$out/$zip.sha256" "$feed" --repo "$repo" --verify-tag \
     --title "$title" --generate-notes --notes "适用于 Apple Silicon，需 macOS 27 或以上。此构建未经 Apple 公证，系统可能阻止打开。"
   gh release view "$tag" --repo "$repo" --json url,assets,isDraft
   exit
@@ -47,7 +53,7 @@ xcodegen generate
 project=MyDailyAttention.xcodeproj
 pins="$project/project.xcworkspace/xcshareddata/swiftpm"
 mkdir -p "$pins"
-cp Packages/MDACore/Package.resolved "$pins/"
+cp Config/Package.resolved "$pins/"
 xcodebuild -quiet -project "$project" -scheme MyDailyAttention -configuration Release \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath build/ReleaseData \
   -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 build
@@ -57,12 +63,18 @@ plist="$app/Contents/Info.plist"
    $(plutil -extract CFBundleVersion raw "$plist") == "$build" ]] || fail "Bundle version mismatch."
 lipo -verify_arch arm64 "$app/Contents/MacOS/MyDailyAttention"
 codesign --verify --deep --strict "$app"
+swift Tests/UpdateCheck.swift "$app"
 clean
 ditto -c -k --keepParent "$app" "$out/$zip"
 (cd "$out" && shasum -a 256 "$zip" > "$zip.sha256" && shasum -a 256 -c "$zip.sha256")
 echo "$title → $out/$zip"
 if [[ $action == tag ]]; then
+  [[ $(plutil -extract CFBundleIdentifier raw "$plist") == com.example.MyDailyAttention ]] ||
+    fail "Official updates require the public Bundle ID. Check Config/Local.xcconfig."
+  feed=$(scripts/appcast "$out/$zip" "$sparkle")
+  feedChecksum=$(shasum -a 256 "$feed" | awk '{print $1}')
   checksum=$(awk '{print $1}' "$out/$zip.sha256")
-  git tag -a "$tag" "$head" -m "$title" -m "SHA256: $checksum"
+  git tag -a "$tag" "$head" -m "$title" -m "SHA256: $checksum
+Appcast-SHA256: $feedChecksum"
   git show --no-patch "$tag"
 fi

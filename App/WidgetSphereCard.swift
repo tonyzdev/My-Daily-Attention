@@ -57,7 +57,7 @@ struct SphereCardView: View {
                     }
                     .onClickOutside { if renaming { commitRename() } }
                 } else {
-                    Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                    Text(card.name).widgetContent().font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                         .accessibilityLabel(Text("当前工作线，\(card.name)"), isEnabled: current)
                 }
                 if isToday, !renaming {
@@ -93,7 +93,7 @@ struct SphereCardView: View {
             .frame(height: 16)
             Group {
                 if isToday, let waiting = model.snapshot?.briefs[card.id]?.waiting, !waiting.isEmpty {
-                    Button("等待 · " + waiting) { editingBrief = true }.buttonStyle(.plain).lineLimit(1).help(waiting)
+                    Button("等待 · " + waiting) { editingBrief = true }.buttonStyle(.plain).lineLimit(1).widgetHelp(waiting).widgetContent()
                 } else if let d = undoneStep, let offer = model.undo {
                     // Just ticked: the step stays on its row with 撤销 until the offer lapses.
                     DoneStepRow(step: d, color: c, offer: offer) { model.performUndo(offer.id) }.transition(.opacity)
@@ -103,7 +103,7 @@ struct SphereCardView: View {
                 } else if let d = card.doneSteps.last {
                     DoneStepRow(step: d, color: c).transition(.opacity)
                 } else {
-                    Text(isToday ? model.snapshot?.briefs[card.id]?.goal ?? "" : "")
+                    Text(isToday ? model.snapshot?.briefs[card.id]?.goal ?? "" : "").widgetContent()
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
                 }
             }
@@ -252,10 +252,10 @@ struct ClaimRow: View {
                             GridRow {
                                 Text("\(Fmt.hm(Date(timeIntervalSince1970: it.start)))–\(Fmt.hm(Date(timeIntervalSince1970: it.end)))")
                                     .font(Theme.num(.caption)).foregroundStyle(Theme.dim)
-                                Text(it.place).foregroundStyle(Theme.dim)
-                                Text(it.reason).foregroundStyle(Theme.faint).help("现记在 \(it.currentlyIn)")
+                                Text(it.place).widgetContent().foregroundStyle(Theme.dim)
+                                Text(it.reason).widgetContent().foregroundStyle(Theme.faint).widgetHelp("现记在 \(it.currentlyIn)")
                                 // Where it sits now, when the stretches don't all sit in the same place.
-                                if mixed { Text("现记在 \(it.currentlyIn)").foregroundStyle(Theme.faint) }
+                                if mixed { Text("现记在 \(it.currentlyIn)").widgetContent().foregroundStyle(Theme.faint) }
                             }
                             .lineLimit(1).fixedSize()
                         }
@@ -314,7 +314,7 @@ struct StepRow: View {
                     .frame(width: WidgetGrid.icon, height: WidgetGrid.icon).contentShape(Rectangle())
             }
             .buttonStyle(.plain).onHover { hover = $0 }.help("做完了，勾掉")
-            Text("下一步：\(text)").font(Theme.font(.body)).foregroundStyle(ticked ? Theme.faint : Theme.dim)
+            Text("下一步：\(text)").widgetContent().font(Theme.font(.body)).foregroundStyle(ticked ? Theme.faint : Theme.dim)
                 .strikethrough(ticked, color: Theme.faint).lineLimit(1)
         }
     }
@@ -329,7 +329,7 @@ struct DoneStepRow: View {
         HStack(spacing: Space.s1) {
             Image(systemName: "checkmark.circle.fill").font(Theme.font(.body)).foregroundStyle(color.opacity(0.8))
                 .frame(width: WidgetGrid.icon, height: WidgetGrid.icon)
-            Text(step.text).font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
+            Text(step.text).widgetContent().font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
             Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
             if let offer, let onUndo {
                 Spacer(minLength: Space.s2)

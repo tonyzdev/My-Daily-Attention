@@ -5,6 +5,9 @@ options:
     macOS: "27.0"
   createIntermediateGroups: true
 packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
   MDACore:
     path: Packages/MDACore
 settings:
@@ -18,6 +21,7 @@ targets:
     sources: [App]
     dependencies:
       - package: MDACore
+      - package: Sparkle
     info:
       path: App/Info.plist
       properties:
@@ -25,6 +29,13 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
+        SUFeedURL: "https://github.com/tonyzdev/My-Daily-Attention/releases/latest/download/appcast-$(PRODUCT_BUNDLE_IDENTIFIER).xml"
+        SUPublicEDKey: "rtPjZB/FCSmeW3jSOMXXxX8Xd7sAXmMs/emW8cP+XNc="
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: false
+        SUScheduledCheckInterval: 86400
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireSignedFeed: true
         LSMinimumSystemVersion: "27.0"
         NSAppleEventsUsageDescription: 读取浏览器（ego lite）当前标签页的标题和网址，用于记录你在做什么。
         NSScreenCaptureUsageDescription: 定时截屏并在本机识别文字，用于判断活动归属。

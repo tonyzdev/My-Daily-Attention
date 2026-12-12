@@ -63,13 +63,13 @@ struct DueReminderLine: View {
         HStack(spacing: Space.s2) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.s2) {
-                    Text(reminder.text).lineLimit(1).fixedSize()
-                    Text(when).font(Theme.num(.caption)).foregroundStyle(Theme.faint).lineLimit(1).fixedSize()
+                    Text(reminder.text).widgetContent().lineLimit(1).fixedSize()
+                    Text(when).widgetContent(when: reminder.condition != nil).font(Theme.num(.caption)).foregroundStyle(Theme.faint).lineLimit(1).fixedSize()
                 }
-                Text(reminder.text).lineLimit(1)
+                Text(reminder.text).widgetContent().lineLimit(1)
             }
             .font(Theme.font(.body)).foregroundStyle(Theme.ink)
-            .help(reminder.text + " · " + when)
+            .widgetHelp(reminder.text + " · " + when)
             Spacer(minLength: 0)
             if hover {
                 Button("1 小时后") { model.snoozeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.dim)).fixedSize()

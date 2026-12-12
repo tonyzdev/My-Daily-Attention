@@ -20,6 +20,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         observeStatus()
+        if !model.isDemo { navigation.updates.start() }
     }
 
     private func observeStatus() {

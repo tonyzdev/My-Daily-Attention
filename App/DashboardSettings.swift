@@ -95,6 +95,9 @@ struct DashboardSettings: View {
 
     @ViewBuilder private var widgetSettings: some View {
         Row("显示小组件") { Toggle("显示小组件", isOn: $model.widgetVisible).labelsHidden().onChange(of: model.widgetVisible) { widget.show() } }
+        Row("模糊小组件内容", help: "隐藏工作线标题、待办和记录，保留时间与进度。仅影响显示。") {
+            Toggle("模糊小组件内容", isOn: $model.blurWidgetContent).labelsHidden()
+        }
         Row("层级") {
             Picker("层级", selection: $model.layer) { ForEach(WidgetLayer.allCases) { Text($0.title).tag($0) } }
                 .labelsHidden().fixedSize().onChange(of: model.layer) { widget.applyPrefs() }
