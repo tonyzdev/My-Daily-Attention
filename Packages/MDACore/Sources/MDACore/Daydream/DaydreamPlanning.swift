@@ -4,15 +4,16 @@ import GRDB
 extension DaydreamStepJob {
     // MARK: plan (deep, self-checked)
 
-    func plan(run: Run, jobID: Int64) async throws -> (String, [String], String) {
+    func plan(run: Run, jobID: Int64) async throws -> String {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let rev = try await stepOutput(ReviewStepOutput.self, run: run, step: DaydreamStep.review.rawValue)
         // Plan the next waking period: from the expected wake (asleep: when they fell asleep + their usual sleep;
         // still up: expected sleep + usual sleep), for their usual waking length. Without a rhythm yet: the next date.
         let planNow = Date(timeIntervalSince1970: run.startedAt)
         let (state, baseline, waking) = try await db.writer.read { db in
-            (try? SecretaryState.compute(db, now: planNow), (try? FocusBaseline.compute(db, now: planNow)) ?? FocusBaseline.defaultMinutes,
-             try WakingPeriods.mode(db) == .waking)
+            let state = try? SecretaryState.compute(db, now: planNow)
+            let baseline = state?.focusBaselineMin ?? (try? FocusBaseline.compute(db, now: planNow)) ?? FocusBaseline.defaultMinutes
+            return (state, baseline, try WakingPeriods.mode(db) == .waking)
         }
         // Already up in a newer period (catch-up after waking, a late or backfill run): the rest of that period.
         let target = PlanCheck.target(now: planNow, state: state, runPeriodStart: run.period.start, baselineMin: baseline,
@@ -50,7 +51,7 @@ extension DaydreamStepJob {
         }
         guard !spheres.isEmpty || !todos.isEmpty else {
             let o = PlanStepOutput(skipped: "没有活跃工作线和待办", versions: 0, problems: [], output: nil, final: [], trace: "下一天的计划：没有活跃工作线和待办，跳过")
-            return (try JSON.string(o), [], "skipped")
+            return try await commit(run) { _ in (try JSON.string(o), [], "skipped") }
         }
         // "" is "no line": only for a block that does a lineless to-do.
         let active = Set(spheres.map(\.id)).union(todos.isEmpty ? [] : [""])
@@ -84,7 +85,10 @@ extension DaydreamStepJob {
             return b.sphere_id.isEmpty && b.next_step_id == nil ? nil : b
         }
         let callID = result.callID
-        try await db.writer.write { db in
+        var o = PlanStepOutput(skipped: nil, versions: calls.count, problems: problemsLog, output: result.output, final: final, trace: trace)
+        o.planDay = tomorrow
+        let json = try JSON.string(o)
+        return try await commit(run) { [calls] db in
             let d = Derivation(kind: "plan", producer: .daydream, promptVersion: DaydreamPlan.promptVersion, llmCallId: callID,
                                scopeStart: rules.windowStart, scopeEnd: rules.windowEnd, note: "daydream:\(run.id)")
             try d.insert(db)
@@ -95,9 +99,7 @@ extension DaydreamStepJob {
                     """, arguments: [IDs.new(), d.id, tomorrow, t0 + PlanCheck.seconds(b.start)!, t0 + PlanCheck.seconds(b.end)!,
                                      b.sphere_id.isEmpty ? nil : b.sphere_id, b.title, b.is_focus, b.next_step_id])
             }
+            return (json, calls, "\(final.count) blocks, v\(calls.count)")
         }
-        var o = PlanStepOutput(skipped: nil, versions: calls.count, problems: problemsLog, output: result.output, final: final, trace: trace)
-        o.planDay = tomorrow
-        return (try JSON.string(o), calls, "\(final.count) blocks, v\(calls.count)")
     }
 }

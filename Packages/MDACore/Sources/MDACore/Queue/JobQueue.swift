@@ -54,21 +54,29 @@ public actor JobQueue {
     @discardableResult
     public func enqueue(kind: String, priority: JobPriority, payload: String = "{}", dedupeKey: String? = nil,
                         needsLLM: Bool = true, notBefore: Date? = nil, maxAttempts: Int = 3) async throws -> Int64? {
-        let now = clock()
-        let id: Int64? = try await db.writer.write { db in
-            if let dedupeKey,
-               let existing = try Int64.fetchOne(db, sql: "SELECT id FROM jobs WHERE dedupe_key = ? AND status = 'queued'",
-                                                 arguments: [dedupeKey]) {
-                return existing
-            }
-            try db.execute(sql: """
-                INSERT INTO jobs (kind, priority, payload, status, attempts, max_attempts, not_before, dedupe_key, needs_llm, created_at)
-                VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)
-                """, arguments: [kind, priority.rawValue, payload, maxAttempts, (notBefore ?? now).unix, dedupeKey, needsLLM, now.unix])
-            return db.lastInsertedRowID
+        let id = try await db.writer.write { db in
+            try self.insert(db, kind: kind, priority: priority, payload: payload, dedupeKey: dedupeKey,
+                            needsLLM: needsLLM, notBefore: notBefore, maxAttempts: maxAttempts)
         }
         kick()
         return id
+    }
+
+    /// Compose a job with its producer's transaction. Kick the worker only after commit.
+    @discardableResult
+    nonisolated func insert(_ db: Database, kind: String, priority: JobPriority, payload: String, dedupeKey: String?,
+                            needsLLM: Bool, notBefore: Date? = nil, maxAttempts: Int) throws -> Int64 {
+        let now = clock()
+        if let dedupeKey,
+           let existing = try Int64.fetchOne(db, sql: "SELECT id FROM jobs WHERE dedupe_key = ? AND status = 'queued'",
+                                             arguments: [dedupeKey]) {
+            return existing
+        }
+        try db.execute(sql: """
+            INSERT INTO jobs (kind, priority, payload, status, attempts, max_attempts, not_before, dedupe_key, needs_llm, created_at)
+            VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)
+            """, arguments: [kind, priority.rawValue, payload, maxAttempts, (notBefore ?? now).unix, dedupeKey, needsLLM, now.unix])
+        return db.lastInsertedRowID
     }
 
     /// Put back jobs that were `running` when the process died.
@@ -93,9 +101,15 @@ public actor JobQueue {
         }
     }
 
+    private var dispatching = false
+
     /// Run at most one job. Returns the job that ran, if any. Used by the worker loop and by tests.
     @discardableResult
     public func runOnce() async throws -> Job? {
+        // The actor can reenter during both selection and execution.
+        guard !dispatching else { return nil }
+        dispatching = true
+        defer { dispatching = false }
         guard let job = try await nextRunnable() else { return nil }
         let now = clock().unix
         try await db.writer.write { db in

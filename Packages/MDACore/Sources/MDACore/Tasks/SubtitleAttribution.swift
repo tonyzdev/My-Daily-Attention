@@ -179,36 +179,43 @@ public struct SubtitleAttributionJob: JobHandler {
     public static func apply(_ out: SubtitleAttribution.Output, callID: String?, batchID: String, lines: [SubtitleBatcher.Line],
                              range: (Double, Double), spheres: [Sphere], producer: Derivation.Producer, promptVersion: String,
                              db: AppDatabase) async throws -> Int {
+        try await db.writer.write { db in
+            try apply(out, callID: callID, batchID: batchID, lines: lines, range: range, spheres: spheres,
+                      producer: producer, promptVersion: promptVersion, db: db)
+        }
+    }
+
+    static func apply(_ out: SubtitleAttribution.Output, callID: String?, batchID: String, lines: [SubtitleBatcher.Line],
+                      range: (Double, Double), spheres: [Sphere], producer: Derivation.Producer, promptVersion: String,
+                      db: Database) throws -> Int {
         let runs = normalize(out.runs, lineCount: lines.count)
         let valid = Set(spheres.map(\.id))
-        return try await db.writer.write { db in
-            let now = Date()
-            let d = Derivation(kind: "attribution", producer: producer, promptVersion: promptVersion, llmCallId: callID,
-                               scopeStart: range.0, scopeEnd: range.1, note: "batch:\(batchID)")
-            try d.insert(db)
-            var proposedByName: [String: String] = [:]
-            for r in runs {
-                var sid = r.sphere_id.flatMap { valid.contains($0) ? $0 : nil }
-                if r.kind != "work" { sid = r.kind == "leisure" ? Leisure.id : nil }
-                if sid == nil, r.kind == "work", let name = r.proposed_sphere_name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
-                    if let id = proposedByName[name] { sid = id } else {
-                        // A name the user rejected waits for new activity (or never comes back after 别再提).
-                        let ls = lines[r.first_line...r.last_line]
-                        sid = try LineProposals.propose(db, name: name, start: ls.first!.start, end: ls.map(\.end).max()!,
-                                                        source: "activity", derivationID: d.id, now: now)
-                        if let id = sid { proposedByName[name] = id }
-                    }
+        let now = Date()
+        let d = Derivation(kind: "attribution", producer: producer, promptVersion: promptVersion, llmCallId: callID,
+                           scopeStart: range.0, scopeEnd: range.1, note: "batch:\(batchID)")
+        try d.insert(db)
+        var proposedByName: [String: String] = [:]
+        for r in runs {
+            var sid = r.sphere_id.flatMap { valid.contains($0) ? $0 : nil }
+            if r.kind != "work" { sid = r.kind == "leisure" ? Leisure.id : nil }
+            if sid == nil, r.kind == "work", let name = r.proposed_sphere_name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+                if let id = proposedByName[name] { sid = id } else {
+                    // A name the user rejected waits for new activity (or never comes back after 别再提).
+                    let ls = lines[r.first_line...r.last_line]
+                    sid = try LineProposals.propose(db, name: name, start: ls.first!.start, end: ls.map(\.end).max()!,
+                                                    source: "activity", derivationID: d.id, now: now)
+                    if let id = sid { proposedByName[name] = id }
                 }
-                let ls = lines[r.first_line...r.last_line]
-                try db.execute(sql: """
-                    INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids)
-                    VALUES (?,?,?,?,?,?,?,?)
-                    """, arguments: [IDs.new(), d.id, ls.first!.start, ls.map(\.end).max()!, sid,
-                                     r.kind == "work" && r.is_switch, r.kind == "away" ? "away" : r.label,
-                                     try JSON.string(ls.flatMap(\.segmentIDs))])
             }
-            return runs.count
+            let ls = lines[r.first_line...r.last_line]
+            try db.execute(sql: """
+                INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids)
+                VALUES (?,?,?,?,?,?,?,?)
+                """, arguments: [IDs.new(), d.id, ls.first!.start, ls.map(\.end).max()!, sid,
+                                 r.kind == "work" && r.is_switch, r.kind == "away" ? "away" : r.label,
+                                 try JSON.string(ls.flatMap(\.segmentIDs))])
         }
+        return runs.count
     }
 
     /// Make runs cover 0..<lineCount exactly, in order, without overlap (gaps become "unclear").

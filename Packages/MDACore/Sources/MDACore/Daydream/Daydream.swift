@@ -217,8 +217,9 @@ public enum Daydream {
                 INSERT INTO daydream_runs (id, day, trigger, scope_start, scope_end, started_at, status, current_step)
                 VALUES (?,?,?,?,?,?,'running',?)
                 """, arguments: [runID, day, trigger, from, to, now.unix, DaydreamStep.attribution.rawValue])
+            try DaydreamStepJob.enqueue(db, queue, .init(runID: runID, step: .attribution))
         }
-        try await DaydreamStepJob.enqueue(queue, .init(runID: runID, step: .attribution, chunk: 0))
+        await queue.kick()
         return runID
     }
 
@@ -292,12 +293,16 @@ public enum Daydream {
         return f.string(from: Date(timeIntervalSince1970: t))
     }
 
-    /// The day's subtitle lines, recomputed from raw segments + screenshot OCR (only closed segments).
-    static func dayLines(_ db: Database, from: Double, to: Double) throws -> [SubtitleBatcher.Line] {
-        let segs = try SegmentRow.fetchAll(db, sql: """
+    static func daySegments(_ db: Database, from: Double, to: Double) throws -> [SegmentRow] {
+        try SegmentRow.fetchAll(db, sql: """
             SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
             FROM activity_segments WHERE start_at >= ? AND start_at < ? AND end_at <= ? ORDER BY start_at
             """, arguments: [from, to, to])
+    }
+
+    /// The day's subtitle lines, recomputed from raw segments + screenshot OCR (only closed segments).
+    static func dayLines(_ db: Database, from: Double, to: Double) throws -> [SubtitleBatcher.Line] {
+        let segs = try daySegments(db, from: from, to: to)
         guard !segs.isEmpty else { return [] }
         let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at < ? ORDER BY s.captured_at",
                                          arguments: [from, to])

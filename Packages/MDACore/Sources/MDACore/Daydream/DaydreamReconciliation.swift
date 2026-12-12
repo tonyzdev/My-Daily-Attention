@@ -4,7 +4,7 @@ import GRDB
 extension DaydreamStepJob {
     // MARK: attribution
 
-    func attribution(_ p: Payload, run: Run, jobID: Int64) async throws -> (String, [String], String) {
+    func attribution(_ p: Payload, run: Run, jobID: Int64) async throws -> String {
         let (all, spheres, facts) = try await db.writer.read { db in
             (try Daydream.dayLines(db, from: run.d0, to: run.end),
              try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status IN ('active','shelved','proposed') ORDER BY created_at"),
@@ -13,7 +13,9 @@ extension DaydreamStepJob {
         let parts = max(1, (all.count + Daydream.chunkLines - 1) / Daydream.chunkLines)
         let lo = p.chunk * Daydream.chunkLines
         guard lo < all.count else {
-            return (try JSON.string(AttributionStepOutput(part: p.chunk + 1, parts: parts, lines: 0, runs: 0)), [], "no lines")
+            return try await commit(run) { _ in
+                (try JSON.string(AttributionStepOutput(part: p.chunk + 1, parts: parts, lines: 0, runs: 0)), [], "no lines")
+            }
         }
         let lines = all[lo..<min(lo + Daydream.chunkLines, all.count)].enumerated().map { i, l in
             SubtitleBatcher.Line(i: i, start: l.start, end: l.end, text: l.text, segmentIDs: l.segmentIDs, record: l.record)
@@ -29,20 +31,22 @@ extension DaydreamStepJob {
             previous: previous, hints: hints, profile: facts,
             secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: lines.map(\.end).max()!)).promptBlock(.brief) })
         let result = try await runner.run(DaydreamAttribution(part: p.chunk + 1, parts: parts), input, jobID: jobID)
-        let n = try await SubtitleAttributionJob.apply(result.output, callID: result.callID, batchID: batchID, lines: lines,
-                                                       range: (lines[0].start, lines.map(\.end).max()!), spheres: spheres,
-                                                       producer: .daydream, promptVersion: DaydreamAttribution.promptVersion, db: db)
-        let out = AttributionStepOutput(part: p.chunk + 1, parts: parts, lines: lines.count, runs: n)
-        return (try JSON.string(out), [result.callID], "part \(p.chunk + 1)/\(parts): \(lines.count) lines → \(n) runs")
+        return try await commit(run) { db in
+            let n = try SubtitleAttributionJob.apply(result.output, callID: result.callID, batchID: batchID, lines: lines,
+                                                           range: (lines[0].start, lines.map(\.end).max()!), spheres: spheres,
+                                                           producer: .daydream, promptVersion: DaydreamAttribution.promptVersion, db: db)
+            let out = AttributionStepOutput(part: p.chunk + 1, parts: parts, lines: lines.count, runs: n)
+            return (try JSON.string(out), [result.callID], "part \(p.chunk + 1)/\(parts): \(lines.count) lines → \(n) runs")
+        }
     }
 
     // MARK: reconcile (local)
 
-    func reconcile(run: Run) async throws -> Reconciliation {
+    func reconcile(run: Run) async throws -> String {
         let d0 = run.d0, d1 = run.end
-        let r = try await db.writer.write { db -> Reconciliation in
+        return try await commit(run) { db in
             let snap = try TodayReader.timeline(db, now: Date(timeIntervalSince1970: d1 - 1), period: run.period)
-            let spheres = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0) })
+            let spheres = Dictionary(uniqueKeysWithValues: snap.allSpheres.map { ($0.id, $0) })
             func name(_ sid: String?) -> String { sid == Leisure.id ? Leisure.name : sid.flatMap { spheres[$0]?.name } ?? "未归线" }
             let rows = snap.perSphere.map { sid, s in
                 ReconRow(sphere_id: sid, name: name(sid), status: sid == Leisure.id ? "leisure" : spheres[sid]?.status.rawValue ?? "?",
@@ -110,8 +114,7 @@ extension DaydreamStepJob {
             try stat(nil, "longest_run_seconds", snap.stats.longestRunSeconds)
             try stat(nil, "switches", Double(snap.stats.switches))
             try stat(nil, "unattributed_seconds", unattributed)
-            return rec
+            return (try JSON.string(rec), [], "\(rec.rows.count) spheres, \(rec.at_computer_min) min")
         }
-        return r
     }
 }
