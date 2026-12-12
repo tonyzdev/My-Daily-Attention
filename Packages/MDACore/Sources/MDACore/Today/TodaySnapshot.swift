@@ -479,7 +479,8 @@ public enum TodayReader {
     /// `a` minus the union of `cover`.
     public static func subtract(_ a: Interval, _ cover: [Interval]) -> [Interval] {
         var parts = [a]
-        for c in cover {
+        for c in cover where c.end > a.start && c.start < a.end {
+            if parts.isEmpty { break }
             parts = parts.flatMap { p -> [Interval] in
                 if c.end <= p.start || c.start >= p.end { return [p] }
                 var out: [Interval] = []
@@ -496,7 +497,10 @@ public enum TodayReader {
     }
     /// A line claim the user confirmed (认领) ranks above every other ai_quick pass, however much newer (a later
     /// keyframe or subtitle batch can't take the time back), and above daydream. Direct edits still win.
-    static func rank(_ d: DerivRow) -> Double { Double(precedence(d.producer)) + (d.coversRunsOnly && d.producer == "ai_quick" ? 1.5 : 0) }
+    static func rank(_ d: DerivRow) -> Double {
+        if d.producer == CodexReplay.source { return 2.25 } // below claims and direct edits
+        return Double(precedence(d.producer)) + (d.coversRunsOnly && d.producer == "ai_quick" ? 1.5 : 0)
+    }
 
     public struct RunRow: Sendable, Equatable, Codable {
         public var id: String
@@ -588,9 +592,12 @@ public enum TodayReader {
             WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ? AND \(LineClaims.inEffectSQL("derivations"))
               AND NOT EXISTS (SELECT 1 FROM undone_corrections WHERE batch=derivations.note)
             """, arguments: [to, from]).map {
-                DerivRow(id: $0["id"], producer: $0["producer"], createdAt: $0["created_at"],
-                         scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"],
-                         coversRunsOnly: ($0["note"] as String?)?.hasPrefix(LineClaims.notePrefix) ?? false)
+                let note: String? = $0["note"]
+                let producer: String = $0["producer"]
+                let workspace = producer == "rule" && note == CodexReplay.version
+                return DerivRow(id: $0["id"], producer: workspace ? CodexReplay.source : producer, createdAt: $0["created_at"],
+                                scopeStart: $0["scope_start"], scopeEnd: $0["scope_end"],
+                                coversRunsOnly: workspace || note?.hasPrefix(LineClaims.notePrefix) == true)
             }
         guard !derivs.isEmpty else { return ([], []) }
         let marks = databaseQuestionMarks(count: derivs.count)

@@ -306,6 +306,6 @@ public enum Daydream {
         guard !segs.isEmpty else { return [] }
         let shots = try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.captured_at >= ? AND s.captured_at < ? ORDER BY s.captured_at",
                                          arguments: [from, to])
-        return SubtitleBatcher.lines(segs, shots: shots)
+        return try SubtitleBatcher.lines(CodexReplay.annotated(db, segs), shots: shots)
     }
 }

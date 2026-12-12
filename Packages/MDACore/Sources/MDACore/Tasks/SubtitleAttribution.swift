@@ -7,7 +7,7 @@ import Synchronization
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v10"
+    public static let promptVersion = "subtitle_attribution.v11"
     public static let tier = LLMTier.fast
 
     public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
@@ -74,6 +74,7 @@ public struct SubtitleAttribution: LLMTask {
 
         固定判定原则（不要自行放宽或收紧）：
         1. 切分：按 line 顺序把全部字幕（0 到 \(input.lineCount - 1)）切成若干连续段，每个 line 恰好属于一段，段与段首尾相接、不重叠、不遗漏。
+        - Codex 前台活动有 codex_sphere_id 时按这条工作线单独归类。不同工作区可能使用完全相同的标题，不可仅凭同名继承归属。没有工作区证据时结合内容判断，不能把后台 Agent 运行算作用户投入。
         2. 归线：同一条工作线内部的 App/窗口切换（比如在编辑器和 PDF 之间来回）不切段。只有当内容明显属于另一条线时才切段。
         3. 离开：type=away 的 line 单独成段，kind=away；不足 2 分钟的离开如果前后是同一条线，可以并入该线，不算断开。
         4. 切换（is_switch=true）：这一段的工作线与前一段工作线不同，并且这一段持续至少 1 分钟。不足 1 分钟、随后又回到原线的"瞥一眼"（看消息、查一下）并入原线，不算切换。每批第一段要和"上一批结尾"比较。离开后回到同一条线不算切换。
@@ -188,8 +189,8 @@ public struct SubtitleAttributionJob: JobHandler {
     static func apply(_ out: SubtitleAttribution.Output, callID: String?, batchID: String, lines: [SubtitleBatcher.Line],
                       range: (Double, Double), spheres: [Sphere], producer: Derivation.Producer, promptVersion: String,
                       db: Database) throws -> Int {
-        let runs = normalize(out.runs, lineCount: lines.count)
         let valid = Set(spheres.map(\.id))
+        let runs = splitByWorkspace(normalize(out.runs, lineCount: lines.count), lines: lines, valid: valid)
         let now = Date()
         let d = Derivation(kind: "attribution", producer: producer, promptVersion: promptVersion, llmCallId: callID,
                            scopeStart: range.0, scopeEnd: range.1, note: "batch:\(batchID)")
@@ -216,6 +217,39 @@ public struct SubtitleAttributionJob: JobHandler {
                                  try JSON.string(ls.flatMap(\.segmentIDs))])
         }
         return runs.count
+    }
+
+    /// The model can return a single unclear run spanning multiple projects.
+    /// Split at actual foreground boundaries before either quick or nightly persistence.
+    static func splitByWorkspace(_ runs: [SubtitleAttribution.Run], lines: [SubtitleBatcher.Line],
+                                 valid: Set<String>) -> [SubtitleAttribution.Run] {
+        func workspace(_ index: Int) -> String? {
+            guard let activity = lines[index].record?.activity, activity.bundle_id == CodexWorkspace.bundle,
+                  let id = activity.codex_sphere_id, valid.contains(id) else { return nil }
+            return id
+        }
+        var result: [SubtitleAttribution.Run] = []
+        for original in runs {
+            var first = original.first_line
+            while first <= original.last_line {
+                let id = workspace(first)
+                var last = first
+                while last < original.last_line && workspace(last + 1) == id { last += 1 }
+                var part = original
+                part.first_line = first
+                part.last_line = last
+                if first != original.first_line { part.is_switch = false }
+                if let id {
+                    if part.sphere_id != id || part.kind != "work" { part.label = "Codex 工作区" }
+                    part.sphere_id = id
+                    part.kind = "work"
+                    part.proposed_sphere_name = nil
+                }
+                result.append(part)
+                first = last + 1
+            }
+        }
+        return result
     }
 
     /// Make runs cover 0..<lineCount exactly, in order, without overlap (gaps become "unclear").
@@ -297,6 +331,8 @@ public enum RuleAttribution {
                 found += 1
                 let event: String? = row[4]
                 guard event != "idle", event != "locked", let a = assignment[row[0] as String] else { continue }
+                // A Codex thread title is not a project identity, even after many identical guesses.
+                if (row[1] as String?) == CodexWorkspace.bundle { continue }
                 let key = SegmentRow.attributionKey(bundle: row[1], title: row[2], url: row[3])
                 seen[key, default: [:]][a.sphere, default: []].insert(a.run)
             }
@@ -329,7 +365,7 @@ public enum RuleAttribution {
         let map = try keyMap(db, since: from - 7 * 86_400, cache: cache)
         var out: [TodayReader.RunRow] = []
         for s in segs {
-            let sid = s.isAway ? nil : map[s.key]
+            let sid = s.isAway ? nil : (s.codexSphere ?? map[s.key])
             let label = s.isAway ? "away" : (sid == nil ? "未归线（待 AI）" : "规则")
             let a = max(s.start_at, from), b = min(s.end_at, to)
             guard b > a else { continue }

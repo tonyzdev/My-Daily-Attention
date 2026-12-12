@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class ProjectDesk {
-    private let monitor = AgentMonitor()
+    private var monitor: AgentMonitor?
     private var panel: NSPanel?
     private var revision = 0
     var selected: String?
@@ -44,7 +44,7 @@ final class ProjectDesk {
         revision += 1
         events = []
         hint = nil
-        Task { _ = await monitor.scan(folders: [], now: Date()) }
+        Task { [monitor] in _ = await monitor?.scan(folders: [], now: Date()) }
     }
 
     func refresh(_ model: AppModel, snap: TodaySnapshot) async {
@@ -56,7 +56,8 @@ final class ProjectDesk {
             guard revision == ticket else { return }
             bindings = folders
             if model.recordingPaused || model.isDemo { pause(); return }
-            let recent = await monitor.scan(folders: Set(folders.keys), now: snap.now)
+            monitor = core.agents
+            let recent = await core.agents.scan(folders: Set(folders.keys), now: snap.now)
             guard revision == ticket else { return }
             let list = recent.sorted { $0.time > $1.time }
             if events != list { events = list; reload += 1 }
@@ -86,7 +87,7 @@ final class ProjectDesk {
         chooser.canChooseDirectories = true
         chooser.canChooseFiles = false
         chooser.allowsMultipleSelection = true
-        chooser.message = "选择 Agent 实际使用的项目目录。仅在本机读取匹配会话的状态和回复摘录，不会向 Agent 发送指令。"
+        chooser.message = "选择 Agent 实际使用的项目目录。用于查看 Agent 动态，并为前台 Codex 活动匹配工作线。不会向 Agent 发送指令。"
         chooser.prompt = "关联目录"
         guard chooser.runModal() == .OK else { return }
         let paths = chooser.urls.map { $0.standardizedFileURL.path }

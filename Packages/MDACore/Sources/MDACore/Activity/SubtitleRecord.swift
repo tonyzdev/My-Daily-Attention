@@ -19,6 +19,8 @@ public struct SubtitleRecord: Sendable, Equatable, Codable {
         public var bundle_id: String?
         public var seconds: Int?
         public var window_title: String?
+        /// An existing work line ID, never a local folder path or session identifier.
+        public var codex_sphere_id: String?
         public var claude_code: ClaudeCode?
         public var lark: Lark?
         public var web: Web?
@@ -89,7 +91,10 @@ public struct SubtitleRecord: Sendable, Equatable, Codable {
         let title = s.window_title.flatMap { $0.isEmpty || $0 == s.app_name ? nil : $0 }
         let ws = SubtitleBatcher.extraValue(s, "workspace")
         let isLark = (s.app_bundle_id ?? "").localizedCaseInsensitiveContains("lark") || (s.app_bundle_id ?? "").localizedCaseInsensitiveContains("feishu")
-        if let session = ClaudeSessionIndex.sessionTitle(fromWindowTitle: title) {
+        if s.app_bundle_id == CodexWorkspace.bundle {
+            a.window_title = title.map { SubtitleBatcher.trim($0, 300) }
+            a.codex_sphere_id = s.codexSphere
+        } else if let session = ClaudeSessionIndex.sessionTitle(fromWindowTitle: title) {
             a.claude_code = ClaudeCode(session_title: session, workspace: ws)
         } else if isLark, let t = title {
             a.lark = t.hasPrefix("会话：") ? Lark(chat: String(t.dropFirst(3))) : (t == "Lark" ? nil : Lark(module: t))
