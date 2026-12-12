@@ -36,6 +36,7 @@ public actor JobQueue {
     private var handlers: [String: any JobHandler] = [:]
     private var worker: Task<Void, Never>?
     private var kicked = false
+    private var idleSleep: Task<Void, Error>?
     private let settings: SettingsStore
     private let clock: @Sendable () -> Date
     public private(set) var currentJobID: Int64?
@@ -66,7 +67,7 @@ public actor JobQueue {
                 """, arguments: [kind, priority.rawValue, payload, maxAttempts, (notBefore ?? now).unix, dedupeKey, needsLLM, now.unix])
             return db.lastInsertedRowID
         }
-        kicked = true
+        kick()
         return id
     }
 
@@ -151,7 +152,7 @@ public actor JobQueue {
                            arguments: [now, Self.waitingMark(backend)])
             return db.changesCount
         }
-        kicked = true
+        kick()
         return n
     }
 
@@ -172,18 +173,34 @@ public actor JobQueue {
                 guard let self else { return }
                 let ran = (try? await self.runOnce()) ?? nil
                 if ran != nil { continue }
-                // Idle: wait up to idlePoll, waking early when kicked.
-                var waited = 0.0
-                while waited < idlePoll, !Task.isCancelled, await !self.consumeKick() {
-                    try? await Task.sleep(for: .milliseconds(250)); waited += 0.25
-                }
+                await self.waitForWork(seconds: idlePoll)
             }
         }
     }
 
-    private func consumeKick() -> Bool { defer { kicked = false }; return kicked }
+    // A kick during the database read must also wake us. Arm the timer and
+    // consume the flag on this actor, with no suspension between those steps.
+    private func waitForWork(seconds: TimeInterval) async {
+        guard !Task.isCancelled else { return }
+        if kicked { kicked = false; return }
+        let sleep = Task { try await Task.sleep(for: .seconds(seconds)) }
+        idleSleep = sleep
+        _ = await sleep.result
+        guard !Task.isCancelled else { return }
+        idleSleep = nil
+        kicked = false
+    }
 
-    public func kick() { kicked = true }
+    public func kick() {
+        kicked = true
+        idleSleep?.cancel()
+    }
 
-    public func stop() { worker?.cancel(); worker = nil }
+    public func stop() {
+        worker?.cancel()
+        worker = nil
+        idleSleep?.cancel()
+        idleSleep = nil
+        kicked = false
+    }
 }

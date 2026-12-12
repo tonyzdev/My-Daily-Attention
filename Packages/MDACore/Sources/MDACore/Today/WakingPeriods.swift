@@ -212,9 +212,12 @@ public enum WakingPeriods {
 
     /// Presence stretches (non-away segments) from `from` on.
     static func presence(_ db: Database, from: Double) throws -> [(Double, Double)] {
-        try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchCursor(db, sql: """
             SELECT start_at, end_at FROM activity_segments WHERE end_at > ? AND event NOT IN ('idle','locked') ORDER BY start_at
-            """, arguments: [from]).map { ($0["start_at"], $0["end_at"]) }
+            """, arguments: [from])
+        var result: [(Double, Double)] = []
+        while let row = try rows.next() { result.append((row[0], row[1])) }
+        return result
     }
 
     /// Where the record stops (latest segment end), the default "now" for the live part.
@@ -241,7 +244,10 @@ public enum WakingPeriods {
     public static func period(_ db: Database, for t: Date, now: Date? = nil) throws -> DayPeriod {
         guard try mode(db) == .waking else { return .calendar(for: t) }
         let n = max(now?.unix ?? t.unix, t.unix, try horizon(db) ?? 0)
-        let ps = try all(db, now: n)
+        return period(for: t, in: try all(db, now: n))
+    }
+
+    static func period(for t: Date, in ps: [DayPeriod]) -> DayPeriod {
         if let p = ps.last(where: { $0.start <= t }), p.contains(t) { return p }
         if let first = ps.first, t < first.start {
             // Before the first record: calendar days, cut where the record starts.
@@ -289,11 +295,15 @@ public enum WakingPeriods {
     /// length), else 24 h after the wake — but never before `now`. Reading to `upper` (36 h) would pull the next
     /// period's plan into this one.
     public static func planEnd(_ db: Database, _ p: DayPeriod, now: Date) throws -> Date {
+        try planEnd(db, p, now: now, periods: nil)
+    }
+
+    static func planEnd(_ db: Database, _ p: DayPeriod, now: Date, periods: [DayPeriod]?) throws -> Date {
         if let e = p.end { return e }
         let expected: Date
         if let s = p.sleepStart { expected = s }
         else if p.isCalendar { expected = p.upper }
-        else if let a = medianAwake(try all(db, now: max(now.unix, try horizon(db) ?? 0))) { expected = p.start.addingTimeInterval(a) }
+        else if let a = medianAwake(try periods ?? all(db, now: max(now.unix, try horizon(db) ?? 0))) { expected = p.start.addingTimeInterval(a) }
         else { expected = p.start.addingTimeInterval(24 * 3600) }
         return min(p.upper, max(now, expected))
     }

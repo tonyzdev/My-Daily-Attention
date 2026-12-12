@@ -114,19 +114,24 @@ enum Fmt {
     static func minutes(_ s: Double) -> String { "\(Int((s / 60).rounded()))m" }
 
     static let bj = TimeZone(identifier: "Asia/Shanghai")!
-    static func hm(_ d: Date) -> String { format(d, "HH:mm") }
-    static func dateBar(_ d: Date) -> String { format(d, "MM/dd EEE") }
-    static func md(_ d: Date) -> String { format(d, "MM/dd") }
+    static func hm(_ d: Date) -> String { time.string(from: d) }
+    static func dateBar(_ d: Date) -> String { weekday.string(from: d) }
+    static func md(_ d: Date) -> String { monthDay.string(from: d) }
     /// "15:00" today, "明天 15:00", otherwise "12/09 15:00".
     static func when(_ d: Date, now: Date) -> String {
-        let day = format(d, "yyyy-MM-dd")
-        if day == format(now, "yyyy-MM-dd") { return hm(d) }
-        if day == format(now.addingTimeInterval(86_400), "yyyy-MM-dd") { return "明天 " + hm(d) }
-        return format(d, "MM/dd HH:mm")
+        let day = date.string(from: d)
+        if day == date.string(from: now) { return hm(d) }
+        if day == date.string(from: now.addingTimeInterval(86_400)) { return "明天 " + hm(d) }
+        return dateTime.string(from: d)
     }
-    private static func format(_ d: Date, _ f: String) -> String {
+    private static func formatter(_ pattern: String) -> DateFormatter {
         let df = DateFormatter()
-        df.locale = Locale(identifier: "zh_CN"); df.timeZone = bj; df.dateFormat = f
-        return df.string(from: d)
+        df.locale = Locale(identifier: "zh_CN"); df.timeZone = bj; df.dateFormat = pattern
+        return df
     }
+    private static let time = formatter("HH:mm")
+    private static let weekday = formatter("MM/dd EEE")
+    private static let monthDay = formatter("MM/dd")
+    private static let date = formatter("yyyy-MM-dd")
+    private static let dateTime = formatter("MM/dd HH:mm")
 }

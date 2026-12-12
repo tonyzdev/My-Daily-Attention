@@ -68,7 +68,7 @@ public struct InboxStore: Sendable {
     public func dueReminders(now: Date) throws -> [Due] {
         try db.writer.write { db in
             var out: [Due] = []
-            for (r, d) in try ReminderPolicy.evaluate(db, now: now) {
+            for (r, d) in try ReminderPolicy.evaluate(db, now: now, cache: self.db.attributionCache) {
                 var held: String? = nil
                 switch d {
                 case .wait: break

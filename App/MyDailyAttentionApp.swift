@@ -124,6 +124,8 @@ final class AppModel {
     private var clockOffset: TimeInterval = 0
     private var forceExpanded = false
     private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+    @ObservationIgnored private var needsRefresh = false
 
     var snapshot: TodaySnapshot?
     private let notifier = ReminderNotifier()
@@ -379,7 +381,9 @@ final class AppModel {
         guard let core else { return }
         let t = now()
         let (run, rep, period) = (try? await core.db.writer.read { db in
-            (try Daydream.latestRun(db), try Daydream.latestReport(db), try TodayReader.period(db, for: t, now: t))
+            let report = try Daydream.latestReport(db)
+            let period = report != nil && report?.shownAt == nil ? try TodayReader.period(db, for: t, now: t) : nil
+            return (try Daydream.latestRun(db), report, period)
         }) ?? (nil, nil, nil)
         if run != daydream {
             if let r = run, r.status != daydream?.status || r.step != daydream?.step {
@@ -699,17 +703,33 @@ final class AppModel {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 let busy = await MainActor.run { (self?.snapshot?.untidied ?? 0) > 0 }
-                try? await Task.sleep(for: .seconds(busy ? 3 : 15))
+                do { try await Task.sleep(for: .seconds(busy ? 3 : 15)) } catch { return }
                 await self?.refresh()
             }
         }
     }
 
+    /// A paste burst or wake can request several refreshes while an earlier
+    /// read is suspended. Run one trailing read so the newest edit always wins.
     func refresh() async {
+        needsRefresh = true
+        if let refreshing { await refreshing.value; return }
+        let work = Task {
+            while needsRefresh {
+                needsRefresh = false
+                await refreshOnce()
+            }
+            refreshing = nil
+        }
+        refreshing = work
+        await work.value
+    }
+
+    private func refreshOnce() async {
         guard let core else { return }
         let t = now()
         do {
-            var s = try await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
+            var s = try await core.db.todaySnapshot(now: t)
             if isDemo, showBand { s.band = DemoSeed.band() }
             if s != snapshot { announceSaidDone(old: snapshot, new: s); snapshot = s }
         } catch {
@@ -720,13 +740,12 @@ final class AppModel {
                 guard let first = try Double.fetchOne(db, sql: "SELECT min(start_at) FROM activity_segments") else { return try TodayReader.period(db, for: t).start }
                 return try TodayReader.period(db, for: Date(timeIntervalSince1970: first)).start
             }
-            if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
+            let offset = viewOffset
+            if offset != 0, let s = await loadDay(offset), viewOffset == offset, s != viewSnapshot { viewSnapshot = s }
         }
         await refreshNeighborDays()
         if !isDemo {
-            await notifier.sync(InboxStore(core.db), now: t)
-            // Notifications off: the widget shows what the policy lets out now.
-            let due = notifier.authorized == true ? [] : ((try? InboxStore(core.db).dueReminders(now: t)) ?? []).map(\.id)
+            let due = await notifier.sync(InboxStore(core.db), now: t)
             if due != dueReminderIDs { dueReminderIDs = due }
         }
         await refreshDaydream()
@@ -742,18 +761,7 @@ final class AppModel {
         guard let core else { return }
         let t = now()
         secretarySummary = try? await core.db.writer.read { try SecretaryState.compute($0, now: t).summary }
-        counts = (try? await core.db.writer.read { db in
-            let d0 = try TodayReader.period(db, for: t).start.timeIntervalSince1970
-            var c: [String: Int] = [:]
-            c["llm_calls_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
-            c["llm_codex_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ? AND backend = 'codex-cli'", arguments: [d0]) ?? 0
-            c["llm_deepseek_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ? AND backend = 'deepseek'", arguments: [d0]) ?? 0
-            c["images_today"] = try Int.fetchOne(db, sql: "SELECT COALESCE(sum(image_count),0) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
-            c["jobs_queued"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0
-            c["shots_kept"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NULL", arguments: [d0]) ?? 0
-            c["shots_dup"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NOT NULL", arguments: [d0]) ?? 0
-            return c
-        }) ?? [:]
+        counts = (try? await core.db.menuCounts(now: t)) ?? [:]
         codexPausedUntil = core.gate.choice == .codex ? core.gate.pausedUntil(core.backend.name) : nil
     }
 
