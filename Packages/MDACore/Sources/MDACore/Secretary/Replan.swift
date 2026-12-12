@@ -230,8 +230,9 @@ public struct Replan: LLMTask {
     }
 
     static func prepare(_ db: Database, now: Date, reason: String) throws -> Prepared {
-        let state = try SecretaryState.compute(db, now: now)
-        let snap = try TodayReader.snapshot(db, now: now, period: state.period)
+        let period = try TodayReader.period(db, for: now, now: now)
+        let snap = try TodayReader.snapshot(db, now: now, period: period)
+        let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let t0 = TodayReader.dayStart(for: now).unix
         let n = now.unix
         let horizon = state.expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(state.period.start.unix + 16 * 3600, n + 2 * 3600)
