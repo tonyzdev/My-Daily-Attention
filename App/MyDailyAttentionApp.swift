@@ -176,7 +176,7 @@ final class AppModel {
         if screenshotter == nil {
             screenshotter = Screenshotter(pipeline: core.screenshots) { [weak self] in
                 let s = self?.recorder?.lastSample
-                return (s?.tabTitle == "（无痕窗口）", s?.url)
+                return (self?.recorder?.reading, s?.tabTitle == "（无痕窗口）", s?.url)
             }
             hotKey.register { AppModel.shared.recordingPaused.toggle(); SelfTest.log("hotkey paused=\(AppModel.shared.recordingPaused)") }
         }
