@@ -224,8 +224,7 @@ struct ClaimRow: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Text("之前 \(Fmt.hm(suggestion.start))–\(Fmt.hm(suggestion.end)) 在\(suggestion.mainPlace)\(places > 1 ? " 等 \(places) 处" : "")")
                                 .font(Theme.font(.body)).foregroundStyle(Theme.ink).lineLimit(1)
-                            (Text("可能属于这条线 · 共 ") + Text(Fmt.minutes(suggestion.totalSeconds)).foregroundStyle(Theme.ink)
-                             + Text(" · \(suggestion.items.count) 段"))
+                            Text("可能属于这条线 · 共 \(Text(Fmt.minutes(suggestion.totalSeconds)).foregroundStyle(Theme.ink)) · \(suggestion.items.count) 段")
                                 .lineLimit(1)
                         }
                     }

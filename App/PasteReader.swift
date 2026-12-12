@@ -1,3 +1,4 @@
+import Synchronization
 import AppKit
 import MDACore
 import UniformTypeIdentifiers
@@ -27,9 +28,10 @@ enum PasteReader {
     /// Drop: collect asynchronously from item providers, then hand back once.
     static func items(from providers: [NSItemProvider], done: @escaping @Sendable ([InboxItem]) -> Void) {
         let group = DispatchGroup()
-        let lock = NSLock()
-        nonisolated(unsafe) var results: [(Int, InboxItem)] = []
-        func add(_ i: Int, _ item: InboxItem) { lock.lock(); results.append((i, item)); lock.unlock() }
+        let results = Mutex<[(Int, InboxItem)]>([])
+        @Sendable func add(_ i: Int, _ item: InboxItem) {
+            results.withLock { $0.append((i, item)) }
+        }
         for (i, p) in providers.enumerated() {
             group.enter()
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -45,6 +47,6 @@ enum PasteReader {
                 _ = p.loadObject(ofClass: String.self) { s, _ in if let s { add(i, .text(s)) }; group.leave() }
             }
         }
-        group.notify(queue: .main) { done(results.sorted { $0.0 < $1.0 }.map(\.1)) }
+        group.notify(queue: .main) { done(results.withLock { $0 }.sorted { $0.0 < $1.0 }.map(\.1)) }
     }
 }

@@ -10,10 +10,10 @@ struct TimelineCanvas: View {
     /// Only today has a "now" arrow; past days draw the white line to the end of the day.
     var isToday = true
 
-    static let startHour = 0.0, bandStart = 6.0, bandEnd = 24.0
-    static let hourHeight: CGFloat = 40
+    nonisolated static let startHour = 0.0, bandStart = 6.0, bandEnd = 24.0
+    nonisolated static let hourHeight: CGFloat = 40
     /// Space above the first tick and below the last so they and their labels aren't clipped by the edges.
-    static let inset: CGFloat = 12
+    nonisolated static let inset: CGFloat = 12
     /// Axis length in hours: the period as long as it was (a closed one), at least 24 h while it goes on, and
     /// always past the last block; even, 12–36.
     static func hours(_ snap: TodaySnapshot) -> Double {
@@ -26,7 +26,7 @@ struct TimelineCanvas: View {
         return min(max((h / 2).rounded(.up) * 2, 12), 36)
     }
     static func height(_ snap: TodaySnapshot) -> CGFloat { CGFloat(hours(snap) - startHour) * hourHeight + 2 * inset }
-    static func y(hour: Double) -> CGFloat { inset + CGFloat(hour - startHour) * hourHeight }
+    nonisolated static func y(hour: Double) -> CGFloat { inset + CGFloat(hour - startHour) * hourHeight }
     /// Top of the axis: the day's start rounded down to the hour (midnight for a calendar day; the wake hour for a
     /// waking period, so a period that crosses midnight stays on one axis).
     static func origin(_ snap: TodaySnapshot) -> Date {
@@ -50,7 +50,7 @@ struct TimelineCanvas: View {
     static let planX: CGFloat = 48, planW: CGFloat = 44
     static let actX: CGFloat = 96, actW: CGFloat = 32
     /// A plan block at least this tall shows its line's first two characters.
-    static let labelMinHeight: CGFloat = 20
+    nonisolated static let labelMinHeight: CGFloat = 20
     static let curveW: CGFloat = 44
 
     var body: some View {
@@ -177,7 +177,7 @@ struct TimelineCanvas: View {
                 let estimated = group.allSatisfy(\.estimated)
                 let c = Self.markerColor.opacity(group.allSatisfy(\.sent) ? 0.5 : 1)
                 let label = group.count > 1 ? String(group[0].text.prefix(3)) + " +\(group.count - 1)" : (m.estimated ? "≈" : "") + String(m.text.prefix(4))
-                let text = Text(Image(systemName: estimated ? "bell" : "bell.fill")) + Text(" " + label)
+                let text = Text("\(Image(systemName: estimated ? "bell" : "bell.fill")) \(label)")
                 let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(estimated ? Theme.ink.opacity(0.75) : Theme.ink))
                 let sz = resolved.measure(in: CGSize(width: Self.planW + Self.actW + 8, height: 20))
                 let rect = CGRect(x: Self.planX - 4, y: yy - sz.height - 3, width: sz.width + 8, height: sz.height + 2)
