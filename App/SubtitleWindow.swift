@@ -58,29 +58,29 @@ struct SubtitleView: View {
                 TextField("搜索 App、标题、工作线", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220).font(Theme.font(.body))
                 Toggle("隐藏离开", isOn: $hideAway).toggleStyle(.checkbox).font(Theme.font(.body))
                 Spacer()
-                Text("\(shown.count) 行").font(Theme.num(.caption)).foregroundStyle(.secondary)
+                Text("\(shown.count) 行").font(Theme.num(.caption)).foregroundStyle(Theme.dim)
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.disabled(loading)
             }
             .padding(.horizontal, Space.s3).frame(height: 40)
             Divider()
             if rows.isEmpty {
-                Text(loading ? "读取中…" : "这一天没有记录").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(loading ? "读取中…" : "这一天没有记录").foregroundStyle(Theme.dim).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     List(shown) { r in
                         // Four columns: time range 88 · duration 48 · 4pt colour bar · text.
                         HStack(alignment: .top, spacing: Space.s2) {
-                            Text("\(Self.hm(r.start, rows.first?.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(.secondary)
+                            Text("\(Self.hm(r.start, rows.first?.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(Theme.dim)
                                 .frame(width: Self.timeW, alignment: .leading)
-                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(.tertiary).frame(width: Self.durW, alignment: .trailing)
+                            Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(Theme.faint).frame(width: Self.durW, alignment: .trailing)
                             RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : Theme.sphere(r.colorToken)).frame(width: 4)
                             VStack(alignment: .leading, spacing: Space.s1) {
-                                Text(r.text).font(Theme.font(.body)).foregroundStyle(r.isAway ? .secondary : .primary).textSelection(.enabled)
+                                Text(r.text).font(Theme.font(.body)).foregroundStyle(r.isAway ? Theme.dim : Theme.ink).textSelection(.enabled)
                                 if let n = r.sphereName {
                                     Text(n + sourceLabel(r.source))
                                         .font(Theme.font(.caption)).foregroundStyle(Theme.sphere(r.colorToken))
                                 } else if !r.isAway {
-                                    Text("未归线").font(Theme.font(.caption)).foregroundStyle(.tertiary)
+                                    Text("未归线").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
                                 }
                             }
                         }
@@ -114,7 +114,7 @@ struct SubtitleView: View {
                 }
             }
             Text(editError ?? "右键修正归属或设置应用规则。规则影响所有日期的统计，不影响采集。")
-                .font(Theme.font(.caption)).foregroundStyle(.tertiary).padding(Space.s2)
+                .font(Theme.font(.caption)).foregroundStyle(Theme.faint).padding(Space.s2)
         }
         .frame(minWidth: 560, minHeight: 360)
         .themedPanel()

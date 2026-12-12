@@ -33,7 +33,6 @@ struct TimelineCanvas: View {
         let t = snap.dayStart.timeIntervalSince1970
         return Date(timeIntervalSince1970: (t / 3600).rounded(.down) * 3600)
     }
-    static var markerColor: Color { Theme.sphere("s4") }
     /// Hours from the axis origin to the first Beijing midnight after it, if the axis reaches it.
     static func midnightHour(_ snap: TodaySnapshot) -> Double? {
         let o = origin(snap)
@@ -56,12 +55,8 @@ struct TimelineCanvas: View {
     var body: some View {
         let names = Dictionary((snap.active + snap.dayLines).map { ($0.id, $0.name) } + snap.shelved.map { ($0.id, $0.name) },
                                uniquingKeysWith: { a, _ in a })
-        // Canvas renders outside the view body. Capture the observed palette here so
-        // a live colour edit redraws an otherwise unchanged timeline.
-        let palette = ThemeStore.shared.palette
-        let overrides = ThemeStore.shared.overrides
+        let style = TimelineStyle()
         Canvas { ctx, size in
-            _ = (palette, overrides)
             let W = size.width, H = size.height
             func y(_ hour: Double) -> CGFloat { Self.y(hour: hour) }
             let origin = Self.origin(snap)
@@ -76,7 +71,7 @@ struct TimelineCanvas: View {
                     p.addLine(to: CGPoint(x: W - CGFloat(v) * Self.curveW, y: y(Self.bandStart + Double(i) * (Self.bandEnd - Self.bandStart) / Double(band.count - 1))))
                 }
                 p.addLine(to: CGPoint(x: W, y: H)); p.closeSubpath()
-                ctx.fill(p, with: .color(Theme.accent.opacity(0.14)))
+                ctx.fill(p, with: .color(style.accent.opacity(0.14)))
             }
 
             // Ticks every 2 h. An hour label the now arrow/line would cross is left out (the arrow says the time).
@@ -84,13 +79,13 @@ struct TimelineCanvas: View {
             for h in stride(from: Self.startHour, through: endHour, by: 2) {
                 let yy = y(h)
                 var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
-                ctx.stroke(line, with: .color(Theme.ink.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                ctx.stroke(line, with: .color(style.ink.opacity(0.05)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 if let ny = nowYForLabels, ny > yy - 8, ny < yy + 32 { continue }   // arrow line or the time label above it
                 if h < endHour {
                     // Crossing midnight: the 00:00 tick carries the new date.
                     let clock = Self.clockHour(snap, h)
                     let label = clock == 0 && h > 0 ? Fmt.md(origin.addingTimeInterval(h * 3600)) : String(format: "%02d:00", clock)
-                    ctx.draw(Text(label).font(Theme.num(.caption, clock == 0 && h > 0 ? .semibold : .regular)).foregroundStyle(Theme.faint),
+                    ctx.draw(Text(label).font(Theme.num(.caption, clock == 0 && h > 0 ? .semibold : .regular)).foregroundStyle(style.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
                 }
             }
@@ -99,14 +94,14 @@ struct TimelineCanvas: View {
             if let mh = Self.midnightHour(snap), mh.truncatingRemainder(dividingBy: 2) != 0, mh < endHour {
                 let yy = y(mh)
                 var line = Path(); line.move(to: CGPoint(x: 0, y: yy)); line.addLine(to: CGPoint(x: W, y: yy))
-                ctx.stroke(line, with: .color(Theme.ink.opacity(0.09)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                ctx.stroke(line, with: .color(style.ink.opacity(0.09)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 if !(nowYForLabels.map { $0 > yy - 8 && $0 < yy + 32 } ?? false) {
-                    ctx.draw(Text(Fmt.md(origin.addingTimeInterval(mh * 3600))).font(Theme.num(.caption, .semibold)).foregroundStyle(Theme.faint),
+                    ctx.draw(Text(Fmt.md(origin.addingTimeInterval(mh * 3600))).font(Theme.num(.caption, .semibold)).foregroundStyle(style.faint),
                              at: CGPoint(x: 8, y: yy + 1), anchor: .topLeading)
                 }
             }
 
-            func drawBlock(_ b: TimelineBlock, x: CGFloat, w: CGFloat, radius: CGFloat, opacity: Double) {
+            func drawBlock(_ b: TimelineBlock, x: CGFloat, w: CGFloat, radius: CGFloat) {
                 // A very short run still gets 2 pt to stay visible, but it grows upward from its end, so nothing
                 // is ever drawn past the moment it ended (in particular, below the now line).
                 let bottom = yd(b.end)
@@ -119,13 +114,13 @@ struct TimelineCanvas: View {
                         var stripes = Path()
                         var s = rect.minX - rect.height
                         while s < rect.maxX { stripes.move(to: CGPoint(x: s, y: rect.maxY)); stripes.addLine(to: CGPoint(x: s + rect.height, y: rect.minY)); s += 6 }
-                        l.stroke(stripes, with: .color(Theme.ink.opacity(0.07)), lineWidth: 2.5)
+                        l.stroke(stripes, with: .color(style.awayStripe), lineWidth: 2.5)
                     }
                     return
                 }
                 if b.doneEarly {
                     // Its step was done before the block started: an outline with a tick, the slot is free.
-                    let c = Theme.sphere(b.colorToken)
+                    let c = style.sphere(b.colorToken)
                     ctx.fill(shape, with: .color(c.opacity(0.08)))
                     ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: radius),
                                with: .color(c.opacity(0.55)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
@@ -136,26 +131,34 @@ struct TimelineCanvas: View {
                 }
                 if b.suggested {
                     // The secretary's suggestion (not agreed, not the nightly plan): lighter, dashed, marked 建议.
-                    let c = b.colorToken.map { Theme.sphere($0) } ?? Theme.dim
+                    let c = b.colorToken.map { style.sphere($0) } ?? style.dim
                     ctx.fill(shape, with: .color(c.opacity(0.24)))
                     ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: radius),
-                               with: .color(Theme.ink.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                               with: .color(style.ink.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
                     if rect.height >= 14 {
-                        ctx.draw(Text("建议").font(Theme.font(.caption)).foregroundStyle(Theme.ink.opacity(0.8)),
+                        ctx.draw(Text("建议").font(Theme.font(.caption)).foregroundStyle(style.ink.opacity(0.8)),
                                  at: CGPoint(x: rect.maxX - 2, y: rect.maxY - 1), anchor: .bottomTrailing)
                     }
+                } else if b.lane == .plan && rect.height >= Self.labelMinHeight {
+                    // Match the card rail without letting a long plan dominate the actual runs.
+                    let c = style.sphere(b.colorToken)
+                    ctx.fill(shape, with: .color(style.planFill(c)))
+                    ctx.drawLayer { layer in
+                        layer.clip(to: shape)
+                        layer.fill(Path(CGRect(x: x, y: top, width: 3, height: rect.height)), with: .color(c))
+                    }
                 } else {
-                    ctx.fill(shape, with: .color(Theme.sphere(b.colorToken).opacity(opacity)))
+                    ctx.fill(shape, with: .color(style.sphere(b.colorToken).opacity(0.84)))
                 }
-                if b.source == "user" { ctx.stroke(shape, with: .color(Theme.ink.opacity(0.7)), lineWidth: 1) }
+                if b.source == "user" { ctx.stroke(shape, with: .color(style.ink.opacity(0.7)), lineWidth: 1) }
                 // Plan blocks tall enough carry the line's first two characters (11pt); short ones rely on colour.
                 if b.lane == .plan, rect.height >= Self.labelMinHeight, let id = b.sphereId, let name = names[id] {
-                    ctx.draw(Text(String(name.prefix(2))).font(Theme.font(.caption, .semibold)).foregroundStyle(b.suggested ? Theme.ink : Theme.blockText(b.colorToken)),
-                             at: CGPoint(x: rect.minX + Space.s1, y: rect.minY + Space.s1), anchor: .topLeading)
+                    ctx.draw(Text(String(name.prefix(2))).font(Theme.font(.caption, .semibold)).foregroundStyle(style.ink),
+                             at: CGPoint(x: rect.minX + Space.s2, y: rect.minY + Space.s1), anchor: .topLeading)
                 }
             }
-            for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4, opacity: 0.95) }
-            for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2, opacity: 0.8) }
+            for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4) }
+            for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2) }
 
             // Reminders on the plan lane: a tick at their time with a bell and the first characters of the text. One
             // that waits for a state or event sits at its expected time, dashed and marked ≈. Never a block.
@@ -168,20 +171,20 @@ struct TimelineCanvas: View {
             }
             for group in clusters {
                 for m in group {
-                    let c = Self.markerColor.opacity(m.sent ? 0.5 : 1)
+                    let c = style.marker.opacity(m.sent ? 0.5 : 1)
                     var tick = Path(); tick.move(to: CGPoint(x: Self.planX - 6, y: yd(m.at))); tick.addLine(to: CGPoint(x: Self.planX + Self.planW, y: yd(m.at)))
                     ctx.stroke(tick, with: .color(c), style: StrokeStyle(lineWidth: 1.5, dash: m.estimated ? [3, 2] : []))
                 }
                 guard let m = group.last else { continue }
                 let yy = yd(m.at)
                 let estimated = group.allSatisfy(\.estimated)
-                let c = Self.markerColor.opacity(group.allSatisfy(\.sent) ? 0.5 : 1)
+                let c = style.marker.opacity(group.allSatisfy(\.sent) ? 0.5 : 1)
                 let label = group.count > 1 ? String(group[0].text.prefix(3)) + " +\(group.count - 1)" : (m.estimated ? "≈" : "") + String(m.text.prefix(4))
                 let text = Text("\(Image(systemName: estimated ? "bell" : "bell.fill")) \(label)")
-                let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(estimated ? Theme.ink.opacity(0.75) : Theme.ink))
+                let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(estimated ? style.ink.opacity(0.75) : style.ink))
                 let sz = resolved.measure(in: CGSize(width: Self.planW + Self.actW + 8, height: 20))
                 let rect = CGRect(x: Self.planX - 4, y: yy - sz.height - 3, width: sz.width + 8, height: sz.height + 2)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(Theme.glass.opacity(0.95)))
+                ctx.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(style.glass.opacity(0.95)))
                 ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 4), with: .color(c.opacity(0.8)),
                            style: StrokeStyle(lineWidth: 1, dash: estimated ? [2, 2] : []))
                 ctx.draw(resolved, at: CGPoint(x: rect.minX + 4, y: rect.midY), anchor: .leading)
@@ -199,7 +202,7 @@ struct TimelineCanvas: View {
                     if first { p.move(to: pt); first = false } else { p.addLine(to: pt) }
                     t = t.addingTimeInterval(60)
                 }
-                ctx.stroke(p, with: .color(Theme.ink.opacity(0.85)), lineWidth: 1.3)
+                ctx.stroke(p, with: .color(style.ink.opacity(0.85)), lineWidth: 1.3)
             }
 
             // Now arrow (Beijing time), today only.
@@ -207,12 +210,12 @@ struct TimelineCanvas: View {
             let nh = snap.now.timeIntervalSince(origin) / 3600
             let ny = y(min(max(nh, Self.startHour), endHour))
             var nowLine = Path(); nowLine.move(to: CGPoint(x: 0, y: ny)); nowLine.addLine(to: CGPoint(x: W, y: ny))
-            ctx.stroke(nowLine, with: .color(Theme.now), lineWidth: 1.5)
+            ctx.stroke(nowLine, with: .color(style.now), lineWidth: 1.5)
             var tri = Path()
             tri.move(to: CGPoint(x: 0, y: ny - 6)); tri.addLine(to: CGPoint(x: 9, y: ny)); tri.addLine(to: CGPoint(x: 0, y: ny + 6)); tri.closeSubpath()
-            ctx.fill(tri, with: .color(Theme.now))
+            ctx.fill(tri, with: .color(style.now))
             // Time on the left, just above the arrow (the right edge is where the white curve runs).
-            ctx.draw(Text(Fmt.hm(snap.now)).font(Theme.num(.caption, .semibold)).foregroundStyle(Theme.now),
+            ctx.draw(Text(Fmt.hm(snap.now)).font(Theme.num(.caption, .semibold)).foregroundStyle(style.now),
                      at: CGPoint(x: 2, y: ny - 7), anchor: .bottomLeading)
         }
     }

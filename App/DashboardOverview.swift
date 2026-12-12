@@ -36,8 +36,7 @@ struct DashboardOverview: View {
     let navigation: DashboardNavigation
 
     private var paused: Bool { model.recordingPaused || model.aiPaused }
-    private var healthy: Color { Theme.scheme == .light ? Color(red: 0.13, green: 0.46, blue: 0.32) : Color(red: 0.57, green: 0.83, blue: 0.65) }
-    private var tone: Color { model.dashboardIssue != nil || model.counts.isEmpty || model.activity == nil || paused ? Theme.sphere("s7") : healthy }
+    private var tone: Color { model.dashboardIssue != nil || model.counts.isEmpty || model.activity == nil || paused ? Theme.warning : Theme.success }
     private var headline: String {
         if model.dashboardIssue != nil || model.counts.isEmpty || model.activity == nil { return "需要检查" }
         if model.recordingPaused && model.aiPaused { return "记录与 AI 已暂停" }
@@ -72,7 +71,7 @@ struct DashboardOverview: View {
                     .overlay(alignment: .top) { Capsule().frame(height: 30) }
             }
             .frame(height: 54).foregroundStyle(tone).accessibilityHidden(true)
-            Text(headline).font(.system(size: 21, weight: .semibold)).padding(.top, 5)
+            Text(headline).font(Theme.font(.headline, .semibold)).padding(.top, 5)
             TimelineView(.everyMinute) { _ in
                 Text(subtitle).font(.callout).foregroundStyle(Theme.dim)
                     .lineLimit(1).truncationMode(.tail).help(model.lastError ?? subtitle)
@@ -146,7 +145,7 @@ struct DashboardOverview: View {
 
     private func control(_ title: String, paused: Binding<Bool>) -> some View {
         Toggle(title, isOn: Binding(get: { !paused.wrappedValue }, set: { paused.wrappedValue = !$0 }))
-            .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Color(red: 0.32, green: 0.61, blue: 0.47))
+            .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.success)
             .help((paused.wrappedValue ? "恢复" : "暂停") + title)
     }
 
@@ -160,7 +159,7 @@ struct DashboardOverview: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(title).font(Theme.font(.body, .medium))
                         Text(detail).font(Theme.font(.caption)).lineLimit(1)
-                            .foregroundStyle(warning ? Theme.sphere("s7") : Theme.dim)
+                            .foregroundStyle(warning ? Theme.warning : Theme.dim)
                     }
                     Spacer()
                     if warning { Image(systemName: "chevron.right").foregroundStyle(Theme.dim) }
@@ -178,9 +177,9 @@ struct DashboardOverview: View {
     private var phoneRow: some View {
         let relay = model.phone
         let (status, color, detail): (String, Color, String) = switch relay?.state {
-        case .connected: ("已连接", healthy, relay?.lastReceived.map { "上次接收 " + Fmt.when($0, now: model.now()) } ?? "等待接收")
+        case .connected: ("已连接", Theme.success, relay?.lastReceived.map { "上次接收 " + Fmt.when($0, now: model.now()) } ?? "等待接收")
         case .connecting: ("连接中", Theme.dim, "手机中转")
-        case .failing(let why): ("重试中", Theme.sphere("s7"), why)
+        case .failing(let why): ("重试中", Theme.warning, why)
         case .off: ("未设置", Theme.dim, "设置中转地址与口令")
         case nil: ("未启用", Theme.dim, model.isDemo ? "示例模式未连接手机" : "手机服务尚未就绪")
         }

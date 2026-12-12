@@ -50,9 +50,9 @@ struct SphereCardView: View {
                             .onExitCommand { renaming = false }
                             .onChange(of: nameFocused) { _, f in if !f, renaming { commitRename() } }
                             .onAppear { nameFocused = true }
-                        Button { commitRename() } label: { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
-                            .buttonStyle(MiniButton(color: Theme.sphere("s3"))).help("保存（↵）")
-                        Button { renaming = false } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
+                        Button { commitRename() } label: { Image(systemName: "checkmark").font(Theme.font(.caption, .semibold)) }
+                            .buttonStyle(MiniButton(color: Theme.success)).help("保存（↵）")
+                        Button { renaming = false } label: { Image(systemName: "xmark").font(Theme.font(.caption, .semibold)) }
                             .buttonStyle(MiniButton(color: Theme.faint)).help("取消（Esc）")
                     }
                     .onClickOutside { if renaming { commitRename() } }
@@ -68,7 +68,7 @@ struct SphereCardView: View {
                         model.projects.bindings[$0.folder] == card.id && ($0.phase == .decision || $0.phase == .blocked)
                     })?.phase {
                         Text(phase.label).font(Theme.font(.caption))
-                            .foregroundStyle(phase == .blocked ? Theme.now : Theme.sphere("s4")).fixedSize()
+                            .foregroundStyle(phase == .blocked ? Theme.error : Theme.warning).fixedSize()
                     }
                 }
                 if current, let snap = model.snapshot {
@@ -77,13 +77,13 @@ struct SphereCardView: View {
                 }
                 if card.claimedSeconds >= 60 {
                     Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.ink.opacity(0.07)))
+                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.chip))
                         .help("其中 \(Fmt.minutes(card.claimedSeconds)) 是确认这条线后，从今天早些时候认领来的（右键可撤销）")
                 }
                 if card.status != "active" {
                     Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.ink.opacity(0.07)))
+                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.chip))
                 }
                 if isToday, !renaming {
                     Spacer(minLength: 0)
@@ -126,7 +126,7 @@ struct SphereCardView: View {
         .animation(Motion.settle, value: card.actualSeconds)   // the bar grows and the numbers roll as time accrues
         .padding(.leading, WidgetGrid.nameX).padding(.vertical, Space.s1)
         .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight, alignment: .topLeading)
-        .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : current ? c.opacity(0.10) : .clear)
+        .background(dropTarget ? Theme.selection : current ? c.opacity(0.10) : .clear)
         .overlay {
             let shape = RoundedRectangle(cornerRadius: Space.card, style: .continuous)
             shape.fill(c.opacity(menuID != nil ? 0.16 : hovering ? 0.045 : 0))
@@ -164,7 +164,7 @@ struct SphereCardView: View {
 
     private var reorderHandle: some View {
         Image(systemName: "line.3.horizontal")
-            .font(.system(size: 11)).foregroundStyle(Theme.dim)
+            .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
             .opacity(hovering ? 1 : 0)
             .animation(.easeOut(duration: 0.12), value: hovering)
             .frame(width: 24, height: 18).contentShape(Rectangle())
@@ -283,7 +283,7 @@ struct CardNumbers: View {
             Text("估计 ")
             Text(Fmt.hours(card.actualSeconds)).foregroundStyle(Theme.dim)
             if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
-                Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.now).fontWeight(.semibold)
+                Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.warning).fontWeight(.semibold)
             }
         }
         .font(Theme.num(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
@@ -330,7 +330,7 @@ struct DoneStepRow: View {
             Image(systemName: "checkmark.circle.fill").font(Theme.font(.body)).foregroundStyle(color.opacity(0.8))
                 .frame(width: WidgetGrid.icon, height: WidgetGrid.icon)
             Text(step.text).font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
-            Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
+            Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
             if let offer, let onUndo {
                 Spacer(minLength: Space.s2)
                 TimedUndoButton(offer: offer, tint: color, action: onUndo)

@@ -20,7 +20,7 @@ struct FoldLabel: View {
         .font(Theme.font(.caption))
         .foregroundStyle(isOpen ? Theme.ink : (count > 0 ? Theme.dim : Theme.faint))
         .frame(maxWidth: .infinity).frame(height: 24)
-        .background(Capsule().fill(Theme.ink.opacity(isOpen ? 0.1 : 0.04)))
+        .background(Capsule().fill(isOpen ? Theme.selection : Theme.card))
         .modifier(HoverHighlight())
         .contentShape(Capsule())
     }
@@ -35,11 +35,11 @@ enum IntentText {
         let shown = xs.count > 1 ? xs.filter { $0 != .log } : xs
         return shown.prefix(2).map(\.label).joined(separator: "·")
     }
-    static func color(_ raw: [String]) -> Color {
+    @MainActor static func color(_ raw: [String]) -> Color {
         let xs = Set(raw.compactMap(QuickTidy.Intent.init(rawValue:)))
-        if xs.contains(.remind) || xs.contains(.deadline) { return Theme.sphere("s4") }
-        if xs.contains(.todo) { return Theme.sphere("s3") }
-        if xs.contains(.question) || xs.contains(.preference) { return Theme.sphere("s2") }
+        if xs.contains(.remind) || xs.contains(.deadline) { return Theme.warning }
+        if xs.contains(.todo) { return Theme.success }
+        if xs.contains(.question) || xs.contains(.preference) { return Theme.accent }
         return Theme.dim
     }
 }
@@ -55,7 +55,7 @@ struct ShelfRows: View {
             ForEach(snap.shelved) { s in
                 row {
                     Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
-                    if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")) }
+                    if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.warning) }
                     Spacer()
                     if snap.active.count < SphereStore.maxActive {
                         Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
@@ -114,7 +114,7 @@ struct ShelfRows: View {
             ForEach(snap.upcoming) { r in
                 row {
                     Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
-                        .foregroundStyle(r.kind == "deadline" ? Theme.now.opacity(0.85) : Theme.sphere("s4")).fixedSize()
+                        .foregroundStyle(r.kind == "deadline" ? Theme.error : Theme.warning).fixedSize()
                     Text(r.condition ?? Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
                     if let h = r.held { Text(h == "focus" ? "专注中，稍后" : "等你回来").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
                     Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)

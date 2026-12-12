@@ -60,7 +60,7 @@ struct ReportView: View {
                             Block("建议") {
                                 VStack(alignment: .leading, spacing: Space.s2) {
                                     ForEach(Array(r.suggestions.enumerated()), id: \.offset) { _, s in
-                                        Bullet(icon: "lightbulb", color: Theme.sphere("s4"), text: s)
+                                        Bullet(icon: "lightbulb", color: Theme.warning, text: s)
                                     }
                                 }
                             }
@@ -69,7 +69,7 @@ struct ReportView: View {
                             Block("工作线状态", note: "在小组件里回答；不回答就什么都不变") {
                                 VStack(alignment: .leading, spacing: Space.s2) {
                                     ForEach(Array(checks.enumerated()), id: \.offset) { _, c in
-                                        Bullet(icon: "questionmark.circle", color: Theme.sphere("s3"), text: c)
+                                        Bullet(icon: "questionmark.circle", color: Theme.accent, text: c)
                                     }
                                 }
                             }
@@ -111,13 +111,13 @@ struct ReportView: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             if !r.mismatch.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    Text("昨日回顾").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.now)
+                    Text("昨日回顾").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.accent)
                     Text(r.mismatch).font(Theme.font(.title, .medium)).foregroundStyle(Theme.ink)
                         .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, Space.s4).padding([.vertical, .trailing], Space.s3).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.now.opacity(0.08))
-                .overlay(alignment: .leading) { Rectangle().fill(Theme.now).frame(width: 4) }
+                .background(Theme.accent.opacity(0.08))
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.accent).frame(width: 4) }
                 .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
             }
         }
@@ -128,14 +128,14 @@ struct ReportView: View {
             ForEach(Array(r.patterns.enumerated()), id: \.offset) { _, p in
                 VStack(alignment: .leading, spacing: Space.s2) {
                     HStack(spacing: Space.s2) {
-                        Text("可能的规律").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.sphere("s1"))
+                        Text("可能的规律").font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.accent)
                         Tag(text: "第 \(p.occurrences) 次出现")
                     }
                     Text(p.statement).font(Theme.font(.body)).foregroundStyle(Theme.ink)
                         .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
+                .cardSurface()
             }
         }
     }
@@ -160,7 +160,7 @@ struct ReportView: View {
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     HStack(spacing: Space.s2) {
                                         Text(b.sphere).font(Theme.font(.body, .semibold)).foregroundStyle(Theme.ink)
-                                        if b.is_focus { Tag(text: "专注", color: Theme.sphere("s1")) }
+                                        if b.is_focus { Tag(text: "专注", color: Theme.accent) }
                                     }
                                     Text(b.title).font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                                 }
@@ -170,7 +170,7 @@ struct ReportView: View {
                             if i < r.plan.count - 1 { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, Space.s3) }
                         }
                     }
-                    .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
+                    .cardSurface()
                 }
                 if !r.adjustments.isEmpty {
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -190,7 +190,7 @@ struct ReportView: View {
                 Text(q).font(Theme.font(.title, .medium)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 ForEach(answers, id: \.self) { a in
                     HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                        Image(systemName: "checkmark.bubble").foregroundStyle(Theme.sphere("s3"))
+                        Image(systemName: "checkmark.bubble").foregroundStyle(Theme.success)
                         Text(a).foregroundStyle(Theme.dim)
                     }.font(Theme.font(.body))
                 }
@@ -206,7 +206,7 @@ struct ReportView: View {
                 }
             }
             .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
+            .cardSurface()
         }
     }
 
@@ -293,7 +293,7 @@ struct ReportView: View {
                             Text(row.name).foregroundStyle(row.status == "leisure" ? Theme.dim : Theme.ink).lineLimit(1)
                             if let t = Self.tag(row.status) { Tag(text: t) }
                         }
-                        Bar(actual: Double(row.actual_min) / maxMin, planned: anyPlan ? Double(row.planned_min) / maxMin : nil)
+                        Bar(color: Theme.sphere(row.colorToken), actual: Double(row.actual_min) / maxMin, planned: anyPlan ? Double(row.planned_min) / maxMin : nil)
                             .frame(minWidth: 60, maxWidth: .infinity)
                         Text(row.planned_min > 0 ? Fmt.hours(Double(row.planned_min) * 60) : "—").foregroundStyle(Theme.faint)
                         Text(Fmt.hours(Double(row.actual_min) * 60)).foregroundStyle(Theme.ink).fontWeight(.medium)
@@ -310,13 +310,14 @@ struct ReportView: View {
     }
 
     struct Bar: View {
+        let color: Color
         let actual: Double
         var planned: Double?
         var body: some View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Theme.ink.opacity(0.06))
-                    Capsule().fill(Theme.sphere("s1").opacity(0.75)).frame(width: max(actual > 0 ? 4 : 0, g.size.width * actual))
+                    Capsule().fill(color).frame(width: max(actual > 0 ? 4 : 0, g.size.width * actual))
                     if let planned, planned > 0 {
                         Rectangle().fill(Theme.ink.opacity(0.7)).frame(width: 1.5, height: 9).offset(x: min(g.size.width - 1.5, g.size.width * planned))
                     }

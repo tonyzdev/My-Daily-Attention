@@ -14,9 +14,9 @@ struct DueRemindersCard: View {
     @State private var expanded = false
     var body: some View {
         let shown = expanded ? reminders : Array(reminders.prefix(Self.shownRows))
-        BarredRow(color: Theme.sphere("s4")) {
+        BarredRow(color: Theme.warning) {
             HStack(spacing: Space.s1) {
-                Image(systemName: "bell").font(Theme.font(.body)).foregroundStyle(Theme.sphere("s4")).frame(width: WidgetGrid.icon)
+                Image(systemName: "bell").font(Theme.font(.body)).foregroundStyle(Theme.warning).frame(width: WidgetGrid.icon)
                 Text("到时间了").font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).fixedSize()
                 Text("\(reminders.count)").font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
                 Spacer(minLength: Space.s2)
@@ -75,7 +75,7 @@ struct DueReminderLine: View {
                 Button("1 小时后") { model.snoozeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.dim)).fixedSize()
                     .transition(.opacity)
             }
-            Button("知道了") { model.acknowledgeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.sphere("s4"))).fixedSize()
+            Button("知道了") { model.acknowledgeReminder(reminder.id) }.buttonStyle(MiniButton(color: Theme.warning)).fixedSize()
         }
         .frame(height: 24)
         .contentShape(Rectangle())

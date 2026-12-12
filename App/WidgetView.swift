@@ -105,22 +105,22 @@ struct TopBar: View {
             Button { model.presentSubtitles?() } label: {
                 if model.recording {
                     let n = model.recordingNow
-                    Chip(text: "记录中" + (n.map { " · " + $0.app } ?? ""), color: Theme.dim, dotColor: Theme.now)
+                    Chip(text: "记录中" + (n.map { " · " + $0.app } ?? ""), color: Theme.dim, dotColor: Theme.success)
                 } else {
                     Chip(text: "未记录 · 字幕", color: Theme.dim)
                 }
             }
             .buttonStyle(.plain)
             .help(model.recordingNow.map { "正在记录：\($0.app)" + ($0.detail.map { "\n" + $0 } ?? "") + "\n点击查看今天的字幕" } ?? "点击查看今天的字幕")
-            if snap.untidied > 0 { Chip(text: "待处理 \(snap.untidied)", color: Theme.sphere("s4")) }
+            if snap.untidied > 0 { Chip(text: "待处理 \(snap.untidied)", color: Theme.warning) }
             if let d = model.daydream, d.status == "running" {
-                Chip(text: "日梦中 · \(d.stepTitle)", color: Theme.sphere("s1"))
+                Chip(text: "日梦中 · \(d.stepTitle)", color: Theme.accent)
             } else if let r = model.report {
                 Button { model.presentReport?() } label: {
                     Chip(text: r.day == snap.day ? "今日日梦 ›" : "昨日日梦 ›", color: r.shownAt == nil ? Theme.ink : Theme.dim)
                 }.buttonStyle(.plain)
             }
-            if model.backend == .codex && !model.codexOK { Chip(text: "Codex 异常", color: Theme.now).help(model.codexStatus) }
+            if model.backend == .codex && !model.codexOK { Chip(text: "Codex 异常", color: Theme.error).help(model.codexStatus) }
         }
         .padding(.horizontal, Space.margin)
         .frame(height: WidgetGrid.topBar)
@@ -148,7 +148,7 @@ struct Chip: View {
         .font(Theme.font(.caption)).lineLimit(1)
         .padding(.horizontal, Space.s2)
         .frame(height: 16)
-        .background(Capsule().fill(Theme.ink.opacity(0.07)))
+        .background(Capsule().fill(Theme.chip))
     }
 }
 
@@ -172,7 +172,7 @@ struct ShelfBar: View {
                     .transition(.rise)   // rises out of the fold row it belongs to
             }
             HStack(spacing: Space.s1) {
-                segment(.shelved, "搁置", snap.shelved.count, dot: snap.shelved.contains { $0.unseen > 0 } ? Theme.sphere("s4") : nil) {
+                segment(.shelved, "搁置", snap.shelved.count, dot: snap.shelved.contains { $0.unseen > 0 } ? Theme.warning : nil) {
                     model.markShelvedSeen()
                 }
                 segment(.completed, "完成", snap.completedCount)
@@ -238,7 +238,7 @@ struct CaptureArea: View {
 
     private func summary(_ r: TidiedItem) -> Text {
         if let step = r.completed.first {
-            return Text("✓ 完成「\(step.text)」").foregroundColor(Theme.sphere("s3"))
+            return Text("✓ 完成「\(step.text)」").foregroundColor(Theme.success)
         }
         var text = AttributedString()
         func append(_ value: String, _ color: Color) {
@@ -255,9 +255,9 @@ struct CaptureArea: View {
             append(r.inInbox ? "→ 收集箱  " : "→ 未归线  ", Theme.dim)
         }
         text.append(AttributedString(r.title))
-        if let t = r.remindAt { append("  提醒 \(Fmt.when(t, now: snap.now))", Theme.sphere("s4")) }
-        if let t = r.dueAt { append("  截止 \(Fmt.when(t, now: snap.now))", Theme.now) }
-        if !r.contentRead { append("  未读到内容", Theme.now) }
+        if let t = r.remindAt { append("  提醒 \(Fmt.when(t, now: snap.now))", Theme.warning) }
+        if let t = r.dueAt { append("  截止 \(Fmt.when(t, now: snap.now))", Theme.error) }
+        if !r.contentRead { append("  未读到内容", Theme.error) }
         return Text(text)
     }
 
@@ -267,7 +267,7 @@ struct CaptureArea: View {
             VStack(alignment: .leading, spacing: Space.s1) {
                 summary(r)
                 if let answer = r.answer {
-                    Text(answer).foregroundStyle(Theme.sphere("s1"))
+                    Text(answer).foregroundStyle(Theme.accent)
                 }
             }
             .lineLimit(detailed ? nil : 1)
@@ -333,7 +333,7 @@ struct CaptureArea: View {
             } else if !isToday {
                 Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
             }
-            if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.now).lineLimit(2) }
+            if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.error).lineLimit(2) }
             let dropping = model.dropTargeted
             let active = boxFocused || !draft.isEmpty
             HStack(spacing: Space.s1) {
@@ -355,7 +355,7 @@ struct CaptureArea: View {
                 .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
                 .frame(minHeight: 24)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(dropping ? Theme.sphere("s1").opacity(0.14) : Theme.ink.opacity(active ? 0.08 : boxHover ? 0.06 : 0.035)))
+                    .fill(dropping ? Theme.selection : Theme.ink.opacity(active ? 0.08 : boxHover ? 0.06 : 0.035)))
                 .contentShape(Rectangle())
                 .onTapGesture { boxFocused = true }
                 .onHover { boxHover = $0 }
@@ -363,7 +363,7 @@ struct CaptureArea: View {
                 .onSubmit(submit)
                 if snap.untidied > 0 {
                     Text(snap.tidyRunning ? "整理中 \(snap.untidied)" : "待整理 \(snap.untidied)")
-                        .font(Theme.font(.caption)).foregroundStyle(Theme.sphere("s4")).fixedSize()
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.warning).fixedSize()
                         .help("停止粘贴 20 秒后开始整理")
                 }
             }
@@ -398,7 +398,7 @@ struct MiniView: View {
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.ink.opacity(0.07))
+                    Capsule().fill(Theme.chip)
                     Capsule().fill(Theme.sphere(focus.colorToken)).frame(width: g.size.width * (1 - left / max(total, 1)))
                 }
             }

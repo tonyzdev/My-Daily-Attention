@@ -22,10 +22,10 @@ struct ProjectDeskView: View {
                                     Text(card.name).lineLimit(1)
                                     Spacer(minLength: 0)
                                     let count = desk.events.filter { desk.bindings[$0.folder] == card.id }.count
-                                    if count > 0 { Text(String(count)).monospacedDigit().foregroundStyle(.secondary) }
+                                    if count > 0 { Text(String(count)).monospacedDigit().foregroundStyle(Theme.dim) }
                                 }
                                 .padding(9).contentShape(Rectangle())
-                                .background(Theme.sphere(card.colorToken).opacity(card.id == desk.selected ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 8))
+                                .background(card.id == desk.selected ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                             }.buttonStyle(.plain).help(card.name)
                         }
                     }
@@ -83,17 +83,17 @@ private struct ProjectDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     heading
-                    if let issue = desk.problem { Text(issue).foregroundStyle(Theme.sphere("s4")).textSelection(.enabled) }
+                    if let issue = desk.problem { Text(issue).foregroundStyle(Theme.error).textSelection(.enabled) }
                     if let hint = desk.hint, hint.sphere == card.id {
                         HStack {
-                            Text(hint.reason).foregroundStyle(.secondary)
+                            Text(hint.reason).foregroundStyle(Theme.dim)
                             Spacer()
                             Button("30 分钟后") { desk.respond(model, hint: hint, .later) }
                             Button("知道了") { desk.respond(model, hint: hint, .seen) }
                         }.controlSize(.small)
                     }
                     if model.recordingPaused {
-                        Label("已暂停记录与会话读取", systemImage: "pause.circle").foregroundStyle(.secondary)
+                        Label("已暂停记录与会话读取", systemImage: "pause.circle").foregroundStyle(Theme.dim)
                     } else if !tasks.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Agent 动态").font(.headline)
@@ -104,10 +104,10 @@ private struct ProjectDetail: View {
                                 Button(showAll ? "收起" : "查看全部 \(tasks.count) 个会话") { showAll.toggle() }.buttonStyle(.link)
                             }
                             Text("状态按最近事件估计。本轮结束只表示 Agent 停止回复，任务结果需单独确认。")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(Theme.dim)
                         }
                     } else if !paths.isEmpty {
-                        Text("还没有找到近 14 天的匹配会话。请确认目录与会话的工作目录一致。").foregroundStyle(.secondary)
+                        Text("还没有找到近 14 天的匹配会话。请确认目录与会话的工作目录一致。").foregroundStyle(Theme.dim)
                     }
                     Divider()
                     composer.id("compose")
@@ -132,9 +132,9 @@ private struct ProjectDetail: View {
             }.id("heading")
             if let brief = model.snapshot?.briefs[card.id] {
                 if !brief.goal.isEmpty { Text(brief.goal).textSelection(.enabled) }
-                if !brief.waiting.isEmpty { Label("等待 · " + brief.waiting, systemImage: "hourglass").foregroundStyle(Theme.sphere("s4")) }
+                if !brief.waiting.isEmpty { Label("等待 · " + brief.waiting, systemImage: "hourglass").foregroundStyle(Theme.warning) }
             }
-            if let step = card.nextStep { Label(step, systemImage: "arrow.right.circle").foregroundStyle(.secondary) }
+            if let step = card.nextStep { Label(step, systemImage: "arrow.right.circle").foregroundStyle(Theme.dim) }
             HStack {
                 Button { desk.connect(model, sphere: card.id) } label: { Label("关联目录", systemImage: "folder.badge.plus") }
                     .disabled(model.isDemo)
@@ -144,7 +144,7 @@ private struct ProjectDetail: View {
             }.controlSize(.small)
             if foldersOpen || paths.isEmpty {
                 Text("选择 Codex 或 Claude Code 使用的目录。会话摘录仅在本机显示，解除关联后停止读取。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.dim)
                 ForEach(paths, id: \.self) { path in
                     HStack {
                         Text(path).truncationMode(.middle).lineLimit(1).help(path)
@@ -161,9 +161,9 @@ private struct ProjectDetail: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(phase.label).fontWeight(.semibold)
-                    .foregroundStyle(phase == .decision || phase == .blocked ? Theme.sphere("s4") : phase == .running ? Theme.sphere("s3") : Color.secondary)
+                    .foregroundStyle(phase == .blocked ? Theme.error : phase == .decision ? Theme.warning : phase == .running ? Theme.success : Theme.dim)
                 Text(event.client + " · " + (event.title.isEmpty ? String(event.session.suffix(6)) : event.title))
-                    .lineLimit(1).foregroundStyle(.secondary).help(event.session)
+                    .lineLimit(1).foregroundStyle(Theme.dim).help(event.session)
                     .contextMenu {
                         Button("复制会话标识") {
                             NSPasteboard.general.clearContents()
@@ -171,7 +171,7 @@ private struct ProjectDetail: View {
                         }
                     }
                 Spacer()
-                Text(Fmt.dateBar(event.time) + " " + Fmt.hm(event.time)).font(.caption).foregroundStyle(.secondary)
+                Text(Fmt.dateBar(event.time) + " " + Fmt.hm(event.time)).font(.caption).foregroundStyle(Theme.dim)
                 Button("整理为记录") {
                     note.proposalID = nil
                     note.origin = event.client + " · " + String(event.session.suffix(6))
@@ -182,7 +182,7 @@ private struct ProjectDetail: View {
             }
             if !event.detail.isEmpty {
                 Text(event.detail).lineLimit(4).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            } else { Text("请在原会话中查看详情。").foregroundStyle(.secondary) }
+            } else { Text("请在原会话中查看详情。").foregroundStyle(Theme.dim) }
         }.padding(12).background(Theme.ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -198,7 +198,7 @@ private struct ProjectDetail: View {
             TextField("记录结果、决定的原因，或在等什么条件", text: $note.draft, axis: .vertical)
                 .lineLimit(2...6).textFieldStyle(.roundedBorder).focused($typing)
             HStack {
-                Text("确认后用于日梦与排程。请先移除敏感内容。").font(.caption).foregroundStyle(.secondary)
+                Text("确认后用于日梦与排程。请先移除敏感内容。").font(.caption).foregroundStyle(Theme.dim)
                 Spacer()
                 if !note.draft.isEmpty { Button("清空") { note.draft = ""; note.origin = nil; note.proposalID = nil } }
                 Button("记下") { save() }.buttonStyle(.borderedProminent)
@@ -213,10 +213,10 @@ private struct ProjectDetail: View {
                 Divider()
                 HStack {
                     Text(entry.kind.label).fontWeight(.medium)
-                    if let origin = entry.origin { Text(origin).foregroundStyle(.secondary) }
-                    Text(entry.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(.secondary)
+                    if let origin = entry.origin { Text(origin).foregroundStyle(Theme.dim) }
+                    Text(entry.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(Theme.dim)
                     Spacer()
-                    if entry.retired { Text("已失效").foregroundStyle(.secondary) }
+                    if entry.retired { Text("已失效").foregroundStyle(Theme.dim) }
                     else if let proposed = entry.proposal {
                         Button("核实") {
                             note.draft = entry.text; note.kind = proposed; note.origin = entry.origin; note.proposalID = entry.id; typing = true
@@ -227,7 +227,7 @@ private struct ProjectDetail: View {
                     }
                 }.font(.caption)
                 Text(entry.text).textSelection(.enabled).strikethrough(entry.retired)
-                    .foregroundStyle(entry.retired ? .secondary : .primary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(entry.retired ? Theme.dim : Theme.ink).fixedSize(horizontal: false, vertical: true)
             }
             if history.count > 8 { Button(showHistory ? "收起" : "展开记录") { showHistory.toggle() }.buttonStyle(.link) }
         }

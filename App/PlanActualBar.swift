@@ -10,7 +10,7 @@ struct PlanActualBar: View {
     let planned: Double, actual: Double, runs: [Double], scale: Double, color: Color
     /// A stretch this long (or longer) is drawn fully opaque.
     static let solidRunMinutes: Double = 30
-    static func opacity(_ seconds: Double) -> Double { 0.18 + 0.82 * min(1, seconds / 60 / solidRunMinutes) }
+    static func opacity(_ seconds: Double) -> Double { 0.34 + 0.66 * min(1, seconds / 60 / solidRunMinutes) }
     static let height: CGFloat = 8
 
     var body: some View {
@@ -27,7 +27,7 @@ struct PlanActualBar: View {
                 }
                 if planned > 0 {
                     RoundedRectangle(cornerRadius: Space.bar + 2)
-                        .strokeBorder(Theme.ink.opacity(0.45), lineWidth: 1)
+                        .strokeBorder(Theme.planOutline, lineWidth: 1)
                         .frame(width: max(Space.s3, min(w, planned * unit)), height: Self.height + 4)
                 }
             }

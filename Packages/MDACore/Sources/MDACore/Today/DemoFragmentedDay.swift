@@ -226,13 +226,13 @@ public enum DemoFragmentedDay {
 
             // Last night's morning report.
             let rows: [MorningReport.Row] = [
-                .init(name: "ARC 论文复现", status: "active", planned_min: 180, actual_min: 104, longest_min: 21, switch_aways: 14),
-                .init(name: "杂务 / 消息", status: "active", planned_min: 60, actual_min: 97, longest_min: 6, switch_aways: 31),
-                .init(name: "Kaggle 竞赛", status: "active", planned_min: 60, actual_min: 71, longest_min: 18, switch_aways: 9),
-                .init(name: "App 开发", status: "active", planned_min: 60, actual_min: 66, longest_min: 27, switch_aways: 6),
-                .init(name: "量化策略研究", status: "active", planned_min: 90, actual_min: 43, longest_min: 12, switch_aways: 7),
-                .init(name: Leisure.name, status: "leisure", planned_min: 0, actual_min: 52, longest_min: 0, switch_aways: 0),
-                .init(name: "房间渲染", status: "active", planned_min: 0, actual_min: 31, longest_min: 9, switch_aways: 4),
+                .init(name: "ARC 论文复现", status: "active", colorToken: "s1", planned_min: 180, actual_min: 104, longest_min: 21, switch_aways: 14),
+                .init(name: "杂务 / 消息", status: "active", colorToken: "s3", planned_min: 60, actual_min: 97, longest_min: 6, switch_aways: 31),
+                .init(name: "Kaggle 竞赛", status: "active", colorToken: "s2", planned_min: 60, actual_min: 71, longest_min: 18, switch_aways: 9),
+                .init(name: "App 开发", status: "active", colorToken: "s7", planned_min: 60, actual_min: 66, longest_min: 27, switch_aways: 6),
+                .init(name: "量化策略研究", status: "active", colorToken: "s6", planned_min: 90, actual_min: 43, longest_min: 12, switch_aways: 7),
+                .init(name: Leisure.name, status: "leisure", colorToken: Leisure.colorToken, planned_min: 0, actual_min: 52, longest_min: 0, switch_aways: 0),
+                .init(name: "房间渲染", status: "active", colorToken: "s8", planned_min: 0, actual_min: 31, longest_min: 9, switch_aways: 4),
             ]
             let report = MorningReport(
                 runID: "demo", day: yesterday, tomorrow: day, trigger: "auto", generatedAt: d0.unix + 1.2 * 3600,

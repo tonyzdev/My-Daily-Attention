@@ -93,13 +93,7 @@ extension TodayReader {
         let nowU = now.unix
 
         let allSpheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres ORDER BY slot, created_at")
-        var color: [String: String] = [:]
-        for s in allSpheres {
-            switch s.status {
-            case .active: color[s.id] = s.color ?? SphereStore.activeColors[min(max(s.slot ?? 0, 0), SphereStore.maxActive - 1)]
-            default: color[s.id] = s.color ?? "s4"
-            }
-        }
+        var color = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0.displayColorToken) })
         color[Leisure.id] = Leisure.colorToken
 
         let (plan, planTo) = try plan(db, period: p, now: now, periods: waking?.periods, color: color)
