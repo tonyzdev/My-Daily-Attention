@@ -230,7 +230,7 @@ struct RightColumn: View {
                             // One scale for every card: the day's largest actual or plan.
                             let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
                             ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
-                                if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                                if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
                                 SphereCardView(model: model, card: card, isToday: off == 0, scale: scale, appearIndex: i,
                                                frames: cardFrames, moveTarget: $moveTarget)
                                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workLines")) } action: { frame in
@@ -258,7 +258,7 @@ struct RightColumn: View {
                                         .transition(.opacity)
                                 }
                             }
-                            if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
+                            if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
                             if !untouched.isEmpty {
                                 Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
                                     .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
@@ -336,8 +336,42 @@ struct BarLegend: View {
     }
 }
 
+/// Only transient offers get a countdown. The clock belongs to the action, so
+/// moving between the card and the fallback row cannot restart the animation.
+private struct TimedUndoButton: View {
+    let offer: AppModel.UndoOffer
+    let tint: Color
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button("撤销", action: action)
+            .buttonStyle(MiniButton(color: Theme.ink))
+            .overlay {
+                TimelineView(.animation(minimumInterval: reduceMotion ? 1 : max(1.0 / 30, offer.seconds / 180))) { _ in
+                    let remaining = offer.fractionRemaining
+                    let rim = Capsule(style: .circular).inset(by: 0.75)
+                    ZStack {
+                        rim.stroke(tint.opacity(0.2), lineWidth: 1)
+                        rim.trim(from: 0, to: remaining)
+                            .stroke(tint, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        if !reduceMotion && remaining > 0 {
+                            rim.trim(from: max(0, remaining - 0.045), to: remaining)
+                                .stroke(.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                                .shadow(color: tint, radius: 2)
+                        }
+                    }
+                    .transaction { $0.animation = nil }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .padding(.trailing, Space.margin)
+    }
+}
+
 /// An archived line's card slot for the few seconds its undo is offered: same 60pt box and 4pt bar at 188,
-/// "「杂务」已完成并归档" at 200, 撤销 flush right. When the offer lapses the slot collapses.
+/// "「杂务」已完成并归档" at 200, 撤销 inset from the right. When the offer lapses the slot collapses.
 struct UndoSlotRow: View {
     let offer: AppModel.UndoOffer
     let color: String
@@ -348,7 +382,7 @@ struct UndoSlotRow: View {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(c.opacity(0.8)).frame(width: WidgetGrid.icon)
             Text(offer.text).foregroundStyle(Theme.dim).lineLimit(1)
             Spacer(minLength: Space.s2)
-            Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
+            TimedUndoButton(offer: offer, tint: c, action: action)
         }
         .font(Theme.font(.body))
         .padding(.leading, WidgetGrid.nameX)
@@ -725,9 +759,9 @@ struct SphereCardView: View {
             Group {
                 if isToday, let waiting = model.snapshot?.briefs[card.id]?.waiting, !waiting.isEmpty {
                     Button("等待 · " + waiting) { editingBrief = true }.buttonStyle(.plain).lineLimit(1).help(waiting)
-                } else if let d = undoneStep {
+                } else if let d = undoneStep, let offer = model.undo {
                     // Just ticked: the step stays on its row with 撤销 until the offer lapses.
-                    DoneStepRow(step: d, color: c) { model.performUndo() }.transition(.opacity)
+                    DoneStepRow(step: d, color: c, offer: offer) { model.performUndo(offer.id) }.transition(.opacity)
                 } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
                     StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
@@ -913,7 +947,7 @@ struct StepRow: View {
 struct DoneStepRow: View {
     let step: DoneStep
     let color: Color
-    /// Set while its undo is on offer: 撤销 flush with the card's right edge.
+    var offer: AppModel.UndoOffer? = nil
     var onUndo: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: Space.s1) {
@@ -921,9 +955,9 @@ struct DoneStepRow: View {
                 .frame(width: WidgetGrid.icon, height: WidgetGrid.icon)
             Text(step.text).font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
             Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
-            if let onUndo {
+            if let offer, let onUndo {
                 Spacer(minLength: Space.s2)
-                Button("撤销", action: onUndo).buttonStyle(MiniButton(color: Theme.ink))
+                TimedUndoButton(offer: offer, tint: color, action: onUndo)
             }
         }
     }
