@@ -604,7 +604,25 @@ public enum TodayReader {
 
     /// The day holding `now` (or `period`, for a day not yet started), as of `now`.
     public static func snapshot(_ db: Database, now: Date, period given: DayPeriod? = nil) throws -> TodaySnapshot {
-        let p = try given ?? period(db, for: now)
+        try snapshot(db, now: now, period: given, cache: nil)
+    }
+
+    static func snapshot(_ db: Database, now: Date, period given: DayPeriod?, cache: RuleAttribution.Cache?) throws -> TodaySnapshot {
+        // Resolving the day and predicting its end use the same activity horizon.
+        let periods: [DayPeriod]?
+        let p: DayPeriod
+        if let given {
+            periods = nil
+            p = given
+        } else if try WakingPeriods.mode(db) == .waking {
+            let horizon = max(now.unix, try WakingPeriods.horizon(db) ?? 0)
+            let all = try WakingPeriods.all(db, now: horizon)
+            periods = all
+            p = WakingPeriods.period(for: now, in: all)
+        } else {
+            periods = nil
+            p = .calendar(for: now)
+        }
         let d0 = p.start
         let d1 = p.upper
         let day = p.day
@@ -633,7 +651,7 @@ public enum TodayReader {
                                  suggested: (r["source"] as String) != "user" && (r["accepted"] as Bool?) != true, reason: r["reason"], nextStepID: r["next_step_id"])
         }
         // An open period's plan stops at its (expected) sleep: the next period's plan isn't today's.
-        let planTo = try WakingPeriods.planEnd(db, p, now: now)
+        let planTo = try WakingPeriods.planEnd(db, p, now: now, periods: periods)
         let plan = try planRows(db, from: d0.unix, to: planTo.unix).map(block)
 
         // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
@@ -643,7 +661,7 @@ public enum TodayReader {
         let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && $0.producer != "user" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
         if tailFrom < min(nowU, d1.unix) {
             let edits = storedRuns.filter { $0.1 == "user" }.map { Interval($0.0.start, $0.0.end) }
-            for r in try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix)) {
+            for r in try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix), cache: cache) {
                 for span in subtract(Interval(r.start, r.end), edits) {
                     var piece = r
                     piece.start = span.start

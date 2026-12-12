@@ -61,6 +61,7 @@ MDA 根据电脑活动估计各个项目的投入，结合你写下的目标和�
 - **本地优先**：所有原始记录（窗口片段、截图、OCR 文字、粘贴内容）只存在 `~/Library/Application Support/MyDailyAttention/` 的 SQLite 里。
 - **模型输入**：包括字幕、已确认项目记忆和待办等文字；只有日梦复盘会附带少量代表性截图（长边 ≤ 1280）。每次调用的输入输出都完整存档，可以随时翻看 AI 看到了什么。
 - **截图排除**：密码管理器、钥匙串、银行和支付 App / 网站、无痕窗口一律不截；**只要屏幕上出现**被排除的窗口（不止前台）就跳过。可以在设置里追加自己的排除列表，或一键暂停。
+- **密钥与口令**：在 Mac 菜单栏打开「密钥与口令」，可添加、更换或移除 DeepSeek API 密钥和手机中转口令。沿用 macOS 钥匙串，移除只影响本机。设置了 `MDA_DEEPSEEK_API_KEY` 或 `MDA_RELAY_TOKEN` 时，对应项由环境变量提供，只读。手机网页另用浏览器本地存储保存口令。
 - **本机会话读取可选**：关联后按工作目录筛选本地会话，状态识别不调用模型，不会向会话发消息。
 - **模型调用隔离**：调用 codex CLI 时使用 `--ephemeral --ignore-user-config -s read-only`，不写会话历史、不继承你的配置、不能改文件；同一时间只跑 1 个进程。
 
@@ -111,6 +112,16 @@ cp Config/Local.example.xcconfig Config/Local.xcconfig
 然后填入你的 `DEVELOPMENT_TEAM` 和 `MDA_BUNDLE_ID`（`Local.xcconfig` 已被 git 忽略）。
 
 **权限**：首次运行需要在系统设置里授予 辅助功能（读取窗口标题、打字计数）、屏幕录制（截图 OCR）、自动化（读取浏览器标签页）。
+
+## Mac 发版
+
+在 Apple Silicon Mac 上使用上面的构建环境。版本号和构建号统一在 [Config/Version.xcconfig](Config/Version.xcconfig) 设置。每次新版本递增两项，例如从 `0.1.0 (1)` 改为 `0.1.1 (2)`，提交后在干净的工作区执行。
+
+- `scripts/release package` 运行核心测试和钥匙串检查，生成 arm64 Release，核对版本、架构和签名，输出 ZIP 和 SHA-256 到 `build/releases/v版本号/`。
+- `scripts/release tag` 重新执行打包，把最终 ZIP 的 SHA-256 写入本地附注标签，例如 `v0.1.0`。已有同名标签时停止。请保留该 ZIP 到发布完成。
+- `scripts/release publish` **会公开发布**。需先登录 GitHub CLI，并确保本地标签、当前提交与 GitHub 的 `main` 指向同一提交。脚本核对 ZIP，推送该标签，创建带自动更新说明、ZIP 和校验文件的 GitHub Release。若标签已推送但上传失败，先检查 GitHub Releases 中是否有草稿。
+
+日常发版建议在合并后从最新的 `main` 打标签。默认使用 ad-hoc 签名，打包会沿用本机可选的 `Config/Local.xcconfig`。流程不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
 
 ## 让编程智能体读 inbox
 

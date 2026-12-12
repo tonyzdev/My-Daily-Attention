@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Synchronization
 
 /// One subtitle batch → continuous runs, each attributed to a work line, with switches marked.
 /// The judging principles are fixed in the prompt (versioned) so results stay comparable over time;
@@ -238,50 +239,82 @@ public struct SubtitleAttributionJob: JobHandler {
 /// Between AI batches the widget shows a rough rule-based attribution: a stretch goes to the line the AI
 /// most recently gave the same app+site/title. Computed on read (not stored); the AI batch replaces it.
 public enum RuleAttribution {
+    // A single entry per AppDatabase. Recheck the exact ordered inputs, including
+    // claim status via inEffectSQL, so undo, re-attribution and expiry are immediate.
+    struct Input: Equatable, Sendable {
+        let run: String
+        let sphere: String
+        let segments: String
+    }
+    final class Cache: Sendable {
+        let value = Mutex<(inputs: [Input], map: [String: String])?>(nil)
+    }
+
     public static func keyMap(_ db: Database, since: Double) throws -> [String: String] {
-        let rows = try Row.fetchAll(db, sql: """
+        try keyMap(db, since: since, cache: nil)
+    }
+
+    static func keyMap(_ db: Database, since: Double, cache: Cache?) throws -> [String: String] {
+        let rows = try Row.fetchCursor(db, sql: """
             SELECT r.id, r.sphere_id, r.segment_ids FROM attributed_runs r JOIN derivations d ON d.id = r.derivation_id
             WHERE d.kind = 'attribution' AND d.producer IN ('ai_quick','daydream','user') AND r.sphere_id IS NOT NULL
               AND r.end_at > ? AND \(LineClaims.inEffectSQL("d")) ORDER BY d.created_at, r.start_at
             """, arguments: [since])
-        var segToSphere: [String: String] = [:]
-        var segRun: [String: String] = [:]
-        for r in rows {
-            for id in (try? JSON.decode([String].self, r["segment_ids"] as String? ?? "[]")) ?? [] {
-                segToSphere[id] = r["sphere_id"]; segRun[id] = r["id"]
-            }
+        var inputs = [Input]()
+        while let row = try rows.next() {
+            inputs.append(Input(run: row[0], sphere: row[1], segments: row[2] ?? "[]"))
         }
-        guard !segToSphere.isEmpty else { return [:] }
+        if let hit = cache?.value.withLock({ $0 }), hit.inputs == inputs { return hit.map }
+
+        var assignment: [String: (sphere: String, run: String)] = [:]
+        let decoder = JSONDecoder()
+        for input in inputs {
+            let ids = (try? decoder.decode([String].self, from: Data(input.segments.utf8))) ?? []
+            for id in ids { assignment[id] = (input.sphere, input.run) }
+        }
+        guard !assignment.isEmpty else { return [:] }
         // A key ("App | window or host") is learned only when the AI put it on one line every time, in at least two
         // separate runs. A window that served several lines (a chat app's main window, a generic tab) stays unmapped,
         // so its live tail waits for the AI instead of inheriting whichever line it was last seen with.
         var seen: [String: [String: Set<String>]] = [:]   // key → sphere → run ids
-        let ids = Array(segToSphere.keys)
-        for chunk in stride(from: 0, to: ids.count, by: 500).map({ Array(ids[$0..<min($0 + 500, ids.count)]) }) {
-            let segs = try SegmentRow.fetchAll(db, sql: """
-                SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
-                FROM activity_segments WHERE id IN (\(databaseQuestionMarks(count: chunk.count))) ORDER BY start_at
+        let ids = Array(assignment.keys)
+        var found = 0
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let chunk = ids[start..<min(start + 500, ids.count)]
+            let segs = try Row.fetchCursor(db, sql: """
+                SELECT id, app_bundle_id, window_title, url, event FROM activity_segments
+                WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))
                 """, arguments: StatementArguments(chunk))
-            for s in segs where !s.isAway {
-                guard let sid = segToSphere[s.id], let run = segRun[s.id] else { continue }
-                seen[s.key, default: [:]][sid, default: []].insert(run)
+            while let row = try segs.next() {
+                found += 1
+                let event: String? = row[4]
+                guard event != "idle", event != "locked", let a = assignment[row[0] as String] else { continue }
+                let key = SegmentRow.attributionKey(bundle: row[1], title: row[2], url: row[3])
+                seen[key, default: [:]][a.sphere, default: []].insert(a.run)
             }
         }
         var map: [String: String] = [:]
         for (key, bySphere) in seen where bySphere.count == 1 {
             if let (sid, runs) = bySphere.first, runs.count >= 2 { map[key] = sid }
         }
+        // Only complete sets are stable: raw segments are append-only, but
+        // a missing referenced segment could still arrive later.
+        if found == ids.count { cache?.value.withLock { $0 = (inputs, map) } }
         return map
     }
 
     /// Runs for [from, to) from raw segments, using `keyMap`. Away segments → away runs.
     public static func runs(_ db: Database, from: Double, to: Double) throws -> [TodayReader.RunRow] {
+        try runs(db, from: from, to: to, cache: nil)
+    }
+
+    static func runs(_ db: Database, from: Double, to: Double, cache: Cache?) throws -> [TodayReader.RunRow] {
         let segs = try SegmentRow.fetchAll(db, sql: """
             SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
             FROM activity_segments WHERE end_at > ? AND start_at < ? ORDER BY start_at
             """, arguments: [from, to])
         guard !segs.isEmpty else { return [] }
-        let map = try keyMap(db, since: from - 7 * 86_400)
+        let map = try keyMap(db, since: from - 7 * 86_400, cache: cache)
         var out: [TodayReader.RunRow] = []
         for s in segs {
             let sid = s.isAway ? nil : map[s.key]

@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var reports: ReportController!
     var subtitles: SubtitleController!
     var appearance: AppearanceController!
+    let credentials = CredentialWindow()
     private var probeSource: (any DispatchSourceSignal)?
     private var pasteSource: (any DispatchSourceSignal)?
 
@@ -55,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.presentReport = { [weak self] in self?.reports.show() }
         subtitles = SubtitleController(model: model)
         model.presentSubtitles = { [weak self] in self?.subtitles.show() }
+        model.presentCredentials = { [weak self] in self?.credentials.show(.shared) }
         appearance = AppearanceController(model: model)
         model.presentAppearance = { [weak self] in self?.appearance.show() }
 
@@ -125,6 +127,8 @@ final class AppModel {
     private var clockOffset: TimeInterval = 0
     private var forceExpanded = false
     private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+    @ObservationIgnored private var needsRefresh = false
 
     let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
@@ -178,7 +182,7 @@ final class AppModel {
         if screenshotter == nil {
             screenshotter = Screenshotter(pipeline: core.screenshots) { [weak self] in
                 let s = self?.recorder?.lastSample
-                return (s?.tabTitle == "（无痕窗口）", s?.url)
+                return (self?.recorder?.reading, s?.tabTitle == "（无痕窗口）", s?.url)
             }
             hotKey.register { AppModel.shared.recordingPaused.toggle(); SelfTest.log("hotkey paused=\(AppModel.shared.recordingPaused)") }
         }
@@ -305,6 +309,7 @@ final class AppModel {
     var presentReport: (() -> Void)?
     var phone: PhoneRelay?
     var presentSubtitles: (() -> Void)?
+    var presentCredentials: (() -> Void)?
     var presentAppearance: (() -> Void)?
     /// A manual run the user started here: open its report as soon as it is done.
     private var awaitingManualRun: String?
@@ -336,18 +341,28 @@ final class AppModel {
     }
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
-    var deepseekHasKey = DeepSeekKey.shared.isSet
+    let deepseekKey = Credential("DeepSeek API 密钥", variable: "MDA_DEEPSEEK_API_KEY",
+        item: KeychainItem(service: "My Daily Attention · DeepSeek", account: "api_key"))
+    let relayToken = Credential("手机中转口令", variable: "MDA_RELAY_TOKEN",
+        item: KeychainItem(service: "My Daily Attention · phone relay", account: "token"))
+    var deepseekHasKey: Bool { deepseekKey.status == .saved || deepseekKey.status == .environment }
     /// Codex out of quota until this time (nil: not paused). Refreshed with the counts.
     var codexPausedUntil: Date?
     /// Result of the last "现在重试" probe, shown under the quota line for a while.
     var probeNote: String?
     var probing = false
 
-    func saveDeepSeekKey(_ k: String) {
-        DeepSeekKey.shared.save(k); deepseekHasKey = DeepSeekKey.shared.isSet
-        if let core { Task { try? await core.deepseekKeyChanged() } }
+    func updateCredential(_ credential: Credential, _ action: Credential.Action) async -> Bool {
+        let old = credential.value
+        guard await credential.perform(action) else { return false }
+        guard old != credential.value else { return true }
+        if credential === relayToken {
+            phone?.restart()
+        } else if credential.value != nil, let core {
+            try? await core.deepseekKeyChanged()
+        }
+        return true
     }
-    func forgetDeepSeekKey() { DeepSeekKey.shared.forget(); deepseekHasKey = DeepSeekKey.shared.isSet }
 
     /// "现在重试": one tiny codex call; back → the queue drains and missed work is queued again.
     func retryCodex() async {
@@ -381,7 +396,9 @@ final class AppModel {
         guard let core else { return }
         let t = now()
         let (run, rep, period) = (try? await core.db.writer.read { db in
-            (try Daydream.latestRun(db), try Daydream.latestReport(db), try TodayReader.period(db, for: t, now: t))
+            let report = try Daydream.latestReport(db)
+            let period = report != nil && report?.shownAt == nil ? try TodayReader.period(db, for: t, now: t) : nil
+            return (try Daydream.latestRun(db), report, period)
         }) ?? (nil, nil, nil)
         if run != daydream {
             if let r = run, r.status != daydream?.status || r.step != daydream?.step {
@@ -667,7 +684,8 @@ final class AppModel {
     func boot() async {
         do {
             let backend = CodexCLIBackend()
-            let deepseek = DeepSeekBackend(apiKey: { DeepSeekKey.shared.value })
+            await deepseekKey.perform(.refresh)
+            let deepseek = DeepSeekBackend(apiKey: { [deepseekKey] in deepseekKey.value })
             if isDemo {
                 let db = try AppDatabase.inMemory()
                 if CommandLine.arguments.contains("--demo-design") { try DemoSeed.seed(db, now: now()) }
@@ -716,6 +734,7 @@ final class AppModel {
             applyRecording()
             // Phone → Mac relay. Off in demo mode unless a test relay is given in the environment.
             if !isDemo || ProcessInfo.processInfo.environment["MDA_RELAY_URL"] != nil {
+                await relayToken.perform(.refresh)
                 let p = PhoneRelay(model: self); phone = p; p.start()
             }
         } catch {
@@ -728,17 +747,33 @@ final class AppModel {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 let busy = await MainActor.run { (self?.snapshot?.untidied ?? 0) > 0 }
-                try? await Task.sleep(for: .seconds(busy ? 3 : 15))
+                do { try await Task.sleep(for: .seconds(busy ? 3 : 15)) } catch { return }
                 await self?.refresh()
             }
         }
     }
 
+    /// A paste burst or wake can request several refreshes while an earlier
+    /// read is suspended. Run one trailing read so the newest edit always wins.
     func refresh() async {
+        needsRefresh = true
+        if let refreshing { await refreshing.value; return }
+        let work = Task {
+            while needsRefresh {
+                needsRefresh = false
+                await refreshOnce()
+            }
+            refreshing = nil
+        }
+        refreshing = work
+        await work.value
+    }
+
+    private func refreshOnce() async {
         guard let core else { return }
         let t = now()
         do {
-            var s = try await core.db.writer.read { try TodayReader.snapshot($0, now: t) }
+            var s = try await core.db.todaySnapshot(now: t)
             if isDemo, showBand { s.band = DemoSeed.band() }
             if s != snapshot { announceSaidDone(old: snapshot, new: s); snapshot = s }
         } catch {
@@ -749,13 +784,12 @@ final class AppModel {
                 guard let first = try Double.fetchOne(db, sql: "SELECT min(start_at) FROM activity_segments") else { return try TodayReader.period(db, for: t).start }
                 return try TodayReader.period(db, for: Date(timeIntervalSince1970: first)).start
             }
-            if viewOffset != 0, let s = await loadDay(viewOffset), s != viewSnapshot { viewSnapshot = s }
+            let offset = viewOffset
+            if offset != 0, let s = await loadDay(offset), viewOffset == offset, s != viewSnapshot { viewSnapshot = s }
         }
         await refreshNeighborDays()
         if !isDemo {
-            await notifier.sync(InboxStore(core.db), now: t)
-            // Notifications off: the widget shows what the policy lets out now.
-            let due = notifier.authorized == true ? [] : ((try? InboxStore(core.db).dueReminders(now: t)) ?? []).map(\.id)
+            let due = await notifier.sync(InboxStore(core.db), now: t)
             if due != dueReminderIDs { dueReminderIDs = due }
         }
         await refreshDaydream()
@@ -772,18 +806,7 @@ final class AppModel {
         guard let core else { return }
         let t = now()
         secretarySummary = try? await core.db.writer.read { try SecretaryState.compute($0, now: t).summary }
-        counts = (try? await core.db.writer.read { db in
-            let d0 = try TodayReader.period(db, for: t).start.timeIntervalSince1970
-            var c: [String: Int] = [:]
-            c["llm_calls_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
-            c["llm_codex_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ? AND backend = 'codex-cli'", arguments: [d0]) ?? 0
-            c["llm_deepseek_today"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM llm_calls WHERE started_at >= ? AND backend = 'deepseek'", arguments: [d0]) ?? 0
-            c["images_today"] = try Int.fetchOne(db, sql: "SELECT COALESCE(sum(image_count),0) FROM llm_calls WHERE started_at >= ?", arguments: [d0]) ?? 0
-            c["jobs_queued"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0
-            c["shots_kept"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NULL", arguments: [d0]) ?? 0
-            c["shots_dup"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM screenshots WHERE captured_at >= ? AND duplicate_of IS NOT NULL", arguments: [d0]) ?? 0
-            return c
-        }) ?? [:]
+        counts = (try? await core.db.menuCounts(now: t)) ?? [:]
         codexPausedUntil = core.gate.choice == .codex ? core.gate.pausedUntil(core.backend.name) : nil
     }
 

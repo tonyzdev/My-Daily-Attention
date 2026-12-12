@@ -25,6 +25,36 @@ public enum AppPaths {
 
 public final class AppDatabase: Sendable {
     public let writer: any DatabaseWriter
+    let attributionCache = RuleAttribution.Cache()
+
+    public func todaySnapshot(now: Date) async throws -> TodaySnapshot {
+        try await writer.read { db in
+            try TodayReader.snapshot(db, now: now, period: nil, cache: self.attributionCache)
+        }
+    }
+
+    public func menuCounts(now t: Date) async throws -> [String: Int] {
+        try await writer.read { db in
+            let d0 = try TodayReader.period(db, for: t).start.timeIntervalSince1970
+            var c: [String: Int] = [:]
+            let calls = try Row.fetchOne(db, sql: """
+                SELECT count(*), count(CASE WHEN backend = 'codex-cli' THEN 1 END),
+                       count(CASE WHEN backend = 'deepseek' THEN 1 END), coalesce(sum(image_count), 0)
+                FROM llm_calls WHERE started_at >= ?
+                """, arguments: [d0])
+            c["llm_calls_today"] = calls?[0] ?? 0
+            c["llm_codex_today"] = calls?[1] ?? 0
+            c["llm_deepseek_today"] = calls?[2] ?? 0
+            c["images_today"] = calls?[3] ?? 0
+            c["jobs_queued"] = try Int.fetchOne(db, sql: "SELECT count(*) FROM jobs WHERE status IN ('queued','running')") ?? 0
+            let shots = try Row.fetchOne(db, sql: """
+                SELECT count(*) - count(duplicate_of), count(duplicate_of) FROM screenshots WHERE captured_at >= ?
+                """, arguments: [d0])
+            c["shots_kept"] = shots?[0] ?? 0
+            c["shots_dup"] = shots?[1] ?? 0
+            return c
+        }
+    }
 
     public init(_ writer: any DatabaseWriter) throws {
         self.writer = writer

@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { echo "$*" >&2; exit 1; }
+
+case "$*" in
+  package|tag|publish) action=$1 ;;
+  *) fail "Usage: scripts/release package|tag|publish" ;;
+esac
+
+config=Config/Version.xcconfig
+version=$(awk '$1=="MARKETING_VERSION" {print $3}' "$config")
+build=$(awk '$1=="CURRENT_PROJECT_VERSION" {print $3}' "$config")
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $build =~ ^[1-9][0-9]*$ ]] || fail "Invalid $config"
+tag=v$version
+head=$(git rev-parse HEAD)
+out="build/releases/$tag"
+zip="MyDailyAttention-$tag-macOS-arm64.zip"
+title="My Daily Attention $tag ($build)"
+clean() {
+  [[ -z $(git status --porcelain) && $(git rev-parse HEAD) == "$head" ]] || fail "Commit changes first. HEAD and working tree must stay clean."
+}
+clean
+
+if [[ $action == publish ]]; then
+  repo=tonyzdev/My-Daily-Attention
+  [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$head" ]] || fail "Checkout the tagged commit first."
+  checksum=$(shasum -a 256 "$out/$zip" | awk '{print $1}')
+  [[ $(git tag -l --format='%(contents:body)' "$tag") == "SHA256: $checksum" ]] || fail "ZIP differs from tagged build."
+  (cd "$out" && shasum -a 256 "$zip" > "$zip.sha256")
+  remote="https://github.com/$repo.git"
+  [[ $(git ls-remote "$remote" refs/heads/main | cut -f1) == "$head" ]] || fail "Release commit must match GitHub main."
+  git push "$remote" "refs/tags/$tag:refs/tags/$tag"
+  gh release create "$tag" "$out/$zip" "$out/$zip.sha256" --repo "$repo" --verify-tag \
+    --title "$title" --generate-notes --notes "适用于 Apple Silicon，需 macOS 27 或以上。此构建未经 Apple 公证，系统可能阻止打开。"
+  gh release view "$tag" --repo "$repo" --json url,assets,isDraft
+  exit
+fi
+
+git show-ref --verify --quiet "refs/tags/$tag" && fail "$tag already exists. Bump $config."
+mkdir -p "$out"
+swift test --package-path Packages/MDACore --disable-automatic-resolution
+swiftc -swift-version 6 App/Credential.swift Tests/CredentialCheck.swift -o build/credential-check
+build/credential-check
+
+xcodegen generate
+project=MyDailyAttention.xcodeproj
+pins="$project/project.xcworkspace/xcshareddata/swiftpm"
+mkdir -p "$pins"
+cp Packages/MDACore/Package.resolved "$pins/"
+xcodebuild -quiet -project "$project" -scheme MyDailyAttention -configuration Release \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/ReleaseData \
+  -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 build
+app=build/ReleaseData/Build/Products/Release/MyDailyAttention.app
+plist="$app/Contents/Info.plist"
+[[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$version" &&
+   $(plutil -extract CFBundleVersion raw "$plist") == "$build" ]] || fail "Bundle version mismatch."
+lipo -verify_arch arm64 "$app/Contents/MacOS/MyDailyAttention"
+codesign --verify --deep --strict "$app"
+clean
+ditto -c -k --keepParent "$app" "$out/$zip"
+(cd "$out" && shasum -a 256 "$zip" > "$zip.sha256" && shasum -a 256 -c "$zip.sha256")
+echo "$title → $out/$zip"
+if [[ $action == tag ]]; then
+  checksum=$(awk '{print $1}' "$out/$zip.sha256")
+  git tag -a "$tag" "$head" -m "$title" -m "SHA256: $checksum"
+  git show --no-patch "$tag"
+fi

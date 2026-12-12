@@ -165,9 +165,13 @@ public struct SecretaryState: Codable, Sendable, Equatable {
     // MARK: Compute
 
     public static func compute(_ db: Database, now: Date) throws -> SecretaryState {
-        let n = now.unix
         let period = try TodayReader.period(db, for: now, now: now)
         let snap = try TodayReader.snapshot(db, now: now, period: period)
+        return try compute(db, now: now, period: period, snapshot: snap)
+    }
+
+    static func compute(_ db: Database, now: Date, period: DayPeriod, snapshot snap: TodaySnapshot) throws -> SecretaryState {
+        let n = now.unix
         let all = try Sphere.fetchAll(db)
         var names = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
         names[Leisure.id] = Leisure.name

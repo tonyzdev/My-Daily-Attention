@@ -17,8 +17,11 @@ public struct SegmentRow: Sendable, Equatable, FetchableRecord, Decodable {
     /// Grouping key used by subtitles and by the live rule attribution.
     public var key: String {
         if isAway { return "away:\(event ?? "")" }
+        return Self.attributionKey(bundle: app_bundle_id, title: window_title, url: url)
+    }
+    static func attributionKey(bundle: String?, title: String?, url: String?) -> String {
         let host = url.flatMap { URL(string: $0)?.host() }
-        return "\(app_bundle_id ?? "?")|\(host ?? window_title ?? "")"
+        return "\(bundle ?? "?")|\(host ?? title ?? "")"
     }
     var mergeKey: String { isAway ? "away:\(event ?? "")" : "\(app_bundle_id ?? "?")|\(window_title ?? "")|\(url ?? "")" }
 }

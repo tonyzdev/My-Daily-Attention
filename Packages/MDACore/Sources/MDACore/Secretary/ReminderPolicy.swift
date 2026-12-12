@@ -138,8 +138,13 @@ public enum ReminderPolicy {
     }
 
     public static func context(_ db: Database, now: Date) throws -> Context {
-        let state = try SecretaryState.compute(db, now: now)
-        let snap = try TodayReader.snapshot(db, now: now, period: state.period)
+        try context(db, now: now, cache: nil)
+    }
+
+    private static func context(_ db: Database, now: Date, cache: RuleAttribution.Cache?) throws -> Context {
+        let period = try TodayReader.period(db, for: now, now: now)
+        let snap = try TodayReader.snapshot(db, now: now, period: period, cache: cache)
+        let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let n = now.unix
         let present = WakingPeriods.merge(try WakingPeriods.presence(db, from: n - 72 * 3600).filter { $0.0 < n }.map { ($0.0, min($0.1, n)) })
         // Blocks from the last two days: an after_block reminder can outlive its period.
@@ -170,9 +175,16 @@ public enum ReminderPolicy {
 
     /// Every pending reminder with its decision now.
     public static func evaluate(_ db: Database, now: Date) throws -> [(Reminder, Decision)] {
+        try evaluate(db, now: now, cache: nil)
+    }
+
+    static func evaluate(_ db: Database, now: Date, cache: RuleAttribution.Cache?) throws -> [(Reminder, Decision)] {
         let rs = try pending(db)
-        guard !rs.isEmpty else { return [] }
-        let c = try context(db, now: now)
+        // Clock and not-before gates alone can rule out all pending items.
+        if rs.allSatisfy({ ($0.trigger == .at && $0.due > now) || ($0.notBefore.map { $0 > now } ?? false) }) {
+            return rs.map { ($0, .wait) }
+        }
+        let c = try context(db, now: now, cache: cache)
         return rs.map { ($0, decide($0, c)) }
     }
 }

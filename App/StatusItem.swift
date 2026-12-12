@@ -80,10 +80,12 @@ struct StatusMenu: View {
                 SettingsSection(title: "记录与截图", icon: "record.circle", open: $openRecord) { recordSettings }
                 SettingsSection(title: "AI 模型", icon: "sparkles", open: $openAI) { aiSettings }
                 SettingsSection(title: "日梦", icon: "moon.stars", open: $openDaydream) { daydreamSettings }
-                if let p = model.phone { SettingsSection(title: "手机", icon: "iphone", open: $openPhone) { PhoneSettings(relay: p) } }
+                if let p = model.phone { SettingsSection(title: "手机", icon: "iphone", open: $openPhone) { PhoneSettings(relay: p, model: model) } }
             }
             Divider()
             HStack {
+                Button { model.presentCredentials?() } label: { Label("密钥与口令", systemImage: "key") }
+                Spacer()
                 Button { model.presentAppearance?() } label: { Label("外观与颜色", systemImage: "paintpalette") }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
@@ -124,7 +126,11 @@ struct StatusMenu: View {
             } else if model.backend == .deepseek {
                 HStack(spacing: 4) {
                     Image(systemName: model.deepseekHasKey ? "checkmark.circle" : "exclamationmark.triangle")
-                    Text(model.deepseekHasKey ? "DeepSeek · \(model.dsFastModel)" : "DeepSeek 未设置 API key，AI 任务排队等待").lineLimit(1)
+                    if model.deepseekKey.status == .failed {
+                        Text("DeepSeek 密钥读取失败，请在「密钥与口令」中重试")
+                    } else {
+                        Text(model.deepseekHasKey ? "DeepSeek · \(model.dsFastModel)" : "DeepSeek 未设置密钥，AI 任务排队等待").lineLimit(1)
+                    }
                 }
                 .font(Theme.font(.caption)).foregroundStyle(model.deepseekHasKey ? Color.secondary : Color.orange)
             } else {
@@ -247,7 +253,7 @@ struct StatusMenu: View {
         } else {
             Row("快速档", help: "归线、整理粘贴、认领检查；不开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsFastModel) }
             Row("日梦档", help: "夜里的日梦；开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsDeepModel) }
-            DeepSeekKeyRow(model: model)
+            CredentialLink(model: model, credential: model.deepseekKey)
             Text("用 DeepSeek 时，窗口标题、网址、截图的 OCR 文字和本机抓取的网页正文会发给 DeepSeek。图片先在本机识别成文字再发。")
                 .font(Theme.font(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -312,27 +318,14 @@ private struct ModelField: View {
     var body: some View { TextField(placeholder, text: $text).textFieldStyle(.roundedBorder).frame(width: 160) }
 }
 
-/// DeepSeek API key: Keychain only; shown as saved / not saved.
-private struct DeepSeekKeyRow: View {
-    @Bindable var model: AppModel
-    @State private var draft = ""
+private struct CredentialLink: View {
+    let model: AppModel
+    let credential: Credential
     var body: some View {
-        Row("DeepSeek API key") {
-            if model.deepseekHasKey {
-                Text("已存入钥匙串").foregroundStyle(.secondary)
-                Button("更换") { model.forgetDeepSeekKey() }.buttonStyle(.borderless)
-            } else {
-                SecureField("粘贴 key", text: $draft).textFieldStyle(.roundedBorder).frame(width: 110)
-                    .onSubmit { save() }
-                Button("保存") { save() }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+        Row(credential.title) {
+            Text(credential.status.rawValue).foregroundStyle(.secondary)
+            Button("管理…") { model.presentCredentials?() }.buttonStyle(.borderless)
         }
-        // Pasted but not saved, then the section closes: keep it rather than drop it.
-        .onDisappear { save() }
-    }
-    private func save() {
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        model.saveDeepSeekKey(draft); draft = ""
     }
 }
 
@@ -356,28 +349,14 @@ private struct PhoneStatusLine: View {
 /// Relay address (settings) and token (Keychain; shown only as saved / not saved).
 private struct PhoneSettings: View {
     @Bindable var relay: PhoneRelay
-    @State private var draftToken = ""
+    let model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("中转地址")
             TextField("https://….vercel.app", text: $relay.relayURL).textFieldStyle(.roundedBorder)
         }
-        Row("口令") {
-            if relay.hasToken {
-                Text("已存入钥匙串").foregroundStyle(.secondary)
-                Button("更换") { relay.forgetToken() }.buttonStyle(.borderless)
-            } else {
-                SecureField("粘贴口令", text: $draftToken).textFieldStyle(.roundedBorder).frame(width: 110)
-                    .onSubmit { saveToken() }
-                Button("保存") { saveToken() }.disabled(draftToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .onDisappear { saveToken() }
+        CredentialLink(model: model, credential: model.relayToken)
         Text("手机上把截图、文字、链接发到这个地址，会像粘贴一样进来。").font(.caption).foregroundStyle(.secondary)
-    }
-    private func saveToken() {
-        guard !draftToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        relay.saveToken(draftToken); draftToken = ""
     }
 }
 

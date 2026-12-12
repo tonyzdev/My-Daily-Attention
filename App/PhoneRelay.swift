@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import MDACore
 import Observation
-import Security
 
 /// Phone → Mac: a long-poll loop against the relay (mobile/ in this repo, on Vercel).
 /// wait → download images → ingest (same path as a paste, source "phone") → ack. The ack goes out only after the
@@ -17,12 +16,10 @@ final class PhoneRelay {
     var relayURL: String = "" {
         didSet { if oldValue != relayURL { try? model.core?.settings.set(Self.urlKey, relayURL); restart() } }
     }
-    var hasToken: Bool { token != nil }
 
     private let model: AppModel
     private var task: Task<Void, Never>?
     private var wake: Task<Void, Never>?   // the current sleep; cancelled on wake so the loop goes again at once
-    private var token: String?
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 75      // a held wait lasts ≤ 55 s
@@ -33,7 +30,6 @@ final class PhoneRelay {
 
     static let urlKey = "phone.relay_url"
     private static let cursorKey = "phone.relay_cursor"
-    private static let keychainService = "My Daily Attention · phone relay"
 
     init(model: AppModel) {
         self.model = model
@@ -42,29 +38,17 @@ final class PhoneRelay {
         }
     }
 
-    /// Reads the URL from settings and the token from the Keychain. For local testing, MDA_RELAY_URL /
-    /// MDA_RELAY_TOKEN in the environment take precedence (nothing is written anywhere).
+    /// AppModel loads the credential before starting the relay.
     func start() {
         let env = ProcessInfo.processInfo.environment
-        token = env["MDA_RELAY_TOKEN"] ?? Self.keychainRead()
         let saved = model.core?.settings.get(Self.urlKey, default: "") ?? ""
         relayURL = env["MDA_RELAY_URL"] ?? saved   // didSet restarts when it changed
         if state == .off { restart() }
     }
 
-    func saveToken(_ t: String) {
-        let t = t.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        Self.keychainWrite(t)
-        token = t
-        restart()
-    }
-
-    func forgetToken() { Self.keychainDelete(); token = nil; restart() }
-
-    private func restart() {
+    func restart() {
         task?.cancel()
-        guard let base = URL(string: relayURL.trimmingCharacters(in: .whitespaces)), base.scheme != nil, let token, model.core != nil else {
+        guard let base = URL(string: relayURL.trimmingCharacters(in: .whitespaces)), base.scheme != nil, let token = model.relayToken.value, model.core != nil else {
             state = .off; return
         }
         state = .connecting
@@ -77,6 +61,7 @@ final class PhoneRelay {
             do {
                 let cursor = model.core?.settings.get(Self.cursorKey, default: 0) ?? 0
                 let r: WaitResponse = try await call(base, "api/items/wait", query: ["after": "\(cursor)", "hold": "50"], token: token)
+                try Task.checkCancellation()
                 state = .connected
                 backoff = 1
                 if !r.items.isEmpty { try await handle(r.items, base: base, token: token) }
@@ -183,22 +168,4 @@ final class PhoneRelay {
         if (e as? URLError)?.code == .notConnectedToInternet { return "没有网络" }
         return "连不上中转"
     }
-
-    // MARK: Keychain
-
-    private static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecAttrAccount as String: "token"]
-    }
-    static func keychainRead() -> String? {
-        var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
-    }
-    static func keychainWrite(_ t: String) {
-        keychainDelete()
-        var q = query; q[kSecValueData as String] = Data(t.utf8); q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(q as CFDictionary, nil)
-    }
-    static func keychainDelete() { SecItemDelete(query as CFDictionary) }
 }
