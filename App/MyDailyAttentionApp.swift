@@ -212,6 +212,7 @@ final class AppModel {
             }
             recorder?.onSample = { [weak self] s in
                 guard let self else { return }
+                self.screenshotter?.recordingWidget = s.bundleID == Bundle.main.bundleIdentifier && s.windowTitle == "桌面组件"
                 let v = Self.describeNow(s)
                 if v != self.recordingNow { self.recordingNow = v }
             }

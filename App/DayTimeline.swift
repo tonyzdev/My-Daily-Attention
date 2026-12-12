@@ -9,6 +9,7 @@ struct DayTimeline: View {
     let model: AppModel
     let today: TodaySnapshot
     @State private var pull = DayPull.none
+    @State private var showBreakdown = false
     @State private var flash: String?
 
     var body: some View {
@@ -18,7 +19,15 @@ struct DayTimeline: View {
         VStack(spacing: 0) {
             ZStack(alignment: .leading) {
                 Text("计划").frame(width: TimelineCanvas.planW).offset(x: TimelineCanvas.planX)
-                Text("估计").frame(width: TimelineCanvas.actW).offset(x: TimelineCanvas.actX)
+                Button { showBreakdown.toggle() } label: {
+                    HStack(spacing: 2) {
+                        Text("估计")
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                    }.frame(width: 48, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("查看活动类型与用时")
+                .popover(isPresented: $showBreakdown) { ActivityBreakdown(snap: snap) }
+                .offset(x: TimelineCanvas.actX - 8)
             }
             .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,5 +283,34 @@ final class PullScrollView: NSScrollView {
         let y = contentView.isFlipped ? fromTop : maxFromTop - fromTop
         contentView.scroll(to: NSPoint(x: 0, y: y))
         reflectScrolledClipView(contentView)
+    }
+}
+
+private struct ActivityBreakdown: View {
+    let snap: TodaySnapshot
+
+    var body: some View {
+        let style = TimelineStyle()
+        VStack(alignment: .leading, spacing: 12) {
+            Text("这一天的时间去向").font(.headline)
+            ForEach(ActivityKind.allCases, id: \.self) { kind in
+                let total = snap.actual.filter { $0.activityKind == kind }.reduce(0.0) {
+                    $0 + $1.end.timeIntervalSince($1.start)
+                }
+                HStack(spacing: 8) {
+                    if kind == .away {
+                        Image(systemName: "line.diagonal").frame(width: 12)
+                    } else {
+                        RoundedRectangle(cornerRadius: 3).fill(style.activity(kind)).frame(width: 12, height: 12)
+                    }
+                    Text(kind.label)
+                    Spacer()
+                    Text(total > 0 && total < 60 ? "不足 1 分钟" : Fmt.minutes(total)).monospacedDigit()
+                }
+            }
+            Divider()
+            Text("项目左侧有绿色标记，主体沿用工作线颜色。沟通和工具用时不一定属于项目。待确认表示线索不足。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(16).frame(width: 264)
     }
 }

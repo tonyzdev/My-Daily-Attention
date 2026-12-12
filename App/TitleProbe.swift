@@ -5,7 +5,6 @@ import MDACore
 /// Only this actor touches remote AX objects. Keep a live element, never a cached
 /// conversation string: Lark can switch chats without changing its native title.
 actor TitleProbe {
-    private static let lark = ["com.larksuite.larkApp", "com.bytedance.macos.feishu"]
     private var checkedAccessibility = Set<pid_t>()
     private var cache: (name: AXUIElement?, tab: AXUIElement, at: TimeInterval)?
     private var identity: (pid_t, UInt32)?
@@ -18,7 +17,7 @@ actor TitleProbe {
         !Task.isCancelled && now < deadline && !PointerActivity.interrupted(since: started, motion: true)
     }
 
-    static func isLark(_ bundle: String?) -> Bool { lark.contains(bundle ?? "") }
+    static func isLark(_ bundle: String?) -> Bool { LarkNavigation.isLark(bundle) }
 
     static func needsProbe(window: WindowSnapshot.Window?, bundle: String?, appName: String?) -> Bool {
         isLark(bundle) || window?.title == nil || window?.title == appName
@@ -156,11 +155,15 @@ actor TitleProbe {
     /// Cached nodes can be recycled. Recheck the class before reading descendants.
     private func text(_ e: AXUIElement, depth: Int = 0, requireHeader: Bool = false) -> String? {
         var keys = [kAXTitleAttribute, kAXValueAttribute, kAXChildrenAttribute]
-        if requireHeader { keys.append("AXDOMClassList") }
+        if requireHeader { keys += ["AXDOMClassList", kAXDescriptionAttribute] }
         guard let v = batch(e, keys as CFArray) else { return nil }
         if requireHeader, (v[3] as? [String])?.contains("chatWindow_chatName") != true { return nil }
         for case let s as String in v.prefix(2) where !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return s
+        }
+        if requireHeader, let description = v[4] as? String,
+           !description.isEmpty, description.count <= 80, !description.contains("\n") {
+            return description
         }
         if depth < 2 {
             for child in v[2] as? [AXUIElement] ?? [] {

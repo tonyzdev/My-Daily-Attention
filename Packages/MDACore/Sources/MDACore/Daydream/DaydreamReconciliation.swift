@@ -54,17 +54,17 @@ extension DaydreamStepJob {
                          longest_min: Int(s.longestRunSeconds / 60), switch_aways: s.switchAways)
             }.sorted { ($0.actual_min, $0.planned_min) > ($1.actual_min, $1.planned_min) }
             let runs = snap.runs
-            let unattributed = runs.filter { $0.sphereId == nil && $0.label != "away" }.reduce(0) { $0 + $1.end - $1.start }
+            let unattributed = runs.filter { $0.activityKind == .unknown }.reduce(0) { $0 + $1.end - $1.start }
             let away = runs.filter { $0.label == "away" }.reduce(0) { $0 + $1.end - $1.start }
             // Hourly minutes per sphere.
             var hourly: [Int: [String: Double]] = [:]
-            for r in runs where r.sphereId != nil {
+            for r in runs where r.sphereId != nil || r.activityKind == .communication || r.activityKind == .upkeep {
                 var t = r.start
                 while t < r.end {
                     let h = Daydream.hour(Date(timeIntervalSince1970: t))
                     let hourEnd = d0 + Double((Int((t - d0) / 3600) + 1) * 3600)
                     let e = min(r.end, hourEnd)
-                    hourly[h, default: [:]][name(r.sphereId), default: 0] += e - t
+                    hourly[h, default: [:]][r.sphereId == nil ? (r.activityKind?.label ?? "待确认") : name(r.sphereId), default: 0] += e - t
                     t = e
                 }
             }
@@ -75,7 +75,7 @@ extension DaydreamStepJob {
             var timeline: [TimelineRef] = []
             for r in runs where r.end - r.start >= 60 {
                 timeline.append(TimelineRef(ref: "R\(timeline.count + 1)", time: "\(Daydream.hm(r.start))–\(Daydream.hm(r.end))",
-                                            minutes: Int((r.end - r.start) / 60), sphere: r.label == "away" ? "离开" : name(r.sphereId),
+                                            minutes: Int((r.end - r.start) / 60), sphere: r.sphereId == nil ? (r.activityKind?.label ?? "待确认") : name(r.sphereId),
                                             label: r.label == "away" ? "" : (r.label ?? ""), is_switch: r.isSwitch, run_id: r.id))
             }
             let streaks = snap.streaks.filter { $0.end.timeIntervalSince($0.start) >= 600 }.map {

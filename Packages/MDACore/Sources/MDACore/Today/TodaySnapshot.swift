@@ -29,6 +29,7 @@ public struct TimelineBlock: Sendable, Equatable, Identifiable {
     public var colorToken: String?      // s1…s4; nil for away / unattributed
     public var title: String?
     public var isAway: Bool
+    public var activityKind: ActivityKind? = nil
     public var source: String           // plan: ai_quick/daydream/user; actual: derivation producer
     public var isFocus: Bool
     /// Plan only: the block's step was ticked off before the block started.
@@ -509,6 +510,7 @@ public enum TodayReader {
         public var end: Double
         public var sphereId: String?
         public var isSwitch: Bool
+        public var activityKind: ActivityKind? = nil
         public var label: String?
         public init(id: String, derivationId: String, start: Double, end: Double, sphereId: String?, isSwitch: Bool, label: String?) {
             self.id = id; self.derivationId = derivationId; self.start = start; self.end = end

@@ -161,6 +161,6 @@ public enum DayRecompute {
         try stat(nil, "at_computer_seconds", snap.stats.atComputerSeconds)
         try stat(nil, "longest_run_seconds", snap.stats.longestRunSeconds)
         try stat(nil, "switches", Double(snap.stats.switches))
-        try stat(nil, "unattributed_seconds", snap.runs.filter { $0.sphereId == nil && $0.label != "away" }.reduce(0) { $0 + $1.end - $1.start })
+        try stat(nil, "unattributed_seconds", snap.runs.filter { $0.activityKind == .unknown }.reduce(0) { $0 + $1.end - $1.start })
     }
 }

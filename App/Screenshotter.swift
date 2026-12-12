@@ -9,6 +9,7 @@ import ScreenCaptureKit
 /// windows are filtered out of the image. Everything after capture is MDACore's ScreenshotPipeline.
 @MainActor @Observable
 final class Screenshotter {
+    var recordingWidget = false
     private var timer: Timer?
     private var inFlight = false
     private var retry: Timer?
@@ -57,7 +58,7 @@ final class Screenshotter {
     }
 
     func tick() {
-        guard running, !inFlight, CGPreflightScreenCaptureAccess() else { return }
+        guard running, !recordingWidget, !inFlight, CGPreflightScreenCaptureAccess() else { return }
         retry?.invalidate()
         retry = nil
         let now = ProcessInfo.processInfo.systemUptime
@@ -65,6 +66,7 @@ final class Screenshotter {
         guard let front = NSWorkspace.shared.frontmostApplication,
               let snapshot = WindowSnapshot.current(), !snapshot.windows.isEmpty else { return }
         let pid = front.processIdentifier
+        if snapshot.missingForeground(pid:pid,bundle:front.bundleIdentifier,ownPID:ProcessInfo.processInfo.processIdentifier) != nil { return }
         let window = snapshot.front(pid)
         let screens = NSScreen.screens
         let primaryH = screens.first?.frame.height ?? 0

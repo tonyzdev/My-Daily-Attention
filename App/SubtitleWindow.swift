@@ -45,7 +45,7 @@ struct SubtitleView: View {
     var shown: [SubtitleLogRow] {
         rows.filter { r in
             (!hideAway || !r.isAway) &&
-            (filter.isEmpty || r.text.localizedCaseInsensitiveContains(filter) || (r.sphereName ?? "").localizedCaseInsensitiveContains(filter))
+            (filter.isEmpty || (r.activityKind?.label.localizedCaseInsensitiveContains(filter) == true) || r.text.localizedCaseInsensitiveContains(filter) || (r.sphereName ?? "").localizedCaseInsensitiveContains(filter))
         }
     }
 
@@ -73,14 +73,14 @@ struct SubtitleView: View {
                             Text("\(Self.hm(r.start, rows.first?.start))–\(Fmt.hm(r.end))").font(Theme.num(.body)).foregroundStyle(Theme.dim)
                                 .frame(width: Self.timeW, alignment: .leading)
                             Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(Theme.faint).frame(width: Self.durW, alignment: .trailing)
-                            RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : Theme.sphere(r.colorToken)).frame(width: 4)
+                            RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : r.sphereName != nil ? Theme.sphere(r.colorToken) : TimelineStyle().activity(r.activityKind ?? .unknown)).frame(width: 4)
                             VStack(alignment: .leading, spacing: Space.s1) {
                                 Text(r.text).font(Theme.font(.body)).foregroundStyle(r.isAway ? Theme.dim : Theme.ink).textSelection(.enabled)
                                 if let n = r.sphereName {
                                     Text(n + sourceLabel(r.source))
                                         .font(Theme.font(.caption)).foregroundStyle(Theme.sphere(r.colorToken))
                                 } else if !r.isAway {
-                                    Text("未归线").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
+                                    Text(r.kindDetail ?? r.activityKind?.label ?? "待确认").font(Theme.font(.caption)).foregroundStyle(Theme.faint)
                                 }
                             }
                         }
@@ -123,6 +123,7 @@ struct SubtitleView: View {
 
     func sourceLabel(_ source: String?) -> String {
         switch source {
+        case "lark_chat": "（飞书同名会话）"
         case "codex_workspace": "（Codex 工作区）"
         case "user": "（手动修正）"
         case "private_app": "（应用规则）"

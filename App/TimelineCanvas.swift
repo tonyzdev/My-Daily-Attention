@@ -120,6 +120,18 @@ struct TimelineCanvas: View {
                     }
                     return
                 }
+                if b.lane == .actual, let kind = b.activityKind {
+                    ctx.fill(shape, with: .color(style.activity(kind).opacity(kind == .unknown ? 0.64 : 0.88)))
+                    if kind == .project {
+                        ctx.drawLayer { layer in
+                            layer.clip(to: shape)
+                            layer.fill(Path(CGRect(x: x+5, y: top, width: w-5, height: rect.height)),
+                                       with: .color(style.sphere(b.colorToken)))
+                        }
+                    }
+                    if b.source == "user" { ctx.stroke(shape, with: .color(style.ink.opacity(0.7)), lineWidth: 1) }
+                    return
+                }
                 if b.doneEarly {
                     // Its step was done before the block started: an outline with a tick, the slot is free.
                     let c = style.sphere(b.colorToken)

@@ -14,6 +14,8 @@ public struct SubtitleLogRow: Sendable, Equatable, Identifiable {
     public var source: String?
     public var app: String?
     public var excluded: Bool = false
+    public var activityKind: ActivityKind? = nil
+    public var kindDetail: String? = nil
 }
 
 public enum SubtitleLog {
@@ -36,10 +38,16 @@ public enum SubtitleLog {
             var source = b?.source
             if let sphere = l.record?.activity?.codex_sphere_id, b?.sphereId == sphere,
                source != "user", source != "private_app", source != "claim" { source = "codex_workspace" }
+            var detail: String?
+            if b?.activityKind == .unknown, let bundle = l.record?.activity?.bundle_id {
+                if LarkNavigation.isLark(bundle) { detail = "飞书会话未确认" }
+                if bundle == CodexWorkspace.bundle { detail = "Codex 工作区未确认" }
+                if bundle == WindowSnapshot.desktopBundle { detail = "没有可见的前台窗口" }
+            }
             return SubtitleLogRow(id: l.i, start: Date(timeIntervalSince1970: l.start), end: Date(timeIntervalSince1970: l.end),
                                   text: l.text, sphereName: away ? nil : b?.sphereId.flatMap { names[$0] },
                                   colorToken: away ? nil : b?.colorToken, isAway: away, source: source,
-                                  app: l.record?.activity?.app, excluded: excluded.contains(l.record?.activity?.app ?? ""))
+                                  app: l.record?.activity?.app, excluded: excluded.contains(l.record?.activity?.app ?? ""), activityKind:b?.activityKind, kindDetail:detail)
         }
     }
 }

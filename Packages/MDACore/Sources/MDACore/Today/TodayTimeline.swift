@@ -71,6 +71,8 @@ extension TodayReader {
         let confirmedClaims = Set(derivs.filter { $0.coversRunsOnly && $0.producer != CodexReplay.source }.map(\.id))
         resolved = try AttentionRules.apply(db, runs: resolved, from: d0.unix, to: min(nowU, d1.unix),
                                             claims: confirmedClaims, spheres: allSpheres)
+        resolved = try ActivityKinds.apply(db,runs:resolved,from:d0.unix,to:min(nowU,d1.unix),
+                                           claims:confirmedClaims,spheres:allSpheres,excluded:AttentionRules.privateApps(db))
         return (resolved, confirmedClaims)
     }
 
@@ -100,9 +102,9 @@ extension TodayReader {
         let (resolved, confirmedClaims) = try activity(db, period: p, now: now, allSpheres: allSpheres, cache: cache)
         let effective = resolved.map(\.0)
         let actual = resolved.map { r, p in
-            TimelineBlock(id: r.id + "@\(Int(r.start))", lane: .actual, start: .init(timeIntervalSince1970: r.start),
+            TimelineBlock(id: r.id + "@\(r.start)", lane: .actual, start: .init(timeIntervalSince1970: r.start),
                           end: .init(timeIntervalSince1970: r.end), sphereId: r.sphereId,
-                          colorToken: r.sphereId.flatMap { color[$0] }, title: r.label == "away" ? nil : r.label, isAway: r.label == "away",
+                          colorToken: r.sphereId.flatMap { color[$0] }, title: r.label == "away" ? nil : r.label, isAway: r.label == "away", activityKind:r.activityKind,
                           source: confirmedClaims.contains(r.derivationId) ? "claim" : p, isFocus: false)
         }
         let streaks = streaks(effective)

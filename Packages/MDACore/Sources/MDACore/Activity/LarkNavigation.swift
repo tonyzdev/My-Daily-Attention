@@ -3,6 +3,31 @@ import Foundation
 /// A selected sidebar button can expose only AXDescription. Never use a
 /// description from the conversation itself, which may contain other content.
 public enum LarkNavigation {
+    public static func isLark(_ bundle: String?) -> Bool {
+        bundle == "com.larksuite.larkApp" || bundle == "com.bytedance.macos.feishu"
+    }
+
+    static func needsHeader(_ title: String) -> Bool {
+        ["", "消息", "Messenger", "Lark", "飞书", "Feishu"].contains(title)
+    }
+
+    /// Only a known project name above the adjacent chat toolbar qualifies.
+    /// Ignore the conversation list, message body and ambiguous matches.
+    static func header(_ boxes: [OCRLayout.Box], projects: [String:String]) -> String? {
+        let tabs = boxes.filter { box in
+            box.y < 0.25 && ["消息","Messenger"].contains(box.text.trimmingCharacters(in: .whitespaces))
+        }
+        let names = Set(boxes.compactMap { box -> String? in
+            guard box.x >= 0.26, box.y < 0.18, tabs.contains(where: {
+                $0.y > box.y && $0.y - box.y < 0.10 && abs($0.x - box.x) < 0.07
+            }) else { return nil }
+            let name = box.text.trimmingCharacters(in:.whitespaces)
+            return projects[ActivityKinds.normalized(name)] == nil ? nil : name
+        })
+        guard names.count == 1, let name = names.first else { return nil }
+        return "会话：" + name
+    }
+
     /// Only reuse element references, never the previous conversation name.
     public static func canReuse(age: TimeInterval, timeSinceClick: TimeInterval) -> Bool {
         age >= 0 && age < 30 && timeSinceClick > age

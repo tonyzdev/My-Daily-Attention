@@ -111,3 +111,27 @@ public struct InteractionGate: Sendable {
         return .wait
     }
 }
+
+/// A non-activating panel can receive input while NSWorkspace still names
+/// the previous application. Keep a short, revocable local signal only.
+public struct WidgetInteraction: Sendable {
+    private var input: TimeInterval?
+    public init() {}
+    public mutating func received(at now: TimeInterval) { input = now }
+    public mutating func reset() { input = nil }
+    public func active(at now: TimeInterval, sinceOtherInput: TimeInterval) -> Bool {
+        guard let input else { return false }
+        let age = now - input
+        return (0..<4).contains(age) && sinceOtherInput + 0.05 >= age
+    }
+}
+
+extension WindowSnapshot {
+    public static let desktopBundle = "mda.desktop"
+    public func missingForeground(pid: Int32, bundle: String?, ownPID: Int32) -> String? {
+        guard (LarkNavigation.isLark(bundle) || bundle == "com.apple.finder"),
+              !windows.isEmpty, front(pid) == nil else { return nil }
+        let hasOther = windows.contains { $0.pid != ownPID && $0.layer == 0 && $0.frame.width > 40 && $0.frame.height > 40 }
+        return hasOther ? "无可见前台窗口" : "桌面"
+    }
+}
