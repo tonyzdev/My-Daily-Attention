@@ -172,7 +172,7 @@ import Testing
             try db.execute(sql: "INSERT INTO jobs (kind, priority, payload, status, attempts, max_attempts, not_before, needs_llm, created_at) VALUES (?, 30, '{}', 'running', 1, 1, 0, 1, 0)",
                            arguments: [ReplanJob.kind])
         }
-        try await InboxStore(db).retimeTodo("t1", when: "中午", now: bj("2026-12-09 08:55"))
+        try InboxStore(db).retimeTodo("t1", when: "中午", now: bj("2026-12-09 08:55"))
         #expect(try await why("2026-12-09 08:56") == "用户改了待办的时间")
         #expect(try await !Replan.enqueueIfDue(db: db, queue: queue, now: bj("2026-12-09 08:56")))
         let jobs = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM jobs WHERE kind = ?", arguments: [ReplanJob.kind]) }
@@ -181,7 +181,7 @@ import Testing
         for t in ["2026-12-09 09:00", "2026-12-09 09:40"] {
             await #expect(throws: (any Error).self) { _ = try await Replan.run(db: db, runner: runner, now: bj(t), reason: "x") }
         }
-        try await InboxStore(db).retimeTodo("t1", when: "晚上", now: bj("2026-12-09 11:00"))
+        try InboxStore(db).retimeTodo("t1", when: "晚上", now: bj("2026-12-09 11:00"))
         #expect(try await why("2026-12-09 11:01") == nil)
     }
 

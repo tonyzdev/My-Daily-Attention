@@ -13,8 +13,6 @@ enum Space {
     static let card: CGFloat = 8
     /// Colour bars / progress bars.
     static let bar: CGFloat = 4
-    /// Inner radius for a shape inset `by` inside an outer one of radius `outer`.
-    static func inner(_ outer: CGFloat, inset by: CGFloat) -> CGFloat { max(0, outer - by) }
 }
 
 enum Theme {
