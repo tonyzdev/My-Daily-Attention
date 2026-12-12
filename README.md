@@ -127,6 +127,8 @@ open -n build/DerivedData/Build/Products/Debug/MyDailyAttention.app --args --dem
 | `--demo-now HH:mm` | 把演示时钟拨到某个时间（北京时间） |
 | `--open-report` / `--open-subtitles` / `--open-appearance` | 启动后直接打开对应窗口 |
 | `--timeline-shift N` | 时间轴切到相对今天第 N 天 |
+| `--demo-stress` | 加入超长线名/下一步、同时到期的多条长提醒、模拟系统通知关闭（检查布局） |
+| `--demo-size WxH` | 以固定窗口尺寸启动（不保存，不影响真实窗口位置） |
 
 ## 状态
 

@@ -154,19 +154,31 @@ struct TimelineCanvas: View {
 
             // Reminders on the plan lane: a tick at their time with a bell and the first characters of the text. One
             // that waits for a state or event sits at its expected time, dashed and marked ≈. Never a block.
-            for m in snap.markers {
+            // Labels that would overlap (reminders a few minutes apart) merge into one at the latest of them:
+            // "🔔 给房东 +3". Every tick is still drawn at its own time.
+            let labelH: CGFloat = 18
+            var clusters: [[TimelineMarker]] = []
+            for m in snap.markers.sorted(by: { $0.at < $1.at }) {
+                if let last = clusters.last?.last, yd(m.at) - yd(last.at) < labelH { clusters[clusters.count - 1].append(m) } else { clusters.append([m]) }
+            }
+            for group in clusters {
+                for m in group {
+                    let c = Self.markerColor.opacity(m.sent ? 0.5 : 1)
+                    var tick = Path(); tick.move(to: CGPoint(x: Self.planX - 6, y: yd(m.at))); tick.addLine(to: CGPoint(x: Self.planX + Self.planW, y: yd(m.at)))
+                    ctx.stroke(tick, with: .color(c), style: StrokeStyle(lineWidth: 1.5, dash: m.estimated ? [3, 2] : []))
+                }
+                guard let m = group.last else { continue }
                 let yy = yd(m.at)
-                let c = Self.markerColor.opacity(m.sent ? 0.5 : 1)
-                var tick = Path(); tick.move(to: CGPoint(x: Self.planX - 6, y: yy)); tick.addLine(to: CGPoint(x: Self.planX + Self.planW, y: yy))
-                ctx.stroke(tick, with: .color(c), style: StrokeStyle(lineWidth: 1.5, dash: m.estimated ? [3, 2] : []))
-                let label = (m.estimated ? "≈" : "") + String(m.text.prefix(4))
-                let text = Text(Image(systemName: m.estimated ? "bell" : "bell.fill")) + Text(" " + label)
-                let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(m.estimated ? Theme.ink.opacity(0.75) : Theme.ink))
+                let estimated = group.allSatisfy(\.estimated)
+                let c = Self.markerColor.opacity(group.allSatisfy(\.sent) ? 0.5 : 1)
+                let label = group.count > 1 ? String(group[0].text.prefix(3)) + " +\(group.count - 1)" : (m.estimated ? "≈" : "") + String(m.text.prefix(4))
+                let text = Text(Image(systemName: estimated ? "bell" : "bell.fill")) + Text(" " + label)
+                let resolved = ctx.resolve(text.font(Theme.font(.caption, .semibold)).foregroundStyle(estimated ? Theme.ink.opacity(0.75) : Theme.ink))
                 let sz = resolved.measure(in: CGSize(width: Self.planW + Self.actW + 8, height: 20))
                 let rect = CGRect(x: Self.planX - 4, y: yy - sz.height - 3, width: sz.width + 8, height: sz.height + 2)
                 ctx.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(Color.black.opacity(0.55)))
                 ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 4), with: .color(c.opacity(0.8)),
-                           style: StrokeStyle(lineWidth: 1, dash: m.estimated ? [2, 2] : []))
+                           style: StrokeStyle(lineWidth: 1, dash: estimated ? [2, 2] : []))
                 ctx.draw(resolved, at: CGPoint(x: rect.minX + 4, y: rect.midY), anchor: .leading)
             }
 
@@ -200,3 +212,4 @@ struct TimelineCanvas: View {
         }
     }
 }
+

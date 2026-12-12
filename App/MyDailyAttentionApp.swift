@@ -512,7 +512,7 @@ final class AppModel {
         Task { await refresh() }
     }
     /// false when macOS doesn't allow this app's notifications (then due reminders show in the widget).
-    var notificationsAllowed: Bool { notifier.authorized != false }
+    var notificationsAllowed: Bool { notifier.authorized != false && !(isDemo && CommandLine.arguments.contains("--demo-stress")) }
     /// A due reminder the widget showed: done with it.
     func acknowledgeReminder(_ id: String) {
         guard let core else { return }
@@ -644,6 +644,7 @@ final class AppModel {
                 if CommandLine.arguments.contains("--demo-design") { try DemoSeed.seed(db, now: now()) }
                 else { try DemoFragmentedDay.seed(db, now: now()) }
                 let args = CommandLine.arguments
+                if args.contains("--demo-stress") { try DemoStress.seed(db, now: now()) }   // layout checks: long text, many reminders
                 if args.contains("--demo-claim") || args.contains("--demo-claimed") {
                     try DemoClaim.seed(db, now: now(), claim: args.contains("--demo-claimed"))
                 }
