@@ -172,15 +172,11 @@ public enum WakingPeriods {
 
     /// Noon (Beijing) of a yyyy-MM-dd label.
     public static func noon(of day: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "yyyy-MM-dd"
-        return f.date(from: day)?.addingTimeInterval(12 * 3600)
+        DayKey.date(from: day)?.addingTimeInterval(12 * 3600)
     }
 
     public static func nextDay(_ day: String) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "yyyy-MM-dd"
-        guard let d = f.date(from: day) else { return day }
+        guard let d = DayKey.date(from: day) else { return day }
         return DayKey.string(for: d.addingTimeInterval(86_400 + 3600))
     }
 

@@ -341,3 +341,19 @@ import Testing
         #expect(t.dayEnd == nil && t.dayStart == today.start)
     }
 }
+
+@Test func calendarLabelsAndPromptTimesShareBeijingMidnight() async {
+    let midnight = Date(timeIntervalSince1970: 1_735_660_800)
+    await withTaskGroup(of: Void.self) { group in
+        for offset in -16..<16 {
+            group.addTask {
+                let t = midnight.addingTimeInterval(Double(offset))
+                #expect(DayKey.string(for: t) == (offset < 0 ? "2024-12-31" : "2025-01-01"))
+                #expect(BeijingTime.iso(t) == (offset < 0 ? "2024-12-31 23:59 (Tue)" : "2025-01-01 00:00 (Wed)"))
+            }
+        }
+    }
+    #expect(WakingPeriods.nextDay("2024-12-31") == "2025-01-01")
+    #expect(WakingPeriods.nextDay("invalid") == "invalid")
+    #expect(WakingPeriods.noon(of: "2025-01-01") == midnight.addingTimeInterval(43200))
+}

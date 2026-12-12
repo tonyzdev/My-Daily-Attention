@@ -507,15 +507,6 @@ public struct QuickTidyJob: JobHandler {
     }
 }
 
-public enum BeijingTime {
-    public static func iso(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone
-        f.dateFormat = "yyyy-MM-dd HH:mm (EEE)"
-        return f.string(from: d)
-    }
-}
-
 extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }

@@ -53,16 +53,6 @@ public struct SegmentDraft: Sendable, Equatable {
     }
 }
 
-/// Privacy: apps whose window titles are never recorded (and, in M4, never screenshotted).
-public enum PrivacyRules {
-    public static let sensitiveBundles: Set<String> = [
-        "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx",
-        "com.apple.Passwords", "com.apple.keychainaccess", "com.bitwarden.desktop", "com.lastpass.LastPass",
-        "in.sinew.Enpass-Desktop", "com.dashlane.dashlanephonefinal",
-    ]
-    public static func isSensitive(_ bundleID: String?) -> Bool { bundleID.map(sensitiveBundles.contains) ?? false }
-}
-
 /// Pure state machine: samples in, closed segments out. Because the raw layer is append-only, an open
 /// segment is only written when it ends, or every `flushEvery` seconds as a "continue" chunk (so a crash
 /// loses at most one chunk). Consecutive chunks with the same key are merged again in subtitles.
