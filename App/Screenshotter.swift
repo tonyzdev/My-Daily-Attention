@@ -48,16 +48,20 @@ final class Screenshotter {
 
     func stop() { running = false; reschedule() }
 
+    private func retryAfterInteraction() {
+        guard running else { return }
+        retry?.invalidate()
+        retry = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
     func tick() {
         guard running, !inFlight, CGPreflightScreenCaptureAccess() else { return }
         retry?.invalidate()
         retry = nil
-        if PointerActivity.active {
-            retry = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
-            }
-            return
-        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if PointerActivity.interrupted(since: now, motion: true) { retryAfterInteraction(); return }
         guard let front = NSWorkspace.shared.frontmostApplication,
               let snapshot = WindowSnapshot.current(), !snapshot.windows.isEmpty else { return }
         let pid = front.processIdentifier
@@ -70,11 +74,20 @@ final class Screenshotter {
         let display = CGDisplayBounds(displayID)
         let visible = Set(snapshot.visiblePIDs(on: display).compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
         let ctx = context()
-        let now = ProcessInfo.processInfo.systemUptime
-        let age = ActivityRecorder.pollInterval + 0.5
+        // The same window may hold a different chat after a click.
+        let maxAge = ActivityRecorder.pollInterval + 0.5
+        let age = PointerQuietPeriod.readingAge(sinceRelease: PointerActivity.sinceRelease, maxAge: maxAge)
+        let fresh = window.map { ctx.reading?.matches($0, now: now, maxAge: age) == true } ?? false
+        // Wait for the recorder to identify the new conversation, with a
+        // bounded fallback for unavailable titles and missing AX permission.
+        if !fresh, age < maxAge,
+           TitleProbe.isLark(front.bundleIdentifier) || front.bundleIdentifier == ActivityRecorder.egoBundle {
+            retryAfterInteraction()
+            return
+        }
         // Never reuse a different browser window's privacy context.
         if front.bundleIdentifier == ActivityRecorder.egoBundle {
-            guard let window, ctx.reading?.matches(window, now: now, maxAge: age) == true else { return }
+            guard fresh else { return }
         }
         let decision = ScreenshotRules.decide(frontBundle: front.bundleIdentifier,
                                               visibleBundles: visible,
@@ -97,7 +110,14 @@ final class Screenshotter {
             let r: Result<ScreenshotPipeline.Outcome, Error>
             do {
                 let at = Date()   // capture start, not when OCR finishes
-                let img = try await Self.capture(displayID: displayID)
+                guard let img = try await Self.capture(displayID: displayID, since: now),
+                      !PointerActivity.interrupted(since: now, motion: true) else {
+                    await MainActor.run {
+                        self.inFlight = false
+                        self.retryAfterInteraction()
+                    }
+                    return
+                }
                 r = .success(try await pipeline.process(img, at: at, bundleID: bundle, appName: appName, windowTitle: title, ocrRect: ocrRect))
             } catch { r = .failure(error) }
             await MainActor.run {
@@ -110,7 +130,8 @@ final class Screenshotter {
         }
     }
 
-    nonisolated static func capture(displayID: CGDirectDisplayID) async throws -> CGImage {
+    nonisolated static func capture(displayID: CGDirectDisplayID, since start: TimeInterval) async throws -> CGImage? {
+        guard !PointerActivity.interrupted(since: start, motion: true) else { return nil }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
             throw NSError(domain: "MDA", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display"])
@@ -122,6 +143,7 @@ final class Screenshotter {
         cfg.width = display.width * max(scale, 1)
         cfg.height = display.height * max(scale, 1)
         cfg.showsCursor = false
+        guard !PointerActivity.interrupted(since: start, motion: true) else { return nil }
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
     }
 }
