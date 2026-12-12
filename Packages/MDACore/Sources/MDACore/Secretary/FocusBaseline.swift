@@ -41,54 +41,102 @@ public enum FocusBaseline {
     public static func compute(_ db: Database, now: Date) throws -> Int {
         let ps = try WakingPeriods.all(db, now: now.unix).filter { $0.start < now }
         let recent = Array(ps.suffix(8).filter { $0.upper <= now || $0.end != nil }.suffix(7))
-        let key = try cacheKey(db, recent: recent, now: now)
-        if let hit = cache.get(key) { return hit }
+        guard !recent.isEmpty else { return defaultMinutes }
+        let shared = try sharedInputs(db)
         var longest: [Double] = []
         var outcomes: [(Double, Double)] = []
         for p in recent {
-            let s = try TodayReader.snapshot(db, now: min(p.upper, now).addingTimeInterval(-1), period: p)
-            longest.append(s.stats.longestRunSeconds / 60)
-            for b in s.plan where b.isFocus && b.end <= now {
-                guard !b.suggested, b.sphereId != nil else { continue }
-                let did = s.runs.filter { $0.sphereId == b.sphereId }
+            let cutoff = min(p.upper, now)
+            let key = try periodKey(db, period: p, cutoff: cutoff, shared: shared)
+            let sample: Sample
+            if let hit = cache.get(db, key) {
+                sample = hit
+            } else {
+                let rules = RuleAttribution.Cache()
+                let snap = try TodayReader.snapshot(db, now: cutoff.addingTimeInterval(-1), period: p, cache: rules)
+                sample = Sample(snapshot: snap)
+                // A referenced segment may arrive outside this period and change the learned map.
+                if !rules.missingSegments.withLock({ $0 }) { cache.set(db, key, sample) }
+            }
+            longest.append(sample.longest)
+            outcomes += sample.outcomes.filter { $0.0 <= now.unix }
+        }
+        return baseline(longestPerDay: longest, outcomes: outcomes.sorted { $0.0 < $1.0 }.map(\.1))
+    }
+
+    private struct Sample {
+        let longest: Double
+        let outcomes: [(Double, Double)]
+
+        init(snapshot: TodaySnapshot) {
+            longest = snapshot.stats.longestRunSeconds / 60
+            outcomes = snapshot.plan.compactMap { b in
+                guard b.isFocus, !b.suggested, b.sphereId != nil else { return nil }
+                let did = snapshot.runs.filter { $0.sphereId == b.sphereId }
                     .reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
-                outcomes.append((b.end.unix, did / max(1, b.end.timeIntervalSince(b.start))))
+                return (b.end.unix, did / max(1, b.end.timeIntervalSince(b.start)))
             }
         }
-        let v = baseline(longestPerDay: longest, outcomes: outcomes.sorted { $0.0 < $1.0 }.map(\.1))
-        cache.set(key, v)
-        return v
     }
 
-    /// What the result depends on: the periods read (and how far into an open one), and the latest change to the
-    /// record those snapshots read.
-    static func cacheKey(_ db: Database, recent: [DayPeriod], now: Date) throws -> String {
+    // RuleAttribution learns across periods. Keep changes to those assignments,
+    // plan visibility, explicit corrections and privacy rules global.
+    private static func sharedInputs(_ db: Database) throws -> [DatabaseValue] {
         let row = try Row.fetchOne(db, sql: """
-            SELECT (SELECT max(created_at) FROM derivations) AS d, (SELECT count(*) FROM derivations) AS dn,
-                   (SELECT group_concat(block_id || accepted) FROM plan_choices) AS a,
-                   (SELECT group_concat(name || excluded) FROM private_apps) AS rules,
-                   (SELECT group_concat(id) FROM profile_facts WHERE source='stated' AND superseded_by IS NULL) AS prefs, (SELECT count(*) FROM activity_segments) AS s,
-                   (SELECT max(end_at) FROM activity_segments) AS se, (SELECT count(*) FROM spheres) AS sp,
-                   (SELECT group_concat(status) FROM spheres) AS ss, (SELECT count(*) FROM next_steps WHERE done_at IS NOT NULL) AS nd
+            SELECT (SELECT id FROM derivations WHERE kind IN ('plan','attribution') ORDER BY rowid DESC LIMIT 1),
+                   (SELECT id FROM attributed_runs ORDER BY rowid DESC LIMIT 1),
+                   (SELECT id FROM plan_blocks ORDER BY rowid DESC LIMIT 1),
+                   (SELECT json_group_array(json_array(block_id,accepted,at)) FROM plan_choices),
+                   (SELECT json_group_array(batch) FROM undone_corrections),
+                   (SELECT json_group_array(derivation_id) FROM line_claims WHERE status='claimed'),
+                   (SELECT json_group_array(json_array(name,excluded)) FROM private_apps),
+                   (SELECT json_group_array(statement) FROM profile_facts WHERE source='stated' AND superseded_by IS NULL),
+                   (SELECT json_group_array(json_array(id,name,status,completed_at,slot)) FROM spheres),
+                   (SELECT json_group_array(json_array(sphere_id,waiting,updated_at)) FROM project_briefs),
+                   (SELECT json_group_array(json_array(id,sphere_id,dropped_at)) FROM next_steps
+                    WHERE id IN (SELECT next_step_id FROM plan_blocks WHERE next_step_id IS NOT NULL))
             """)
-        let parts = recent.map { "\($0.start.unix)-\(min($0.upper, now).unix)" }
-        return parts.joined(separator: ",") + "|" + (row.map { r in
-            ["d", "dn", "a", "rules", "prefs", "s", "se", "sp", "ss", "nd"].map { "\(r[$0] as DatabaseValue)" }.joined(separator: ";")
-        } ?? "")
+        return row.map { Array($0.databaseValues) } ?? []
     }
 
-    final class Cache: @unchecked Sendable {
+    private struct Key: Equatable {
+        let period: DayPeriod
+        let cutoff: Date
+        let shared: [DatabaseValue]
+        let lastSegment: String?
+    }
+
+    private static func periodKey(_ db: Database, period: DayPeriod, cutoff: Date, shared: [DatabaseValue]) throws -> Key {
+        // Raw segments are append-only. Insertion order catches late arrivals
+        // even when they end before the previous latest event.
+        let id = try String.fetchOne(db, sql: """
+            SELECT id FROM activity_segments WHERE start_at < ? AND end_at > ? ORDER BY rowid DESC LIMIT 1
+            """, arguments: [cutoff.unix, period.start.unix])
+        return Key(period: period, cutoff: cutoff, shared: shared, lastSegment: id)
+    }
+
+    private final class Cache: @unchecked Sendable {
+        private struct Entry {
+            weak var owner: Database?
+            let key: Key
+            let sample: Sample
+        }
         private let lock = NSLock()
-        private var items: [(String, Int)] = []
-        func get(_ k: String) -> Int? { lock.lock(); defer { lock.unlock() }; return items.first { $0.0 == k }?.1 }
-        func set(_ k: String, _ v: Int) {
+        private var items: [Entry] = []
+
+        func get(_ db: Database, _ key: Key) -> Sample? {
             lock.lock(); defer { lock.unlock() }
-            items.removeAll { $0.0 == k }
-            items.insert((k, v), at: 0)
-            if items.count > 16 { items.removeLast() }
+            return items.first { $0.owner === db && $0.key == key }?.sample
+        }
+
+        func set(_ db: Database, _ key: Key, _ sample: Sample) {
+            lock.lock(); defer { lock.unlock() }
+            items.removeAll { $0.owner == nil || ($0.owner === db && $0.key.period.start == key.period.start) }
+            items.insert(Entry(owner: db, key: key, sample: sample), at: 0)
+            if items.count > 64 { items.removeLast() }
         }
     }
-    static let cache = Cache()
+    private static let cache = Cache()
 }
 
 /// Explicit choices only. A report impression has no scheduling effect.
