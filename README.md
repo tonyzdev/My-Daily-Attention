@@ -68,7 +68,7 @@ MDA 根据电脑活动估计各个项目的投入，结合你写下的目标和�
 - **本地优先**：所有原始记录（窗口片段、截图、OCR 文字、粘贴内容）只存在 `~/Library/Application Support/MyDailyAttention/` 的 SQLite 里。
 - **模型输入**：包括字幕、已确认项目记忆和待办等文字；只有日梦复盘会附带少量代表性截图（长边 ≤ 1280）。每次调用的输入输出都完整存档，可以随时翻看 AI 看到了什么。
 - **截图排除**：密码管理器、钥匙串、银行和支付 App / 网站、无痕窗口一律不截；**只要屏幕上出现**被排除的窗口（不止前台）就跳过。可以在设置里追加自己的排除列表，或一键暂停。
-- **密钥与口令**：在看板左下角的「设置」中打开「密钥与口令」，可添加、更换或移除 DeepSeek API 密钥和手机中转口令。沿用 macOS 钥匙串，移除只影响本机。设置了 `MDA_DEEPSEEK_API_KEY` 或 `MDA_RELAY_TOKEN` 时，对应项由环境变量提供，只读。手机网页另用浏览器本地存储保存口令。
+- **密钥与口令**：在看板左下角的「设置」中打开「密钥与口令」，可添加、更换或移除 DeepSeek API 密钥和手机中转口令。凭据使用 AES-GCM 加密，保存在应用数据目录的 `Credentials` 中，加密后的随机密钥单独保存在 `~/.local/share/MyDailyAttention`。目录权限为 0700，文件为 0600。更新后在同一台 Mac、同一登录账号下自动读取。安全边界是登录账号的文件权限，能读取两处文件并获得设备和账号标识的程序也可解密。换机后请重新添加。旧版用户请分别点「从旧钥匙串导入」（可能弹出一次系统授权），或直接添加。完成前对应功能缺少凭据。启动时不访问旧钥匙串，移除本机副本也不会删除旧条目。设置了 `MDA_DEEPSEEK_API_KEY` 或 `MDA_RELAY_TOKEN` 时，对应项由环境变量提供，只读。手机网页另用浏览器本地存储保存口令。
 - **本机会话读取可选**：关联后按工作目录筛选本地会话，状态识别不调用模型，不会向会话发消息。
 - **模型调用隔离**：调用 codex CLI 时使用 `--ephemeral --ignore-user-config -s read-only`，不写会话历史、不继承你的配置、不能改文件；同一时间只跑 1 个进程。
 
@@ -120,7 +120,7 @@ xcodegen generate && xcodebuild -project MyDailyAttention.xcodeproj -scheme MyDa
 cd Packages/MDACore && swift test
 ```
 
-**签名**：默认是 ad-hoc 签名 + 占位 bundle id，谁都能编译。但 macOS 只对稳定签名保留"辅助功能 / 屏幕录制"授权，日常使用建议用自己的证书：
+**本地构建签名**。直接使用 Xcode 构建时默认采用临时签名，每次编译后系统可能要求重新授权。日常开发可以配置自己的证书。
 
 ```bash
 cp Config/Local.example.xcconfig Config/Local.xcconfig
@@ -128,19 +128,23 @@ cp Config/Local.example.xcconfig Config/Local.xcconfig
 
 然后填入你的 `DEVELOPMENT_TEAM` 和 `MDA_BUNDLE_ID`（`Local.xcconfig` 已被 git 忽略）。
 
-**权限**：在「设置 → 记录与截图 → 系统权限」点「请求授权」，可分别申请辅助功能（读取窗口标题、打字计数）、屏幕录制（截图 OCR）和自动化（先启动 ego lite，再申请读取标签页）。若没有弹窗或曾拒绝，点对应行的「系统设置」手动开启。录屏已开启仍未生效时，退出并重新打开应用。通知权限用于发送提醒，也可以在这里查看和管理。
+**构建身份**：正式版保留原标识。Debug 使用「开发版」和独立的 `.Dev` 标识。预览构建请在 Debug 下加 `MDA_VARIANT=Preview`，显示「预览版」并使用 `.Preview` 标识。正式版第一次有提醒到期时才自动申请通知，开发版和预览版仅在手动点击时申请。
+
+**权限**：在「设置 → 记录与截图 → 系统权限」点「请求授权」，可分别申请辅助功能（读取窗口标题、打字计数）、屏幕录制（截图 OCR）和自动化（先启动 ego lite，再申请读取标签页）。若没有弹窗或曾拒绝，点对应行的「系统设置」手动开启。录屏开关已开启时，先退出并重新打开应用。如果仍显示「未允许」，点「修复录屏权限」，再按系统提示手动允许。修复只重置当前应用的录屏授权。通知权限用于发送提醒，也可以在这里查看和管理。
 
 ## Mac 发版
 
 在 Apple Silicon Mac 上使用上面的构建环境。版本号和构建号统一在 [Config/Version.xcconfig](Config/Version.xcconfig) 设置。每次新版本递增两项，例如从 `0.1.0 (1)` 改为 `0.1.1 (2)`，提交后在干净的工作区执行。
 
-- `scripts/release package` 运行核心测试和钥匙串检查，生成 arm64 Release，核对版本、架构和签名，输出 ZIP 和 SHA-256 到 `build/releases/v版本号/`。
+- `scripts/release package` 运行核心测试和本地凭据检查，生成 arm64 Release，核对版本、架构和签名，输出 ZIP 和 SHA-256 到 `build/releases/v版本号/`。
 - `scripts/release tag` 重新执行打包，用本机钥匙串中的 Sparkle 签名密钥签署 ZIP 及更新清单，验证签名后将两份文件的 SHA-256 写入本地附注标签，例如 `v0.1.0`。已有同名标签时停止。请保留 ZIP 和 XML 原件到发布完成。
 - `scripts/release publish` **会公开发布**。需先登录 GitHub CLI，并确保本地标签、当前提交与 GitHub 的 `main` 指向同一提交。脚本核对 ZIP 和签名清单，推送该标签，创建带更新说明、ZIP、校验文件和 `appcast-<Bundle ID>.xml` 的 GitHub Release。若标签已推送但上传失败，先检查 GitHub Releases 中是否有草稿。
 
-官方包沿用 `com.example.MyDailyAttention`，发布前检查本机签名覆盖。自定义 Bundle ID 会使用独立的清单地址，仅能接收为该 ID 发布的版本。Sparkle 使用构建号判断新旧，每次发版须递增。正式签名使用钥匙串账户 `tonyzdev.MyDailyAttention.updates`，公钥在 `project.yml`。换发版机须安全迁移原密钥，避免旧客户端无法验签。发布后从 GitHub 最新正式版下载地址复验清单和 ZIP，与附注标签中的两个摘要对照。
+官方包沿用 `com.example.MyDailyAttention`，发布前检查本机签名覆盖。自定义 Bundle ID 会使用独立的清单地址，仅能接收为该 ID 发布的版本。Sparkle 使用构建号判断新旧，每次发版须递增。Sparkle 更新签名使用钥匙串账户 `tonyzdev.MyDailyAttention.updates`，公钥在 `project.yml`。换发版机须安全迁移原密钥，避免旧客户端无法验签。发布后从 GitHub 最新正式版下载地址复验清单和 ZIP，与附注标签中的两个摘要对照。
 
-日常发版建议在合并后从最新的 `main` 打标签。默认使用 ad-hoc 签名，打包会沿用本机可选的 `Config/Local.xcconfig`。流程不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
+从 0.3.6 起，正式发版使用固定的项目自签名证书。首次从临时签名升级时可能需要重新授权。若系统开关已开但录屏仍不可用，可使用「设置 → 记录与截图 → 修复录屏权限」。自签名不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
+
+`scripts/sign-release` 负责正式包签名。发版机可在钥匙串中安装原代码签名身份，或提供本机可执行程序 `~/.config/mydailyattention/sign-release`，接收证书 SHA-1 指纹和应用路径两个参数，使用该身份签名。签名前应检查本机的 `Config/Local.xcconfig`，确保没有覆盖正式标识。打包和发布前均核验完整签名、证书 SHA-256、应用标识和代码身份要求，并拒绝允许调试器附加的包。换发版机时须分别迁移原证书及私钥和 Sparkle 更新密钥。请勿提交私钥、密码或签名凭据。
 
 ## 让编程智能体读 inbox
 

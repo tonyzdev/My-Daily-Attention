@@ -170,10 +170,12 @@ final class AppModel {
     var permAccessibility = false
     var permAutomation: PermissionStatus = .unchecked
     var permScreen = false
+    let screenRepair = ScreenPermissionRepair()
 
     func refreshPermissions() {
         permAccessibility = ActivityRecorder.axTrusted
-        permScreen = CGPreflightScreenCaptureAccess()
+        permScreen = !isDemo && CGPreflightScreenCaptureAccess()
+        if permScreen { screenRepair.clearResult() }
         permAutomation = .automation(ActivityRecorder.egoAutomationStatus(ask: false))
         if !isDemo { Task { await notifier.refreshAuthorization() } }
     }
@@ -338,10 +340,19 @@ final class AppModel {
 
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
+    private static var credentialDirectory: URL {
+        if ProcessInfo.processInfo.environment["MDA_SUPPORT_DIR"]?.isEmpty == false {
+            return AppPaths.supportDir.appendingPathComponent("TestAccount")
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/MyDailyAttention")
+    }
+
     let deepseekKey = Credential("DeepSeek API 密钥", variable: "MDA_DEEPSEEK_API_KEY",
-        item: KeychainItem(service: "My Daily Attention · DeepSeek", account: "api_key"))
+        item: LocalCredential(root: AppPaths.supportDir, slot: .deepseek, accountDirectory: AppModel.credentialDirectory),
+        legacyRead: LegacyKeychainItem(service: "My Daily Attention · DeepSeek", account: "api_key").read)
     let relayToken = Credential("手机中转口令", variable: "MDA_RELAY_TOKEN",
-        item: KeychainItem(service: "My Daily Attention · phone relay", account: "token"))
+        item: LocalCredential(root: AppPaths.supportDir, slot: .relay, accountDirectory: AppModel.credentialDirectory),
+        legacyRead: LegacyKeychainItem(service: "My Daily Attention · phone relay", account: "token").read)
     var deepseekHasKey: Bool { deepseekKey.status == .saved || deepseekKey.status == .environment }
     /// Codex out of quota until this time (nil: not paused). Refreshed with the counts.
     var codexPausedUntil: Date?
@@ -450,7 +461,7 @@ final class AppModel {
     var inboxError: String?
 
     /// false when macOS doesn't allow this app's notifications (then due reminders show in the widget).
-    var notificationsAllowed: Bool { notifier.authorized != false && !(isDemo && CommandLine.arguments.contains("--demo-stress")) }
+    var notificationsAllowed: Bool { isDemo ? !CommandLine.arguments.contains("--demo-stress") : notifier.authorized == true }
 
     // MARK: Undo, shown in place (6 s)
 
@@ -573,8 +584,6 @@ final class AppModel {
             if isDemo {
                 recording = true
                 recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention")
-            } else {
-                await notifier.requestAuthorization()
             }
             refreshCodexHealth()
             await refresh()

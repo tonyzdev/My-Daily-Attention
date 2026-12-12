@@ -83,7 +83,7 @@ struct DashboardSettings: View {
                 _ = await Task.detached { ActivityRecorder.egoAutomationStatus(ask: true) }.value
             }
             PermRow(title: "屏幕录制（截图）", status: model.permScreen ? .allowed : .unchecked,
-                    pane: .screen, hint: "若已开启仍未生效，请退出并重新打开本应用。") {
+                    pane: .screen) {
                 _ = CGRequestScreenCaptureAccess()
             }
             PermRow(title: "通知（提醒）", status: model.notifier.authorized.map { $0 ? .allowed : .denied } ?? .notDetermined,
@@ -271,7 +271,7 @@ private struct PhoneStatusLine: View {
     }
 }
 
-/// Relay address (settings) and token (Keychain; shown only as saved / not saved).
+/// Relay address (settings) and token (local credential, value hidden).
 private struct PhoneSettings: View {
     @Bindable var relay: PhoneRelay
     let model: AppModel
@@ -315,11 +315,11 @@ private struct PermRow: View {
     let title: String
     let status: PermissionStatus
     let pane: PermissionPane
-    var hint = ""
     let request: @MainActor () async -> Void
     @State private var requesting = false
     @State private var attempted = false
     @State private var openFailed = false
+    private var repair: ScreenPermissionRepair { model.screenRepair }
 
     var body: some View {
         let ok = status == .allowed
@@ -330,7 +330,7 @@ private struct PermRow: View {
                 Text(title)
                 Spacer()
                 Text(status.label).foregroundStyle(Theme.dim)
-                switch status.action(attempted: attempted) {
+                switch status.action(attempted: attempted || (pane == .screen && repair.outcome != nil)) {
                 case .request:
                     Button(requesting ? "请求中…" : "请求授权") {
                         requesting = true
@@ -349,10 +349,37 @@ private struct PermRow: View {
                 }
             }
             .buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4))
+            .disabled(pane == .screen && repair.running)
+            if !ok && pane == .screen {
+                HStack {
+                    Text("系统开关已开，重启后仍未允许？")
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+                    Spacer(minLength: Space.s1)
+                    Button(repair.running ? "修复中…" : "修复录屏权限") {
+                        guard !model.isDemo, !requesting, !repair.running else { return }
+                        Task {
+                            await repair.repair()
+                            attempted = true
+                            openFailed = false
+                            model.refreshPermissions()
+                        }
+                    }
+                    .buttonStyle(DashboardButtonStyle(color: Theme.accent, inset: 4))
+                    .fixedSize()
+                    .disabled(requesting || repair.running)
+                }
+                if repair.outcome == .failed {
+                    Note(text: "重置失败。请在系统设置中移除本应用的录屏条目，再点「＋」添加当前应用。", color: Theme.error)
+                } else if repair.outcome == .requested {
+                    Note(text: "请在系统设置中开启录屏，按提示退出并重新打开本应用。", color: Theme.dim)
+                } else {
+                    Note(text: "修复只会清除本应用的录屏授权并重新申请，仍需你手动允许。", color: Theme.dim)
+                }
+            }
             if !ok && openFailed {
                 Note(text: "无法打开设置，请手动前往系统设置开启。", color: Theme.error)
-            } else if !ok && attempted && status.action(attempted: true) == .settings {
-                Note(text: "若系统未弹窗，请在系统设置中允许 My Daily Attention。" + hint, color: Theme.dim)
+            } else if !ok && (pane != .screen || repair.outcome == nil) && attempted && status.action(attempted: true) == .settings {
+                Note(text: "若系统未弹窗，请在系统设置中允许 My Daily Attention。", color: Theme.dim)
             }
         }
         .font(.callout)

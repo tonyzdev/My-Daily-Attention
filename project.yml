@@ -25,7 +25,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: My Daily Attention
+        CFBundleDisplayName: "$(MDA_DISPLAY_NAME)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
@@ -49,5 +49,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MDA_BUNDLE_ID)
+        MDA_DISPLAY_NAME: My Daily Attention
         PRODUCT_NAME: MyDailyAttention
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          MDA_VARIANT: Dev
+          MDA_NAME_Dev: My Daily Attention 开发版
+          MDA_NAME_Preview: My Daily Attention 预览版
+          MDA_DISPLAY_NAME: $(MDA_NAME_$(MDA_VARIANT))
+          PRODUCT_BUNDLE_IDENTIFIER: $(MDA_BUNDLE_ID).$(MDA_VARIANT)

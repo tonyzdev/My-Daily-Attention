@@ -1,0 +1,34 @@
+#!/bin/bash
+# codesign selects by SHA-1. Also pin the full SHA-256 of the leaf certificate.
+set -euo pipefail
+identity=F605267B4A3357DBEC33D1BCA7C967A1AB8ED248
+leaf=CAA7E2E20FFADCF2FCCDD1D6C2368B50601FDFB2AAF6BD47FDEA0B9DBEF96A46
+bundle=com.example.MyDailyAttention
+fail() { echo "$*" >&2; exit 1; }
+[[ $# == 2 && ( $1 == sign || $1 == verify ) ]] || fail "Usage: scripts/sign-release sign|verify app"
+app=$2
+[[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == "$bundle" ]] || fail "Unexpected release bundle ID."
+if [[ $1 == sign ]]; then
+  signer="$HOME/.config/mydailyattention/sign-release"
+  if [[ -x $signer ]]; then
+    "$signer" "$identity" "$app"
+  else
+    codesign --force --sign "$identity" --timestamp=none --preserve-metadata=entitlements,flags "$app"
+  fi
+fi
+
+codesign --verify --deep --strict --all-architectures "$app"
+tmp=$(mktemp -d)
+trap 'find "$tmp" -type f -name "cert*" -delete; rmdir "$tmp"' EXIT
+codesign -d --extract-certificates="$tmp/cert" "$app"
+codesign -d --entitlements :- "$app" > "$tmp/cert-entitlements.plist" 2>/dev/null
+plutil -lint -s "$tmp/cert-entitlements.plist"
+if [[ $(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow'  "$tmp/cert-entitlements.plist" 2>/dev/null || true) == true ]]; then
+  fail "Release must not permit debugger attachment."
+fi
+[[ $(shasum -a 256 "$tmp/cert0" | awk '{print toupper($1)}') == "$leaf" ]] || fail "Wrong release certificate."
+expected="identifier \"$bundle\" and certificate leaf = H\"$(echo "$identity" | tr A-F a-f)\""
+actual=$(codesign -dr - "$app" 2>&1 | sed -n 's/^designated => //p')
+[[ "$actual" == "$expected" ]] || fail "Unexpected designated requirement: $actual"
+codesign --verify --strict -R="$expected" "$app"
+echo "Verified stable release identity for $bundle"
