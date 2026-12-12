@@ -163,8 +163,7 @@ public enum Daydream {
         if !asleep, away >= Double(settings.awayMinutes) * 60 {
             // What they said still stands: not contradicted, not over (they haven't already slept and come back), and
             // said in this waking period.
-            let st = try SecretaryState.compute(db, now: now)
-            asleep = st.said.contains { $0.status.kind == .sleep && $0.conflict == nil && !$0.fulfilled && !$0.stale && $0.status.saidAt >= cur.start }
+            asleep = try SecretaryState.standingSleep(db, period: cur, now: now)
         }
         // Runs that failed during this absence: at most maxFailedAutoRuns, then wait for the next sleep.
         guard asleep, try failedAutoRuns(db, day: cur.day, since: last) < maxFailedAutoRuns,

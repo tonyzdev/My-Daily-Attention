@@ -124,14 +124,13 @@ public struct Replan: LLMTask {
     /// `maxFailedPerPeriod` failed attempts per period.
     public static func reason(_ db: Database, now: Date) throws -> String? {
         let n = now.unix
-        let last = try lastAttempt(db)
-        let state = try SecretaryState.compute(db, now: now)
-        guard state.presence == .atComputer else { return nil }
+        guard try SecretaryState.atComputer(db, now: now) else { return nil }
         let hasWork = try Bool.fetchOne(db, sql: """
             SELECT EXISTS (SELECT 1 FROM spheres WHERE status = 'active') OR EXISTS (SELECT 1 FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL)
             """) ?? false
         guard hasWork else { return nil }
-        let p = state.period
+        let last = try lastAttempt(db)
+        let p = try TodayReader.period(db, for: now, now: now)
         guard try failedAttempts(db, since: p.start.unix) < maxFailedPerPeriod else { return nil }
         // The user said when a to-do should happen: follow it now (each word of theirs triggers at most one attempt).
         if try Bool.fetchOne(db, sql: """
@@ -140,11 +139,17 @@ public struct Replan: LLMTask {
             return "用户改了待办的时间"
         }
         // Woke up, been here 10 min, and nothing planned (nor tried) for the rest of the period.
-        if n - p.start.unix >= 600, n - p.start.unix < 3 * 3600, last < p.start.unix, state.remaining.isEmpty, state.currentBlock == nil {
+        let morning = n - p.start.unix >= 600 && n - p.start.unix < 3 * 3600 && last < p.start.unix
+        guard morning || n - last >= minGap else { return nil }
+        let snapshot = try TodayReader.snapshot(db, now: now, period: p)
+        var names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
+        names[Leisure.id] = Leisure.name
+        let (current, remaining, missed) = SecretaryState.assessPlan(snapshot, names: names, now: now)
+        if morning, remaining.isEmpty, current == nil {
             return "醒来后这一天还没有计划"
         }
         guard n - last >= minGap else { return nil }
-        if let m = state.missed.last(where: { $0.end.unix > last && $0.end.unix >= n - 3 * 3600 }) {
+        if let m = missed.last(where: { $0.end.unix > last && $0.end.unix >= n - 3 * 3600 }) {
             return "错过了计划块「\(m.title ?? m.line ?? "")」"
         }
         if try Bool.fetchOne(db, sql: """
