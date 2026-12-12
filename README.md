@@ -95,6 +95,23 @@ cp Config/Local.example.xcconfig Config/Local.xcconfig
 
 **权限**：首次运行需要在系统设置里授予 辅助功能（读取窗口标题、打字计数）、屏幕录制（截图 OCR）、自动化（读取浏览器标签页）。
 
+## 让编程智能体读 inbox
+
+[`agent-skills/mda-inbox`](agent-skills/mda-inbox/) 是一个给编程智能体（Claude Code 等）用的 skill：只读地查 My Daily Attention 的收集箱，找到你在 Mac 上粘贴或从手机「发到 Mac」的那一条，打开它（截图、链接、文字）并接着干活。
+
+用法举例：手机上看到一篇帖子 → 发到 Mac → 回到电脑前对智能体说「看一下我 mda 里那个讲 XX 的帖子」。
+
+安装（软链接到 `~/.claude/skills`，`git pull` 后自动是最新版）：
+
+```bash
+agent-skills/install.sh
+```
+
+其他读取 `SKILL.md` 文件夹的智能体，把它的 skills 目录作为参数传入，例如 `agent-skills/install.sh ~/.codex/skills`。
+
+- 需要 `sqlite3`（macOS 自带）。数据库默认在 `~/Library/Application Support/MyDailyAttention/attention.sqlite`，可用环境变量 `MDA_DB` 指定别的位置。
+- 只读打开数据库，不改任何记录。也可以直接用命令行：`agent-skills/mda-inbox/mda-inbox.sh recent 15`、`search 关键词`、`show <id>`。
+
 ## 演示模式
 
 不需要任何权限、不调用模型、不写入真实数据库：
