@@ -120,7 +120,7 @@ xcodegen generate && xcodebuild -project MyDailyAttention.xcodeproj -scheme MyDa
 cd Packages/MDACore && swift test
 ```
 
-**签名**：默认是 ad-hoc 签名 + 占位 bundle id，谁都能编译。但 macOS 只对稳定签名保留"辅助功能 / 屏幕录制"授权，日常使用建议用自己的证书：
+**本地构建签名**。直接使用 Xcode 构建时默认采用临时签名，每次编译后系统可能要求重新授权。日常开发可以配置自己的证书。
 
 ```bash
 cp Config/Local.example.xcconfig Config/Local.xcconfig
@@ -140,9 +140,11 @@ cp Config/Local.example.xcconfig Config/Local.xcconfig
 - `scripts/release tag` 重新执行打包，用本机钥匙串中的 Sparkle 签名密钥签署 ZIP 及更新清单，验证签名后将两份文件的 SHA-256 写入本地附注标签，例如 `v0.1.0`。已有同名标签时停止。请保留 ZIP 和 XML 原件到发布完成。
 - `scripts/release publish` **会公开发布**。需先登录 GitHub CLI，并确保本地标签、当前提交与 GitHub 的 `main` 指向同一提交。脚本核对 ZIP 和签名清单，推送该标签，创建带更新说明、ZIP、校验文件和 `appcast-<Bundle ID>.xml` 的 GitHub Release。若标签已推送但上传失败，先检查 GitHub Releases 中是否有草稿。
 
-官方包沿用 `com.example.MyDailyAttention`，发布前检查本机签名覆盖。自定义 Bundle ID 会使用独立的清单地址，仅能接收为该 ID 发布的版本。Sparkle 使用构建号判断新旧，每次发版须递增。正式签名使用钥匙串账户 `tonyzdev.MyDailyAttention.updates`，公钥在 `project.yml`。换发版机须安全迁移原密钥，避免旧客户端无法验签。发布后从 GitHub 最新正式版下载地址复验清单和 ZIP，与附注标签中的两个摘要对照。
+官方包沿用 `com.example.MyDailyAttention`，发布前检查本机签名覆盖。自定义 Bundle ID 会使用独立的清单地址，仅能接收为该 ID 发布的版本。Sparkle 使用构建号判断新旧，每次发版须递增。Sparkle 更新签名使用钥匙串账户 `tonyzdev.MyDailyAttention.updates`，公钥在 `project.yml`。换发版机须安全迁移原密钥，避免旧客户端无法验签。发布后从 GitHub 最新正式版下载地址复验清单和 ZIP，与附注标签中的两个摘要对照。
 
-日常发版建议在合并后从最新的 `main` 打标签。默认使用 ad-hoc 签名，打包会沿用本机可选的 `Config/Local.xcconfig`。流程不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
+从 0.3.6 起，正式发版使用固定的项目自签名证书。首次从临时签名升级时可能需要重新授权。若系统开关已开但录屏仍不可用，可使用「设置 → 记录与截图 → 修复录屏权限」。自签名不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
+
+`scripts/sign-release` 负责正式包签名。发版机可在钥匙串中安装原代码签名身份，或提供本机可执行程序 `~/.config/mydailyattention/sign-release`，接收证书 SHA-1 指纹和应用路径两个参数，使用该身份签名。签名前应检查本机的 `Config/Local.xcconfig`，确保没有覆盖正式标识。打包和发布前均核验完整签名、证书 SHA-256、应用标识和代码身份要求，并拒绝允许调试器附加的包。换发版机时须分别迁移原证书及私钥和 Sparkle 更新密钥。请勿提交私钥、密码或签名凭据。
 
 ## 让编程智能体读 inbox
 
