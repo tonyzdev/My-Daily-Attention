@@ -336,9 +336,28 @@ final class AppModel {
         didSet {
             guard oldValue != backend, let core else { return }
             let c = backend
+            refreshCodexHealth()
             Task { try? await core.setBackend(c); await refreshCounts() }
         }
     }
+    @ObservationIgnored private var healthTask: Task<Void, Never>?
+
+    func refreshCodexHealth() {
+        healthTask?.cancel()
+        healthTask = nil
+        guard backend == .codex, !isDemo else {
+            codexOK = true
+            codexStatus = "Codex 未启用"
+            return
+        }
+        healthTask = Task {
+            let h = await CodexCLIBackend().health()
+            guard !Task.isCancelled, backend == .codex else { return }
+            codexOK = h.ok
+            codexStatus = h.message
+        }
+    }
+
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
     let deepseekKey = Credential("DeepSeek API 密钥", variable: "MDA_DEEPSEEK_API_KEY",
@@ -723,9 +742,7 @@ final class AppModel {
                 dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
             }
             if !isDemo { await notifier.requestAuthorization() }
-            let h = await backend.health()
-            codexOK = h.ok
-            codexStatus = h.message
+            refreshCodexHealth()
             await refresh()
             if isDemo { await applyDemoStage() }
             await refreshCounts()
