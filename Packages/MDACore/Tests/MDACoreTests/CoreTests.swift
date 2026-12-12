@@ -241,3 +241,28 @@ final class LockedClock: @unchecked Sendable {
     var now: Date { l.lock(); defer { l.unlock() }; return t }
     func advance(_ s: TimeInterval) { l.lock(); t += s; l.unlock() }
 }
+
+@Test func startupFailureStopsWorkerAndAllowsRetry() async throws {
+    let store = try AppDatabase.inMemory()
+    let core = await AppCore(db: store, backend: FakeBackend(tidyEcho), archiveRoot: nil)
+    try await store.writer.write { db in
+        try db.execute(sql: "ALTER TABLE subtitle_batches RENAME TO unavailable_batches")
+    }
+    await #expect(throws: DatabaseError.self) { try await core.start() }
+    try await store.writer.write { db in
+        try db.execute(sql: "ALTER TABLE unavailable_batches RENAME TO subtitle_batches")
+    }
+    let log = LockedLog()
+    await core.queue.register("check", ClosureJobHandler { job in log.add(job.payload); return nil })
+    try await core.queue.enqueue(kind: "check", priority: .maintenance, payload: "retry", needsLLM: false)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(log.items.isEmpty)
+    try await core.start()
+    for _ in 0..<100 {
+        if !log.items.isEmpty { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    await core.scheduler.stop()
+    await core.queue.stop()
+    #expect(log.items == ["retry"])
+}

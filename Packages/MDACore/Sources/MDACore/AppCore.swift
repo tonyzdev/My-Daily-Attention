@@ -122,7 +122,12 @@ public final class AppCore: Sendable {
     public func start() async throws {
         try await queue.start()
         // Work left undone by an earlier outage (failed jobs): queued again; it waits if its backend still does.
-        try await LLMRecovery.backfill(db: db, queue: queue)
+        do {
+            try await LLMRecovery.backfill(db: db, queue: queue)
+        } catch {
+            await queue.stop()
+            throw error
+        }
         await scheduler.start()
     }
 

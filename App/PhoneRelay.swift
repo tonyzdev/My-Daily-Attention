@@ -31,9 +31,11 @@ final class PhoneRelay {
     static let urlKey = "phone.relay_url"
     private static let cursorKey = "phone.relay_cursor"
 
+    private var wakeObserver: NSObjectProtocol?
+
     init(model: AppModel) {
         self.model = model
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.wake?.cancel(); SelfTest.log("phone relay: woke, reconnecting") }
         }
     }
@@ -44,6 +46,17 @@ final class PhoneRelay {
         let saved = model.core?.settings.get(Self.urlKey, default: "") ?? ""
         relayURL = env["MDA_RELAY_URL"] ?? saved   // didSet restarts when it changed
         if state == .off { restart() }
+    }
+
+    func stop() {
+        task?.cancel()
+        wake?.cancel()
+        task = nil
+        wake = nil
+        session.invalidateAndCancel()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
+        state = .off
     }
 
     func restart() {
