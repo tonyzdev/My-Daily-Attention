@@ -580,7 +580,7 @@ struct StatTile: View {
 }
 
 /// Fixed three rows, 60 high: name (200) / next step, else the latest ticked step, else empty (icon 200, text 220) /
-/// progress bar (220) with "计划 · 实际" ending at 516.
+/// progress bar (220) with "计划 · 估计" inset from the card edge by 12pt.
 struct SphereCardView: View {
     let model: AppModel
     let card: SphereCard
@@ -626,13 +626,7 @@ struct SphereCardView: View {
                     .onClickOutside { if renaming { commitRename() } }
                 } else {
                     Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                }
-                if current {
-                    HStack(spacing: Space.s1) {
-                        Circle().fill(Theme.now).frame(width: 6, height: 6)
-                        Text("现在")
-                    }
-                    .font(Theme.font(.caption)).foregroundStyle(Theme.now)
+                        .accessibilityLabel(Text("当前工作线，\(card.name)"), isEnabled: current)
                 }
                 if current, let snap = model.snapshot {
                     let related = RelatedNotes.matches(snap, card: card)
@@ -671,7 +665,10 @@ struct SphereCardView: View {
                 PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, runs: card.runSeconds,
                               scale: max(scale, card.actualSeconds, card.plannedSeconds), color: c)
                     .modifier(DrawIn(delay: Motion.delay(appearIndex)))
-                CardNumbers(card: card).contentTransition(.numericText()).frame(width: WidgetGrid.numbersWidth, alignment: .trailing)
+                CardNumbers(card: card)
+                    .contentTransition(.numericText())
+                    .frame(width: WidgetGrid.numbersWidth, alignment: .trailing)
+                    .padding(.trailing, Space.margin)
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
             .frame(height: 12)
@@ -686,7 +683,12 @@ struct SphereCardView: View {
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 4) }
         .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
         .opacity(card.status == "active" ? 1 : 0.75)
-        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded {
+            model.projects.show(model, sphere: card.id)
+        }, isEnabled: isToday && !renaming)
+        .allowsWindowActivationEvents()
+        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击查看工作线与 Agent，右键更多操作" : "右键更多操作"))
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu {
             if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
