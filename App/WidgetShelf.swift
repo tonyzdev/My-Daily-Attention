@@ -45,6 +45,7 @@ enum IntentText {
 }
 
 struct ShelfRows: View {
+    @Environment(\.blurWidgetContent) private var masked
     let model: AppModel
     let snap: TodaySnapshot
     let open: ShelfBar.Open
@@ -54,25 +55,29 @@ struct ShelfRows: View {
         case .shelved:
             ForEach(snap.shelved) { s in
                 row {
-                    Text(s.name).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(s.name).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)
                     if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.warning) }
                     Spacer()
                     if snap.active.count < SphereStore.maxActive {
                         Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
                     } else {
                         Menu {
-                            ForEach(snap.active) { a in Button("换下「\(a.name)」") { model.activateSphere(s.id, replacing: a.id) } }
+                            ForEach(snap.active.enumerated(), id: \.element.id) { i, a in
+                                Button(masked ? "换下工作线 \(i + 1)" : "换下「\(a.name)」") {
+                                    model.activateSphere(s.id, replacing: a.id)
+                                }
+                            }
                         } label: { Text("换上") }
                         .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
                     }
                 }
-                .draggable("sphere:\(s.id)") { Text(s.name).font(Theme.font(.body)).padding(Space.s1) }
+                .draggable("sphere:\(s.id)") { Text(s.name).widgetContent().font(Theme.font(.body)).padding(Space.s1) }
             }
         case .completed:
             ForEach(snap.completed) { c in
                 row {
                     Text(Fmt.md(c.completedAt)).font(Theme.num(.caption)).foregroundStyle(Theme.faint).fixedSize()
-                    Text(c.name).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(c.name).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)
                     Spacer()
                     Button("重新打开") { model.reopenSphere(c.id) }.buttonStyle(MiniButton(color: Theme.faint))
                 }
@@ -84,11 +89,13 @@ struct ShelfRows: View {
             ForEach(snap.inbox) { e in
                 row {
                     if let l = IntentText.label(e.intents) { Text(l).font(Theme.font(.caption)).foregroundStyle(IntentText.color(e.intents)).fixedSize() }
-                    Text(e.title).foregroundStyle(Theme.dim).lineLimit(1).help(e.text ?? e.title)
+                    Text(e.title).widgetContent().foregroundStyle(Theme.dim).lineLimit(1).widgetHelp(e.text ?? e.title)
                     Spacer()
                     if !snap.active.isEmpty {
                         Menu {
-                            ForEach(snap.active) { a in Button(a.name) { model.fileEntry(e.id, to: a.id) } }
+                            ForEach(snap.active.enumerated(), id: \.element.id) { i, a in
+                                Button(masked ? "工作线 \(i + 1)" : a.name) { model.fileEntry(e.id, to: a.id) }
+                            }
                         } label: { Text("归到…") }
                         .menuStyle(.button).buttonStyle(MiniButton(color: Theme.dim)).menuIndicator(.hidden).fixedSize()
                     }
@@ -99,11 +106,11 @@ struct ShelfRows: View {
             ForEach(snap.todos) { t in
                 row {
                     Circle().fill(t.colorToken.map { Theme.sphere($0) } ?? Theme.faint).frame(width: 6, height: 6)
-                    Text(t.scheduledStart.map { Fmt.when($0, now: snap.now) } ?? t.whenHint ?? "未排")
+                    Text(t.scheduledStart.map { Fmt.when($0, now: snap.now) } ?? t.whenHint ?? "未排").widgetContent(when: t.scheduledStart == nil && t.whenHint != nil)
                         .font(Theme.num(.caption)).foregroundStyle(t.suggested ? Theme.dim : Theme.faint).lineLimit(1).fixedSize()
                     if t.suggested { Text("建议").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
-                    Text(t.text).foregroundStyle(Theme.dim).lineLimit(1)
-                        .help([t.sphereName ?? "未归线", t.reason.map { "安排理由：\($0)" }, t.hintByUser ? t.whenHint.map { "你说：\($0)" } : nil]
+                    Text(t.text).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)
+                        .widgetHelp([t.sphereName ?? "未归线", t.reason.map { "安排理由：\($0)" }, t.hintByUser ? t.whenHint.map { "你说：\($0)" } : nil]
                             .compactMap { $0 }.joined(separator: "\n"))
                     Spacer()
                     RetimeButton { model.retimeTodo(t.id, when: $0) }
@@ -115,9 +122,9 @@ struct ShelfRows: View {
                 row {
                     Text(r.kind == "deadline" ? "截止" : "提醒").font(Theme.font(.caption))
                         .foregroundStyle(r.kind == "deadline" ? Theme.error : Theme.warning).fixedSize()
-                    Text(r.condition ?? Fmt.when(r.due, now: snap.now)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
+                    Text(r.condition ?? Fmt.when(r.due, now: snap.now)).widgetContent(when: r.condition != nil).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
                     if let h = r.held { Text(h == "focus" ? "专注中，稍后" : "等你回来").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
-                    Text(r.text).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(r.text).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)
                     Spacer()
                     Button("取消") { model.cancelReminder(r.id) }.buttonStyle(MiniButton(color: Theme.faint))
                 }

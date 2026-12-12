@@ -1,0 +1,45 @@
+#!/bin/bash
+# Print the feed path on stdout. Never expose the signing secret outside Keychain.
+set -euo pipefail
+archive=$1
+tools=$2
+account=tonyzdev.MyDailyAttention.updates
+fail() { echo "$*" >&2; exit 1; }
+field() { unzip -p "$archive" MyDailyAttention.app/Contents/Info.plist | plutil -extract "$1" raw -; }
+version=$(field CFBundleShortVersionString)
+build=$(field CFBundleVersion)
+bundle=$(field CFBundleIdentifier)
+minimum=$(field LSMinimumSystemVersion)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $build =~ ^[1-9][0-9]*$ &&
+   $bundle =~ ^[a-zA-Z0-9.-]+$ && $minimum =~ ^[0-9]+\.[0-9]+$ ]] || fail "Invalid update metadata."
+[[ $version == "$(awk '$1=="MARKETING_VERSION" {print $3}' Config/Version.xcconfig)" &&
+   $build == "$(awk '$1=="CURRENT_PROJECT_VERSION" {print $3}' Config/Version.xcconfig)" ]] || fail "Unexpected update version."
+name=$(basename "$archive")
+[[ $name == "MyDailyAttention-v$version-macOS-arm64.zip" ]] || fail "Unexpected release filename."
+feed="$(dirname "$archive")/appcast-$bundle.xml"
+base=https://github.com/tonyzdev/My-Daily-Attention/releases
+[[ $(field SUFeedURL) == "$base/latest/download/appcast-$bundle.xml" ]] || fail "Feed URL mismatch."
+key=$("$tools/generate_keys" --account "$account" -p)
+[[ -n $key && $(field SUPublicEDKey) == "$key" ]] || fail "Sparkle signing key mismatch."
+sign() { "$tools/sign_update" --account "$account" "$@"; }
+signature=$(sign -p "$archive")
+sign --verify "$archive" "$signature" >&2
+cat > "$feed" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>My Daily Attention</title>
+    <item>
+      <title>My Daily Attention $version</title>
+      <link>$base/tag/v$version</link>
+      <sparkle:version>$build</sparkle:version>
+      <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>$minimum</sparkle:minimumSystemVersion>
+      <enclosure url="$base/download/v$version/$name" sparkle:edSignature="$signature" length="$(stat -f%z "$archive")" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+XML
+sign "$feed" >&2
+sign --verify "$feed" >&2
+echo "$feed"

@@ -94,6 +94,16 @@ MDA 根据电脑活动估计各个项目的投入，结合你写下的目标和�
 
 **原始记录只追加，推导结果都带版本号。** 日梦本质上就是"用更强的模型、看一整天的数据，重新推导一遍，再往前排计划"。白天的快速路径和夜里的日梦共用同一套数据和接口。设计文档见 [`design/`](design/)，背后的注意力研究笔记见 [`research/attention-research-notes.md`](research/attention-research-notes.md)。
 
+## 小组件内容模糊
+
+在「设置 → 桌面小组件」打开「模糊小组件内容」，可柔化工作线标题、下一步、待办、提醒和最近记录，时间、进度与操作按钮保持清晰。默认关闭，选择保存在本机。这个开关只影响小组件的显示，编辑输入、独立的字幕和项目窗口仍可能显示原文。记录和截图规则不变。
+
+## 版本与更新
+
+在菜单栏打开「设置」，底部显示当前版本和构建号。「检查更新」可手动下载、安装并重启。首次使用此功能前，v0.3.3 及更早版本的用户需要从 [GitHub Releases](https://github.com/tonyzdev/My-Daily-Attention/releases/latest) 手动安装一次含更新功能的官方版。
+
+官方版默认在运行时每天检查一次正式版，可关闭。勾选「自动下载并安装」后，新版可在后台下载并在退出时安装。更新清单和安装包均由 [Sparkle](https://sparkle-project.org/documentation/) 验签。普通用户无需配置 GitHub 账号或密钥。请把应用放在可写的应用程序目录，再从那里启动。
+
 ## 构建
 
 需要：macOS 27、Xcode 27、[XcodeGen](https://github.com/yonaskolb/XcodeGen)，以及装好的 ChatGPT.app（使用它自带的 codex CLI，并已登录）。
@@ -125,8 +135,10 @@ cp Config/Local.example.xcconfig Config/Local.xcconfig
 在 Apple Silicon Mac 上使用上面的构建环境。版本号和构建号统一在 [Config/Version.xcconfig](Config/Version.xcconfig) 设置。每次新版本递增两项，例如从 `0.1.0 (1)` 改为 `0.1.1 (2)`，提交后在干净的工作区执行。
 
 - `scripts/release package` 运行核心测试和钥匙串检查，生成 arm64 Release，核对版本、架构和签名，输出 ZIP 和 SHA-256 到 `build/releases/v版本号/`。
-- `scripts/release tag` 重新执行打包，把最终 ZIP 的 SHA-256 写入本地附注标签，例如 `v0.1.0`。已有同名标签时停止。请保留该 ZIP 到发布完成。
-- `scripts/release publish` **会公开发布**。需先登录 GitHub CLI，并确保本地标签、当前提交与 GitHub 的 `main` 指向同一提交。脚本核对 ZIP，推送该标签，创建带自动更新说明、ZIP 和校验文件的 GitHub Release。若标签已推送但上传失败，先检查 GitHub Releases 中是否有草稿。
+- `scripts/release tag` 重新执行打包，用本机钥匙串中的 Sparkle 签名密钥签署 ZIP 及更新清单，验证签名后将两份文件的 SHA-256 写入本地附注标签，例如 `v0.1.0`。已有同名标签时停止。请保留 ZIP 和 XML 原件到发布完成。
+- `scripts/release publish` **会公开发布**。需先登录 GitHub CLI，并确保本地标签、当前提交与 GitHub 的 `main` 指向同一提交。脚本核对 ZIP 和签名清单，推送该标签，创建带更新说明、ZIP、校验文件和 `appcast-<Bundle ID>.xml` 的 GitHub Release。若标签已推送但上传失败，先检查 GitHub Releases 中是否有草稿。
+
+官方包沿用 `com.example.MyDailyAttention`，发布前检查本机签名覆盖。自定义 Bundle ID 会使用独立的清单地址，仅能接收为该 ID 发布的版本。Sparkle 使用构建号判断新旧，每次发版须递增。正式签名使用钥匙串账户 `tonyzdev.MyDailyAttention.updates`，公钥在 `project.yml`。换发版机须安全迁移原密钥，避免旧客户端无法验签。发布后从 GitHub 最新正式版下载地址复验清单和 ZIP，与附注标签中的两个摘要对照。
 
 日常发版建议在合并后从最新的 `main` 打标签。默认使用 ad-hoc 签名，打包会沿用本机可选的 `Config/Local.xcconfig`。流程不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
 

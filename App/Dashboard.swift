@@ -27,6 +27,7 @@ enum DashboardPage: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class DashboardNavigation {
     private var path: [DashboardPage] = []
+    let updates = AppUpdates()
     var page: DashboardPage { path.last ?? .overview }
 
     func reset(_ page: DashboardPage) {
@@ -75,6 +76,9 @@ struct Dashboard: View {
                     ForEach([DashboardPage.record, .ai, .phone, .widget, .appearance, .credentials, .dream]) { page in
                         DashboardLink(title: page.rawValue, icon: page.icon) { navigation.push(page) }
                     }
+                    Divider().padding(.vertical, Space.s2)
+                    UpdateRow(updates: navigation.updates)
+                        .padding(.horizontal, 10)
                 }.padding(.horizontal, 20).padding(.vertical, 8)
             }
         case .actions: DashboardActions(model: model, navigation: navigation)

@@ -16,7 +16,7 @@ struct DecisionBar: View {
                 PlanChoice(model: model, block: b, now: snap.now)
             } else if let todo = snap.todos.first(where: { snap.briefs[$0.sphereId ?? ""]?.waiting.isEmpty != false }) {
                 Text("待办").foregroundStyle(Theme.dim)
-                Text(todo.text).lineLimit(1).help(todo.text)
+                Text(todo.text).widgetContent().lineLimit(1).widgetHelp(todo.text)
                 Spacer(minLength: 0)
                 Button("完成") { model.completeStep(todo.id, text: todo.text) }.buttonStyle(MiniButton(color: Theme.ink))
                 RetimeButton { model.retimeTodo(todo.id, when: $0) }
@@ -94,10 +94,10 @@ private struct PlanChoice: View {
                     Spacer(minLength: Space.s1)
                     actions.controlSize(.small)
                 }
-                Text(block.title ?? "安排").font(Theme.font(.body, .semibold))
+                Text(block.title ?? "安排").widgetContent().font(Theme.font(.body, .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 if let reason = block.reason, !reason.isEmpty {
-                    Text(reason).font(Theme.font(.body)).foregroundStyle(Theme.ink.opacity(0.76))
+                    Text(reason).widgetContent().font(Theme.font(.body)).foregroundStyle(Theme.ink.opacity(0.76))
                         .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -105,8 +105,8 @@ private struct PlanChoice: View {
             HStack(spacing: Space.s2) {
                 Text(status).foregroundStyle(block.suggested ? Theme.dim : Theme.success)
                 Text(time).font(Theme.num(.caption)).fixedSize()
-                Text(block.title ?? "安排").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    .help([block.title, block.reason].compactMap { $0 }.joined(separator: "\n"))
+                Text(block.title ?? "安排").widgetContent().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .widgetHelp([block.title, block.reason].compactMap { $0 }.joined(separator: "\n"))
                 actions
             }
         }

@@ -146,7 +146,7 @@ struct ProjectHintBar: View {
         HStack(spacing: Space.s2) {
             Image(systemName: "bell.badge")
             Text(hint.activity.phase.label).foregroundStyle(Theme.warning)
-            Text(snap.active.first { $0.id == hint.sphere }?.name ?? hint.activity.client).lineLimit(1)
+            Text(snap.active.first { $0.id == hint.sphere }?.name ?? hint.activity.client).widgetContent().lineLimit(1)
             Text(hint.activity.client).foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
             Button("查看") { model.projects.show(model, sphere: hint.sphere) }.buttonStyle(MiniButton(color: Theme.ink))
@@ -154,6 +154,6 @@ struct ProjectHintBar: View {
             Button("知道了") { model.projects.respond(model, hint: hint, .seen) }.buttonStyle(MiniButton(color: Theme.dim))
         }
         .font(Theme.font(.body)).foregroundStyle(Theme.ink).padding(.horizontal, Space.margin)
-        .frame(height: WidgetGrid.band).help(hint.reason)
+        .frame(height: WidgetGrid.band).widgetHelp(hint.reason)
     }
 }

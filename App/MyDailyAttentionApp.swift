@@ -517,6 +517,9 @@ final class AppModel {
     var widgetVisible = ud.object(forKey: "widget.visible") as? Bool ?? true { didSet { Self.ud.set(widgetVisible, forKey: "widget.visible") } }
     var opacity = ud.object(forKey: "widget.opacity") as? Double ?? 1 { didSet { Self.ud.set(opacity, forKey: "widget.opacity") } }
     var layer = WidgetLayer(rawValue: ud.string(forKey: "widget.layer") ?? "") ?? .desktop { didSet { Self.ud.set(layer.rawValue, forKey: "widget.layer") } }
+    var blurWidgetContent = ud.bool(forKey: "widget.blurContent") {
+        didSet { if !isDemo { Self.ud.set(blurWidgetContent, forKey: "widget.blurContent") } }
+    }
     var collapseOnFocus = ud.object(forKey: "widget.collapseOnFocus") as? Bool ?? true { didSet { Self.ud.set(collapseOnFocus, forKey: "widget.collapseOnFocus") } }
     var showBand = ud.object(forKey: "curve.band") as? Bool ?? true { didSet { Self.ud.set(showBand, forKey: "curve.band"); Task { await refresh() } } }
     var showWhiteLine = ud.object(forKey: "curve.white") as? Bool ?? true { didSet { Self.ud.set(showWhiteLine, forKey: "curve.white") } }
