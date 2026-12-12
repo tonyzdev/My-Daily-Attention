@@ -190,14 +190,12 @@ public struct SubtitleAttributionJob: JobHandler {
                 var sid = r.sphere_id.flatMap { valid.contains($0) ? $0 : nil }
                 if r.kind != "work" { sid = r.kind == "leisure" ? Leisure.id : nil }
                 if sid == nil, r.kind == "work", let name = r.proposed_sphere_name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
-                    if let existing = try String.fetchOne(db, sql: "SELECT id FROM spheres WHERE name = ? AND status != 'archived'", arguments: [name]) {
-                        sid = existing
-                    } else if let id = proposedByName[name] { sid = id } else {
-                        let s = Sphere(name: name, status: .proposed, now: now)
-                        try s.insert(db)
-                        try db.execute(sql: "INSERT INTO sphere_events (id, sphere_id, at, event, payload) VALUES (?, ?, ?, 'proposed', ?)",
-                                       arguments: [IDs.new(), s.id, now.unix, try JSON.string(["derivation_id": d.id, "source": "activity"])])
-                        proposedByName[name] = s.id; sid = s.id
+                    if let id = proposedByName[name] { sid = id } else {
+                        // A name the user rejected waits for new activity (or never comes back after 别再提).
+                        let ls = lines[r.first_line...r.last_line]
+                        sid = try LineProposals.propose(db, name: name, start: ls.first!.start, end: ls.map(\.end).max()!,
+                                                        source: "activity", derivationID: d.id, now: now)
+                        if let id = sid { proposedByName[name] = id }
                     }
                 }
                 let ls = lines[r.first_line...r.last_line]
