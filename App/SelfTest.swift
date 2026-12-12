@@ -1,6 +1,6 @@
 import AppKit
 
-/// Acceptance checks that need the real window server (M1): window level / z-order, menu popover,
+/// Acceptance checks that need the real window server (M1): window level / z-order, dashboard,
 /// and surviving a switch into and out of a full-screen Space. Prints `SELFTEST …` lines.
 @MainActor
 enum SelfTest {
@@ -40,6 +40,81 @@ enum SelfTest {
         let present = p.isVisible && p.isOnActiveSpace && isOnScreen(p.windowNumber)
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
         return "front=\(front) fullscreen_space=\(fs) widget_present=\(present) ok=\(fs || present)"
+    }
+
+    @MainActor private final class MenuProbe: NSObject {
+        var opened = false
+        @objc func tracking(_ note: Notification) {
+            guard let menu = note.object as? NSMenu, menu.items.first?.title == "打开运行概览" else { return }
+            opened = true
+            menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: 0.15, inModes: [.eventTracking, .default])
+        }
+    }
+
+    static func dashboard(_ status: StatusItemController, model: AppModel) async {
+        guard model.isDemo else { return }
+        // Send in-process events to our own status button, without moving the system pointer.
+        guard let button = status.item.button, let bar = button.window else {
+            log("dashboard FAIL missing button")
+            return
+        }
+        func click(_ down: NSEvent.EventType, _ up: NSEvent.EventType) {
+            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            for type in [down, up] {
+                if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: bar.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 1, pressure: 1) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+        }
+        click(.leftMouseDown, .leftMouseUp)
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let number = status.windowNumber, let window = NSApp.window(withWindowNumber: number) else {
+            log("dashboard FAIL missing window")
+            return
+        }
+        if CommandLine.arguments.contains("--compact-dashboard") {
+            window.setContentSize(StatusItemController.minimumSize)
+        }
+        let size = window.frame.size
+        for page in DashboardPage.allCases {
+            status.show(page)
+            try? await Task.sleep(for: .milliseconds(320))
+            log("dashboard page=\(page) window=\(number) size=\(window.frame.size)")
+            try? await Task.sleep(for: .milliseconds(550))
+            guard window.isVisible, window.frame.size == size, size.width >= StatusItemController.minimumSize.width, size.height >= StatusItemController.minimumSize.height, status.windowNumber == number else { log("dashboard FAIL navigation"); return }
+        }
+        window.close()
+        let probe = MenuProbe()
+        NotificationCenter.default.addObserver(probe, selector: #selector(MenuProbe.tracking(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
+        click(.rightMouseDown, .rightMouseUp)
+        try? await Task.sleep(for: .milliseconds(500))
+        NotificationCenter.default.removeObserver(probe)
+        guard probe.opened, status.windowNumber == nil else { log("dashboard FAIL right-click routing"); return }
+        log("dashboard rightClick=\(probe.opened) window=\(status.windowNumber ?? -1)")
+        let recording = model.recordingPaused, ai = model.aiPaused
+        let menu = status.quickMenu()
+        for index in [2, 3] { menu.performActionForItem(at: index) }
+        let toggled = recording != model.recordingPaused && ai != model.aiPaused
+        let restore = status.quickMenu()
+        for index in [2, 3] { restore.performActionForItem(at: index) }
+        guard toggled, model.recordingPaused == recording, model.aiPaused == ai, status.windowNumber == nil else {
+            log("dashboard FAIL quick actions")
+            return
+        }
+        restore.performActionForItem(at: 0)
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let reopened = status.windowNumber, let reopenedWindow = NSApp.window(withWindowNumber: reopened) else {
+            log("dashboard FAIL reopen")
+            return
+        }
+        reopenedWindow.close()
+        click(.leftMouseDown, .leftMouseUp)
+        try? await Task.sleep(for: .milliseconds(700))
+        log(status.windowNumber != nil ? "dashboard PASS" : "dashboard FAIL left click after menu")
     }
 
     static func run(widget: WidgetController, status: StatusItemController) async {
