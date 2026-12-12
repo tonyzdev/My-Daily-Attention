@@ -12,10 +12,8 @@ struct GlassBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let box = NSView()
         let fx = NSVisualEffectView()
-        fx.material = .hudWindow
         fx.blendingMode = .behindWindow
         fx.state = .active
-        fx.appearance = NSAppearance(named: .darkAqua)
         fx.autoresizingMask = [.width, .height]
         let t = NSView()
         t.wantsLayer = true
@@ -25,7 +23,12 @@ struct GlassBackground: NSViewRepresentable {
         return box
     }
     func updateNSView(_ box: NSView, context: Context) {
-        box.subviews.first?.isHidden = !blur
+        if let fx = box.subviews.first as? NSVisualEffectView {
+            let light = context.environment.colorScheme == .light
+            fx.material = light ? .underWindowBackground : .hudWindow
+            fx.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+            fx.isHidden = !blur
+        }
         box.subviews.last?.layer?.backgroundColor = tint.withAlphaComponent(opacity).cgColor
     }
 }
@@ -87,7 +90,7 @@ struct ResizeGrip: NSViewRepresentable {
         }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
         override func draw(_ dirtyRect: NSRect) {
-            NSColor.white.withAlphaComponent(0.18).setStroke()
+            NSColor(Theme.ink).withAlphaComponent(0.18).setStroke()
             for i in 1...2 {
                 let p = NSBezierPath()
                 let o = CGFloat(i) * 4

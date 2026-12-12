@@ -50,6 +50,8 @@ private struct CredentialSettings: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .themedPanel()
         .frame(minWidth: 460, idealWidth: 480, minHeight: 360, idealHeight: 420)
     }
 }
@@ -103,7 +105,7 @@ private struct CredentialEditor: View {
             }.disabled(credential.busy)
         }
         if let error = credential.error {
-            Text(error).font(.callout).foregroundStyle(.red)
+            Text(error).font(.callout).foregroundStyle(Theme.now)
         }
     }
 

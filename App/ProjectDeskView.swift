@@ -25,7 +25,7 @@ struct ProjectDeskView: View {
                                     if count > 0 { Text(String(count)).monospacedDigit().foregroundStyle(.secondary) }
                                 }
                                 .padding(9).contentShape(Rectangle())
-                                .background(.white.opacity(card.id == desk.selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+                                .background(Theme.sphere(card.colorToken).opacity(card.id == desk.selected ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 8))
                             }.buttonStyle(.plain).help(card.name)
                         }
                     }
@@ -44,7 +44,8 @@ struct ProjectDeskView: View {
                 ContentUnavailableView("暂无活跃工作线", systemImage: "rectangle.stack", description: Text("先在小组件确认一条工作线。"))
             }
         }
-        .frame(minWidth: 700, minHeight: 480).environment(\.colorScheme,.dark)
+        .frame(minWidth: 700, minHeight: 480)
+        .themedPanel()
     }
 }
 
@@ -82,7 +83,7 @@ private struct ProjectDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     heading
-                    if let issue = desk.problem { Text(issue).foregroundStyle(.orange).textSelection(.enabled) }
+                    if let issue = desk.problem { Text(issue).foregroundStyle(Theme.sphere("s4")).textSelection(.enabled) }
                     if let hint = desk.hint, hint.sphere == card.id {
                         HStack {
                             Text(hint.reason).foregroundStyle(.secondary)
@@ -131,7 +132,7 @@ private struct ProjectDetail: View {
             }.id("heading")
             if let brief = model.snapshot?.briefs[card.id] {
                 if !brief.goal.isEmpty { Text(brief.goal).textSelection(.enabled) }
-                if !brief.waiting.isEmpty { Label("等待 · " + brief.waiting, systemImage: "hourglass").foregroundStyle(.orange) }
+                if !brief.waiting.isEmpty { Label("等待 · " + brief.waiting, systemImage: "hourglass").foregroundStyle(Theme.sphere("s4")) }
             }
             if let step = card.nextStep { Label(step, systemImage: "arrow.right.circle").foregroundStyle(.secondary) }
             HStack {
@@ -160,7 +161,7 @@ private struct ProjectDetail: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(phase.label).fontWeight(.semibold)
-                    .foregroundStyle(phase == .decision || phase == .blocked ? Color.orange : phase == .running ? Color.mint : Color.secondary)
+                    .foregroundStyle(phase == .decision || phase == .blocked ? Theme.sphere("s4") : phase == .running ? Theme.sphere("s3") : Color.secondary)
                 Text(event.client + " · " + (event.title.isEmpty ? String(event.session.suffix(6)) : event.title))
                     .lineLimit(1).foregroundStyle(.secondary).help(event.session)
                     .contextMenu {
@@ -182,7 +183,7 @@ private struct ProjectDetail: View {
             if !event.detail.isEmpty {
                 Text(event.detail).lineLimit(4).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else { Text("请在原会话中查看详情。").foregroundStyle(.secondary) }
-        }.padding(12).background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        }.padding(12).background(Theme.ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
     }
 
     var composer: some View {

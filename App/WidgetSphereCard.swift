@@ -44,7 +44,7 @@ struct SphereCardView: View {
                         TextField("线名", text: $newName).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
                             .foregroundStyle(Theme.ink)
                             .padding(.horizontal, Space.s1)
-                            .background(RoundedRectangle(cornerRadius: Space.bar).fill(Color.black.opacity(0.25)))
+                            .background(RoundedRectangle(cornerRadius: Space.bar).fill(Theme.inset))
                             .focused($nameFocused)
                             .onSubmit { commitRename() }
                             .onExitCommand { renaming = false }
@@ -77,13 +77,13 @@ struct SphereCardView: View {
                 }
                 if card.claimedSeconds >= 60 {
                     Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, Space.s1).background(Capsule().fill(Color.white.opacity(0.07)))
+                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.ink.opacity(0.07)))
                         .help("其中 \(Fmt.minutes(card.claimedSeconds)) 是确认这条线后，从今天早些时候认领来的（右键可撤销）")
                 }
                 if card.status != "active" {
                     Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, Space.s1).background(Capsule().fill(Color.white.opacity(0.07)))
+                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.ink.opacity(0.07)))
                 }
                 if isToday, !renaming {
                     Spacer(minLength: 0)

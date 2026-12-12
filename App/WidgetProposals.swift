@@ -62,7 +62,7 @@ struct ProposalRow: View {
                 if editing {
                     TextField("线名", text: $name).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
                         .padding(.horizontal, Space.s1)
-                        .background(RoundedRectangle(cornerRadius: Space.bar).fill(Color.black.opacity(0.25)))
+                        .background(RoundedRectangle(cornerRadius: Space.bar).fill(Theme.inset))
                         .onSubmit { model.confirmSphere(proposal.id, name: name) }
                 } else {
                     Text(proposal.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)

@@ -18,8 +18,8 @@ struct MiniButton: ButtonStyle {
             let on = hover && enabled
             label.font(Theme.font(.caption)).foregroundStyle(on ? Theme.ink : color)
                 .padding(.horizontal, Space.s2).frame(height: 16)
-                .background(Capsule().fill(Color.white.opacity(pressed ? 0.2 : on ? 0.14 : 0.07)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0.18 : 0), lineWidth: 1))
+                .background(Capsule().fill(Theme.ink.opacity(pressed ? 0.2 : on ? 0.14 : 0.07)))
+                .overlay(Capsule().strokeBorder(Theme.ink.opacity(on ? 0.18 : 0), lineWidth: 1))
                 .contentShape(Capsule())
                 .onHover { hover = $0 }
                 .pointerStyle(enabled ? .link : nil)
@@ -34,7 +34,7 @@ struct HoverHighlight: ViewModifier {
     @Environment(\.isEnabled) private var enabled
     func body(content: Content) -> some View {
         content
-            .background(Capsule().fill(Color.white.opacity(hover && enabled ? 0.06 : 0)))
+            .background(Capsule().fill(Theme.ink.opacity(hover && enabled ? 0.06 : 0)))
             .onHover { hover = $0 }
             .pointerStyle(enabled ? .link : nil)
             .animation(.easeOut(duration: 0.12), value: hover)
@@ -66,7 +66,7 @@ struct StatTile: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
-        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
     }
 }
 
@@ -83,7 +83,7 @@ struct RetimeButton: View {
                         .onSubmit { send() }
                     Button("好", action: send).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                .padding(Space.s3)
+                .padding(Space.s3).themedPopover()
             }
     }
     private func send() {

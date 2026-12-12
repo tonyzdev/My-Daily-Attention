@@ -30,7 +30,6 @@ final class ProjectDesk {
             let p = NSPanel(contentRect: NSRect(x: 0,y: 0,width: 780,height: 610),
                             styleMask: [.titled,.closable,.resizable], backing: .buffered, defer: false)
             p.title = "工作线与 Agent"
-            p.appearance = NSAppearance(named: .darkAqua)
             p.isReleasedWhenClosed = false
             p.hidesOnDeactivate = false
             p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]

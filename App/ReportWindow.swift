@@ -18,13 +18,11 @@ final class ReportController {
             // No .fullSizeContentView: the content sits below the title bar, so scrolled text never runs under the
             // title and the traffic lights. The transparent title bar shows the window colour, so it still looks seamless.
             p.titlebarAppearsTransparent = true
-            p.appearance = NSAppearance(named: .darkAqua)
             p.isFloatingPanel = true
             p.level = .floating
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            p.backgroundColor = NSColor(Theme.glass)
             p.contentViewController = NSHostingController(rootView: ReportView(model: model))
             p.center()
             panel = p
@@ -83,8 +81,7 @@ struct ReportView: View {
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .background(Theme.glass)
-            .environment(\.colorScheme, .dark)
+            .themedPanel()
             .frame(minWidth: 520, minHeight: 460)
         } else {
             Text("还没有晨报").foregroundStyle(Theme.dim).frame(width: 480, height: 300)
@@ -138,7 +135,7 @@ struct ReportView: View {
                         .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
+                .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
             }
         }
     }
@@ -173,7 +170,7 @@ struct ReportView: View {
                             if i < r.plan.count - 1 { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, Space.s3) }
                         }
                     }
-                    .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
+                    .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
                 }
                 if !r.adjustments.isEmpty {
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -202,14 +199,14 @@ struct ReportView: View {
                         .textFieldStyle(.plain).font(Theme.font(.body))
                         .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
                         // Inset 12 inside a radius-8 card would go below zero: the field keeps the minimum 4.
-                        .background(RoundedRectangle(cornerRadius: Space.bar, style: .continuous).fill(Color.black.opacity(0.2)))
+                        .background(RoundedRectangle(cornerRadius: Space.bar, style: .continuous).fill(Theme.inset))
                         .overlay(RoundedRectangle(cornerRadius: Space.bar, style: .continuous).strokeBorder(Theme.line))
                     Button("提交") { model.answerQuestion(q, answer); answer = "" }
                         .disabled(answer.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .padding(Space.s3).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Color.white.opacity(0.04)))
+            .background(RoundedRectangle(cornerRadius: Space.card, style: .continuous).fill(Theme.ink.opacity(0.04)))
         }
     }
 
@@ -318,7 +315,7 @@ struct ReportView: View {
         var body: some View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.06))
+                    Capsule().fill(Theme.ink.opacity(0.06))
                     Capsule().fill(Theme.sphere("s1").opacity(0.75)).frame(width: max(actual > 0 ? 4 : 0, g.size.width * actual))
                     if let planned, planned > 0 {
                         Rectangle().fill(Theme.ink.opacity(0.7)).frame(width: 1.5, height: 9).offset(x: min(g.size.width - 1.5, g.size.width * planned))

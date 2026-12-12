@@ -23,8 +23,19 @@ enum Theme {
     static var faint: Color { ThemeStore.shared.color("faint") }
     static var now: Color { ThemeStore.shared.color("now") }
     static var glass: Color { ThemeStore.shared.color("bg") }
-    static let line = Color.white.opacity(0.08)
-    static let blockText = Color(hex: 0x0F1115)
+    static var scheme: ColorScheme { ThemeStore.shared.palette.light ? .light : .dark }
+    static var line: Color { ink.opacity(scheme == .light ? 0.14 : 0.09) }
+    static var accent: Color { sphere("s1") }
+    static func blockText(_ token: String?) -> Color {
+        let hex = ThemeStore.shared.hex(token ?? "")
+        func channel(_ shift: Int) -> Double {
+            let x = Double((hex >> shift) & 255) / 255
+            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        return luminance > 0.179 ? .black : .white
+    }
+    static var inset: Color { scheme == .light ? .white.opacity(0.75) : .black.opacity(0.22) }
 
     static func sphere(_ token: String?) -> Color {
         guard let token, ThemeStore.defaults[token] != nil else { return Color.gray }
@@ -52,49 +63,129 @@ enum Theme {
     }
 }
 
-/// User colour overrides (UserDefaults `theme.colors`, hex RRGGBB). Observable so views redraw on change.
+/// Fixed role order keeps a work line's identity across palette switches.
+struct AppPalette: Identifiable, Sendable {
+    let id: String
+    let name: String
+    let light: Bool
+    let colors: [String: UInt32]
+
+    private init(_ id: String, _ name: String, light: Bool = false,
+                 background: UInt32, text: [UInt32], now: UInt32, lines: [UInt32]) {
+        self.id = id
+        self.name = name
+        self.light = light
+        precondition(text.count == 3 && lines.count == 12)
+        var values = ["bg": background, "ink": text[0], "dim": text[1], "faint": text[2], "now": now]
+        for (i, value) in lines.enumerated() { values["s\(i + 1)"] = value }
+        colors = values
+    }
+
+    static let classic = AppPalette("classic", "石墨", background: 0x202228,
+        text: [0xECEBE6, 0x9A9A94, 0x5D5F63], now: 0xFF6B4A,
+        lines: [0x7AA2FF, 0xE78FB3, 0x8FD18B, 0xD8C27A, 0x9C8FD6, 0x5FC9C9,
+                0xF2A65A, 0xB98BF0, 0xE06C6C, 0x6FB3E8, 0xC8D86A, 0xD9A0D0])
+    static let all: [AppPalette] = [
+        classic,
+        AppPalette("ocean", "深海", background: 0x0E1D32,
+            text: [0xF0F7FF, 0xB5C8E1, 0x91A8C2], now: 0xFF9477,
+            lines: [0x70BDFF, 0xC1A5FF, 0x5DE0BE, 0xF9D681, 0xA1B6CF, 0x60D7F1,
+                    0xFFAF71, 0x93A5FF, 0xFF8BA7, 0x89E1FF, 0xB6DC77, 0xEA9FE8]),
+        AppPalette("pine", "松林", background: 0x102822,
+            text: [0xF1F6E9, 0xBDD2C3, 0x94B3A5], now: 0xFF9B75,
+            lines: [0x8BD6BE, 0xF3B58C, 0xABDB89, 0xEAD27D, 0xA9BFB1, 0x75C8D1,
+                    0xE5A767, 0xC5ACE7, 0xED9192, 0x8FBDEA, 0xD0D883, 0xE7A7C7]),
+        AppPalette("plum", "暮莓", background: 0x2C1C30,
+            text: [0xFFF2F4, 0xDCC0D1, 0xBC9DB8], now: 0xFF9A7C,
+            lines: [0xC3A7FF, 0xFF95BF, 0x97D9AB, 0xF7CE81, 0xBCA9BC, 0x88D6D1,
+                    0xFFB882, 0x9FAEFF, 0xFF8589, 0x81C8F6, 0xD4D781, 0xE59BEB]),
+        AppPalette("mist", "晨雾", light: true, background: 0xF1F6FC,
+            text: [0x152945, 0x425772, 0x566982], now: 0xB13627,
+            lines: [0x255BB5, 0x9C3871, 0x236B46, 0x815900, 0x5D637D, 0x006A75,
+                    0x9D4A0A, 0x6649A3, 0xAD3344, 0x16638C, 0x56670A, 0x893F94]),
+        AppPalette("linen", "杏纸", light: true, background: 0xFBF3E6,
+            text: [0x34291F, 0x5D5043, 0x72614F], now: 0xB0311C,
+            lines: [0x315B83, 0x994357, 0x426532, 0x815406, 0x706051, 0x17695F,
+                    0x994916, 0x6B5489, 0xA23532, 0x256373, 0x686118, 0x884577]),
+        AppPalette("carbon", "碳黑", background: 0x101112,
+            text: [0xF1F0EC, 0xC4C2BB, 0x999B9C], now: 0xEA955C,
+            lines: [0xC5CCD2, 0xB6A893, 0x99B6A6, 0xD6BC8A, 0x94918D, 0x859EB3,
+                    0xD0A184, 0xABA5BD, 0xC08883, 0x83A8AA, 0xB3B78C, 0xBE9BA7]),
+        AppPalette("titanium", "钛蓝", background: 0x202A35,
+            text: [0xF2F6FA, 0xC1CCD5, 0x96A8B7], now: 0xA2CFFF,
+            lines: [0x89B5E3, 0xC0C7D1, 0x96BEB9, 0xD1BB91, 0x98A2B1, 0x88ADB9,
+                    0xD4AC90, 0xA5A4C9, 0xD89F9D, 0xACCBDB, 0xB8C69E, 0xBDA6BC]),
+        AppPalette("ceramic", "瓷白", light: true, background: 0xF7F8F8,
+            text: [0x181B1E, 0x454C53, 0x626B72], now: 0x225CA8,
+            lines: [0x305F91, 0x585962, 0x41665C, 0x795B39, 0x646969, 0x476476,
+                    0x87583D, 0x5E5779, 0x8D4845, 0x386B73, 0x5D653D, 0x754E64])
+    ]
+}
+
+/// The original palette retains the pre-palette defaults key.
 @Observable
 final class ThemeStore: @unchecked Sendable {
-    nonisolated(unsafe) static let shared = ThemeStore()
-    static let defaults: [String: UInt32] = [
-        "bg": 0x202228, "ink": 0xECEBE6, "dim": 0x9A9A94, "faint": 0x5D5F63, "now": 0xFF6B4A,
-        "s1": 0x7AA2FF, "s2": 0xE78FB3, "s3": 0x8FD18B, "s4": 0xD8C27A, "s5": 0x9C8FD6,
-        "s6": 0x5FC9C9, "s7": 0xF2A65A, "s8": 0xB98BF0, "s9": 0xE06C6C, "s10": 0x6FB3E8,
-        "s11": 0xC8D86A, "s12": 0xD9A0D0,
-    ]
-    private static let key = "theme.colors"
+    // Trying themes in a demo window must not replace the live widget's preferences.
+    static let shared = ThemeStore(storage: CommandLine.arguments.contains("--demo")
+        ? UserDefaults(suiteName: "dev.tonglin.MyDailyAttention.demoAppearance")! : .standard)
+    static let defaults = AppPalette.classic.colors
+    private let storage: UserDefaults
+    private(set) var palette: AppPalette
+    private static func key(_ palette: AppPalette) -> String {
+        palette.id == AppPalette.classic.id ? "theme.colors" : "theme.colors." + palette.id
+    }
     private(set) var overrides: [String: UInt32]
-    static let defaultBgOpacity = 0.82
-    /// Opacity of the background colour layer only (text and blocks stay opaque).
-    var bgOpacity: Double = UserDefaults.standard.object(forKey: "theme.bgOpacity") as? Double ?? ThemeStore.defaultBgOpacity {
-        didSet { UserDefaults.standard.set(bgOpacity, forKey: "theme.bgOpacity") }
+    private var opacityOverride: Double?
+    var bgOpacity: Double {
+        get { opacityOverride ?? (palette.id == AppPalette.classic.id ? 0.82 : 0.96) }
+        set { opacityOverride = newValue; storage.set(newValue, forKey: "theme.bgOpacity") }
     }
-    /// Frosted-glass blur behind the background (off = fully see-through at low opacity).
-    var bgBlur: Bool = UserDefaults.standard.object(forKey: "theme.bgBlur") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(bgBlur, forKey: "theme.bgBlur") }
-    }
-
-    init() {
-        let raw = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: String] ?? [:]
-        overrides = raw.compactMapValues { UInt32($0, radix: 16) }
+    var bgBlur: Bool {
+        didSet { storage.set(bgBlur, forKey: "theme.bgBlur") }
     }
 
-    func hex(_ k: String) -> UInt32 { overrides[k] ?? Self.defaults[k] ?? 0x808080 }
+    init(storage: UserDefaults = .standard) {
+        self.storage = storage
+        let selected = AppPalette.all.first { $0.id == storage.string(forKey: "theme.palette") } ?? .classic
+        palette = selected
+        overrides = Self.load(selected, from: storage)
+        opacityOverride = storage.object(forKey: "theme.bgOpacity") as? Double
+        bgBlur = storage.object(forKey: "theme.bgBlur") as? Bool ?? true
+    }
+
+    private static func load(_ palette: AppPalette, from storage: UserDefaults) -> [String: UInt32] {
+        let raw = storage.dictionary(forKey: key(palette)) as? [String: String] ?? [:]
+        return raw.compactMapValues { UInt32($0, radix: 16) }
+    }
+
+    func select(_ next: AppPalette) {
+        guard next.id != palette.id else { return }
+        palette = next
+        overrides = Self.load(next, from: storage)
+        storage.set(next.id, forKey: "theme.palette")
+    }
+
+    func hex(_ k: String) -> UInt32 { overrides[k] ?? palette.colors[k] ?? 0x808080 }
     func color(_ k: String) -> Color { Color(hex: hex(k)) }
     func isCustom(_ k: String) -> Bool { overrides[k] != nil }
 
     func set(_ k: String, _ c: Color) {
         guard let n = NSColor(c).usingColorSpace(.sRGB) else { return }
         let v = UInt32((n.redComponent * 255).rounded()) << 16 | UInt32((n.greenComponent * 255).rounded()) << 8 | UInt32((n.blueComponent * 255).rounded())
-        if v == Self.defaults[k] { overrides[k] = nil } else { overrides[k] = v }
+        if v == palette.colors[k] { overrides[k] = nil } else { overrides[k] = v }
         save()
     }
     func reset(_ k: String? = nil) {
-        if let k { overrides[k] = nil } else { overrides = [:]; bgOpacity = Self.defaultBgOpacity; bgBlur = true }
+        if let k { overrides[k] = nil } else {
+            overrides = [:]
+            opacityOverride = nil
+            storage.removeObject(forKey: "theme.bgOpacity")
+            bgBlur = true
+        }
         save()
     }
     private func save() {
-        UserDefaults.standard.set(overrides.mapValues { String(format: "%06X", $0) }, forKey: Self.key)
+        storage.set(overrides.mapValues { String(format: "%06X", $0) }, forKey: Self.key(palette))
     }
 }
 
@@ -134,4 +225,17 @@ enum Fmt {
     private static let monthDay = formatter("MM/dd")
     private static let date = formatter("yyyy-MM-dd")
     private static let dateTime = formatter("MM/dd HH:mm")
+}
+
+extension View {
+    func themedPopover() -> some View {
+        themedPanel().presentationBackground(Theme.glass).preferredColorScheme(Theme.scheme)
+    }
+
+    func themedPanel() -> some View {
+        background(Theme.glass)
+            .foregroundStyle(Theme.ink)
+            .tint(Theme.accent)
+            .environment(\.colorScheme, Theme.scheme)
+    }
 }

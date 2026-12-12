@@ -61,7 +61,7 @@ private struct SchedulePopover: View {
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Theme.ink)
         .background(Theme.glass)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.scheme)
     }
 
     private var rows: some View {
@@ -117,7 +117,7 @@ private struct PlanChoice: View {
             let accept = Button(block.isFocus && block.start <= now ? "开始专注" : "采纳") {
                 model.choosePlan(block, accept: true)
             }
-            if detailed { accept.buttonStyle(.borderedProminent).tint(.blue) }
+            if detailed { accept.buttonStyle(.borderedProminent).tint(Theme.accent) }
             else { accept.buttonStyle(MiniButton(color: Theme.ink)) }
         }
         if block.source != "user" {
@@ -143,7 +143,7 @@ struct BriefEditor: View {
             TextField("在等谁或什么结果？", text: $waiting, axis: .vertical).lineLimit(1...4)
             Text("填写等待项后暂停这条线的自动排程，保留已确认安排。清空等待项即可恢复。目标和等待项会提供给排程模型。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error { Text(error).foregroundStyle(.red) }
+            if let error { Text(error).foregroundStyle(Theme.now) }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
@@ -158,7 +158,7 @@ struct BriefEditor: View {
                     } catch { self.error = error.localizedDescription }
                 }.keyboardShortcut(.defaultAction)
             }
-        }.padding().frame(width: 320).onAppear {
+        }.padding().frame(width: 320).themedPopover().onAppear {
             let brief = model.snapshot?.briefs[card.id]
             goal = brief?.goal ?? ""
             waiting = brief?.waiting ?? ""
@@ -190,7 +190,7 @@ struct RelatedNotesButton: View {
                         }
                         Button("归入当前工作线") { model.fileEntry(item.id, to: card.id); open = false }
                     }
-                }.padding().frame(width: 340)
+                }.padding().frame(width: 340).themedPopover()
             }
     }
 }

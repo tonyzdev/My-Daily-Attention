@@ -44,7 +44,7 @@ struct DayTimeline: View {
             if let flash {
                 Text(flash).font(Theme.num(.body, .semibold)).foregroundStyle(Theme.ink)
                     .padding(.horizontal, Space.s4).padding(.vertical, Space.s2)
-                    .background(Capsule().fill(.black.opacity(0.45)))
+                    .background(Capsule().fill(Theme.glass.opacity(0.96)))
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
@@ -90,7 +90,7 @@ struct PullHint: View {
         .font(Theme.font(.caption, .medium)).lineLimit(1)
         .foregroundStyle(ready ? Theme.ink : Theme.dim)
         .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-        .background(Capsule().fill(Color.black.opacity(0.35 + 0.25 * p)))
+        .background(Capsule().fill(Theme.glass.opacity(0.75 + 0.25 * p)))
         .overlay(Capsule().trim(from: 0, to: pull.allowed ? p : 0).stroke(Theme.now.opacity(0.85), lineWidth: 1.5))
         .scaleEffect(0.85 + 0.15 * p)
         .opacity(Double(min(1, p * 1.6)))

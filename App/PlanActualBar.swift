@@ -27,7 +27,7 @@ struct PlanActualBar: View {
                 }
                 if planned > 0 {
                     RoundedRectangle(cornerRadius: Space.bar + 2)
-                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                        .strokeBorder(Theme.ink.opacity(0.45), lineWidth: 1)
                         .frame(width: max(Space.s3, min(w, planned * unit)), height: Self.height + 4)
                 }
             }
