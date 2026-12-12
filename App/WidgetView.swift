@@ -117,7 +117,7 @@ struct TopBar: View {
                     Chip(text: r.day == snap.day ? "今日日梦 ›" : "昨日日梦 ›", color: r.shownAt == nil ? Theme.ink : Theme.dim)
                 }.buttonStyle(.plain)
             }
-            if !model.codexOK { Chip(text: "codex 异常", color: Theme.now).help(model.codexStatus) }
+            if model.backend == .codex && !model.codexOK { Chip(text: "Codex 异常", color: Theme.now).help(model.codexStatus) }
         }
         .padding(.horizontal, Space.margin)
         .frame(height: WidgetGrid.topBar)

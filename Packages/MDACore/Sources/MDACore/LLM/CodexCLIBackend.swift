@@ -8,7 +8,6 @@ import Foundation
 /// - auth.json is shared in place (never copied: copying refresh tokens invalidates them)
 public struct CodexCLIBackend: LLMBackend {
     public static let defaultExecutable = URL(fileURLWithPath: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
-    public static let expectedVersionPrefix = "0.174"
 
     public let name = "codex-cli"
     public let executable: URL
@@ -41,16 +40,31 @@ public struct CodexCLIBackend: LLMBackend {
 
     public struct Health: Sendable { public var ok: Bool; public var version: String?; public var message: String }
 
-    /// Checked at launch; the widget shows `message` when not ok (never fail silently).
+    /// Local checks only. A version identifies the CLI, not its capabilities or quota.
+    /// Do not send a prompt, consume quota, or display raw authentication output.
     public func health() async -> Health {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             return Health(ok: false, version: nil, message: "找不到 codex CLI：\(executable.path)")
         }
         do {
-            let r = try await ProcessRunner.run(executable, ["--version"], stdin: nil, cwd: workRoot, timeout: 20)
-            let v = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            let ok = v.contains(Self.expectedVersionPrefix)
-            return Health(ok: ok, version: v, message: ok ? v : "codex 版本变了：\(v)（预期 \(Self.expectedVersionPrefix)）")
+            func check(_ args: [String]) async throws -> ProcessRunner.Result {
+                try await ProcessRunner.run(executable, args, stdin: nil, cwd: workRoot, timeout: 5)
+            }
+            let version = try await check(["--version"])
+            let v = version.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard version.status == 0, v.hasPrefix("codex-cli "), v.split(separator: " ").count >= 2 else {
+                return Health(ok: false, version: nil, message: "无法识别 Codex CLI 版本")
+            }
+            let help = try await check(["exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+                                        "--skip-git-repo-check", "-s", "read-only", "--help"])
+            guard help.status == 0, help.stdout.contains("--output-schema") else {
+                return Health(ok: false, version: v, message: "Codex CLI 不支持所需的执行参数")
+            }
+            let login = try await check(["login", "status"])
+            guard login.status == 0 else {
+                return Health(ok: false, version: v, message: "请检查 Codex CLI 登录状态")
+            }
+            return Health(ok: true, version: v, message: v)
         } catch {
             return Health(ok: false, version: nil, message: "codex 无法运行：\(error)")
         }
