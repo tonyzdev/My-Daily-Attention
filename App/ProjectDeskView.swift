@@ -143,7 +143,7 @@ private struct ProjectDetail: View {
                 }
             }.controlSize(.small)
             if foldersOpen || paths.isEmpty {
-                Text("选择 Codex 或 Claude Code 使用的目录。会话摘录仅在本机显示，解除关联后停止读取。")
+                Text("选择 Codex 或 Claude Code 使用的目录。前台 Codex 活动会按工作区归线。会话摘录仅在本机显示，解除关联后停止读取。")
                     .font(.caption).foregroundStyle(Theme.dim)
                 ForEach(paths, id: \.self) { path in
                     HStack {

@@ -36,6 +36,7 @@ public struct AgentActivity: Identifiable, Equatable, Sendable {
     public let folder: String
     public let phase: AgentPhase
     public let time: Date
+    var submissions: [Date] = []
     public var title: String = ""
     public let detail: String
     public init(client: String, session: String, folder: String, phase: AgentPhase, time: Date, detail: String) {
@@ -60,9 +61,10 @@ struct AgentLog {
     struct Message: Decodable {
         var stop_reason: String?
         var content: [Content]?
-        enum CodingKeys: String, CodingKey { case stop_reason, content, type, phase, cwd, last_agent_message, item }
+        enum CodingKeys: String, CodingKey { case id, stop_reason, content, type, phase, cwd, last_agent_message, item }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try? c.decode(String.self, forKey: .id)
             stop_reason = try c.decodeIfPresent(String.self, forKey: .stop_reason)
             type = try c.decodeIfPresent(String.self, forKey: .type)
             phase = try c.decodeIfPresent(String.self, forKey: .phase)
@@ -73,6 +75,7 @@ struct AgentLog {
             content = try? c.decode([Content].self, forKey: .content)
         }
         var type: String?
+        var id: String?
         var phase: String?
         var cwd: String?
         var last_agent_message: String?
@@ -112,6 +115,7 @@ struct AgentLog {
     static func parse(_ data: Data, client: String, session: String, folder: String) -> AgentActivity? {
         let decoder = JSONDecoder()
         var last: AgentActivity?
+        var submissions: [Date] = []
         var title = ""
         var detail = ""
         for bytes in data.split(separator: 10) where bytes.count <= 512 * 1024 {
@@ -140,7 +144,7 @@ struct AgentLog {
                         phase = .running
                     case "CommandExecution", "McpToolCall", "FileChange", "UserMessage", "ToolCall":
                         phase = .running
-                        if item.type == "UserMessage" { detail = "" }
+                        if item.type == "UserMessage" { detail = ""; submissions.append(at) }
                     default: continue
                     }
                 default: continue
@@ -169,6 +173,7 @@ struct AgentLog {
             else if phase == .running && last?.phase != .running || phase == .interrupted { detail = "" }
             last = AgentActivity(client: client, session: session, folder: folder, phase: phase, time: at, detail: detail)
         }
+        last?.submissions = Array(submissions.suffix(32))
         last?.title = title
         return last
     }
@@ -179,25 +184,73 @@ struct AgentLog {
 public actor AgentMonitor {
     let codex: URL
     let claude: URL
-    struct Cached { var modified: Date; var size: Int; var activity: AgentActivity? }
+    struct Cached {
+        var modified: Date
+        var size: Int
+        var activity: AgentActivity?
+        var threadID: String?
+        var codexFolder: String?
+    }
     var cache: [URL: Cached] = [:]
     var lastScan = Date.distantPast
     var selection = Set<String>()
+    private var workspaces = CodexWorkspace()
+    private var markers: [CodexWorkspace.Marker] = []
+
+    func needsHeader(_ title: String) -> Bool {
+        guard let group = workspaces.groups[title] else { return false }
+        return group.incomplete || group.candidates.count > 1
+    }
+
+    func observeHeader(title: String, at: Date, lines: [String]) {
+        guard let folder = workspaces.headerFolder(title: title, lines: lines) else { return }
+        markers.removeAll { at.timeIntervalSince($0.at) > 180 }
+        markers.append(.init(at: at, title: title, folder: folder))
+    }
+
+    func foreground(_ drafts: [SegmentDraft], links: [String:CodexWorkspace.Link]) -> [SegmentDraft] {
+        guard !links.isEmpty else { return drafts }
+        let folders = Set(links.keys)
+        let now = Date()
+        // Refresh only the matching transcripts if a submission arrived between
+        // dashboard polls. Never rescan the entire sessions tree on each window switch.
+        let titles = Set(drafts.compactMap(\.windowTitle))
+        _ = scan(folders: folders, now: now, refreshing: titles)
+        return drafts.map { raw in
+            var draft = raw
+            if let id = workspaces.resolve(raw, links: links, markers: markers) {
+                draft.extra[CodexWorkspace.field] = id
+            }
+            return draft
+        }
+    }
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         codex = home.appendingPathComponent(".codex/sessions")
         claude = home.appendingPathComponent(".claude/projects")
     }
 
     public func scan(folders: Set<String>, now: Date) -> [AgentActivity] {
+        scan(folders: folders, now: now, refreshing: [])
+    }
+
+    private var indexDate: Date?
+    private var ambiguousLogs: [String:Set<URL>] = [:]
+    private func scan(folders: Set<String>, now: Date, refreshing titles: Set<String>) -> [AgentActivity] {
+        if selection != folders { workspaces = CodexWorkspace(); markers.removeAll(); ambiguousLogs.removeAll() }
         guard !folders.isEmpty else { cache.removeAll(); selection = []; return [] }
-        if selection == folders, now.timeIntervalSince(lastScan) < 12 {
-            return cache.values.compactMap(\.activity)
+        let recent = selection == folders && (0..<12).contains(now.timeIntervalSince(lastScan))
+        let refresh = Set(titles.flatMap { ambiguousLogs[$0] ?? [] })
+        let index = codex.deletingLastPathComponent().appendingPathComponent("session_index.jsonl")
+        if recent, refresh.isEmpty {
+            if titles.isEmpty || (try? index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) == indexDate {
+                return cache.values.compactMap(\.activity)
+            }
         }
         if selection != folders { cache.removeAll(); selection = folders }
-        lastScan = now
+        if !recent { lastScan = now }
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
-        var next: [URL: Cached] = [:]
+        var next: [URL: Cached] = recent ? cache : [:]
         func visit(_ file: URL, client: String) {
             guard file.pathExtension == "jsonl",
                   let meta = try? file.resourceValues(forKeys: Set(keys)), meta.isRegularFile == true, meta.isSymbolicLink != true,
@@ -208,11 +261,12 @@ public actor AgentMonitor {
             defer { try? handle.close() }
             guard let head = try? handle.read(upToCount: 262144) else { return }
             let decoder = JSONDecoder()
+            var threadID: String?
             var folder: String?
             var title = ""
             for bytes in head.split(separator: 10).prefix(50) where bytes.count < 262144 {
                 guard let l = try? decoder.decode(AgentLog.Line.self, from: Data(bytes)) else { continue }
-                if client == "Codex", l.type == "session_meta" { folder = l.payload?.cwd; break }
+                if client == "Codex", l.type == "session_meta" { folder = l.payload?.cwd; threadID = l.payload?.id; break }
                 if client == "Claude", l.type == "custom-title", let name = l.customTitle {
                     title = String(AgentLog.excerpt(name).prefix(48))
                 }
@@ -228,25 +282,40 @@ public actor AgentMonitor {
                 let id = file.deletingPathExtension().lastPathComponent
                 var activity = AgentLog.parse(data, client: client, session: id, folder: folder)
                 if activity?.title == "" { activity?.title = title }
-                next[file] = Cached(modified: modified, size: size, activity: activity ?? cache[file]?.activity)
+                if client == "Codex", var update = activity, let previous = cache[file]?.activity {
+                    update.submissions = Array(Set(previous.submissions + update.submissions).sorted().suffix(32))
+                    activity = update
+                }
+                next[file] = Cached(modified: modified, size: size, activity: activity ?? cache[file]?.activity,
+                                    threadID: client == "Codex" ? (threadID ?? String(id.suffix(36))) : nil,
+                                    codexFolder: client == "Codex" ? folder : nil)
             } catch { return }
         }
-        if let files = fm.enumerator(at: codex, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) {
-            for case let file as URL in files { visit(file, client: "Codex") }
-        }
-        for folder in folders {
-            let encoded = folder.replacingOccurrences(of: #"[^a-zA-Z0-9-]"#, with: "-", options: .regularExpression)
-            let dir = claude.appendingPathComponent(encoded)
-            for file in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [] {
-                visit(file, client: "Claude")
+        if recent {
+            for file in refresh {
+                next[file] = nil
+                visit(URL(fileURLWithPath: file.path), client: "Codex")
+            }
+        } else {
+            if let files = fm.enumerator(at: codex, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) {
+                for case let file as URL in files { visit(file, client: "Codex") }
+            }
+            for folder in folders {
+                let encoded = folder.replacingOccurrences(of: #"[^a-zA-Z0-9-]"#, with: "-", options: .regularExpression)
+                let dir = claude.appendingPathComponent(encoded)
+                for file in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [] {
+                    visit(file, client: "Claude")
+                }
             }
         }
         // Read only the recent index tail and keep titles for matching rollout IDs.
         var matching: [String:URL] = [:]
         for (file, entry) in next {
-            if let a = entry.activity, a.client == "Codex" { matching[String(a.session.suffix(36))] = file }
+            if let id = entry.threadID { matching[id] = file }
         }
-        let index = codex.deletingLastPathComponent().appendingPathComponent("session_index.jsonl")
+        workspaces = CodexWorkspace()
+        ambiguousLogs.removeAll()
+        indexDate = try? index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         if !matching.isEmpty, let handle = try? FileHandle(forReadingFrom: index) {
             defer { try? handle.close() }
             struct Title: Decodable { let id: String; let thread_name: String }
@@ -254,10 +323,21 @@ public actor AgentMonitor {
             if let size = try? handle.seekToEnd(),
                (try? handle.seek(toOffset: size > 1048576 ? size - 1048576 : 0)) != nil,
                let data = try? handle.read(upToCount: 1048576) {
+                var names: [String:String] = [:]
                 for line in data.split(separator: 10) {
-                    if let item = try? decoder.decode(Title.self, from: Data(line)), let file = matching[item.id] {
-                        next[file]?.activity?.title = String(AgentLog.excerpt(item.thread_name).prefix(48))
+                    if let item = try? decoder.decode(Title.self, from: Data(line)) {
+                        names[item.id] = item.thread_name
                     }
+                }
+                var selected: [String:CodexWorkspace.Candidate] = [:]
+                for (id, file) in matching {
+                    guard let name = names[id], let folder = next[file]?.codexFolder else { continue }
+                    next[file]?.activity?.title = String(AgentLog.excerpt(name).prefix(48))
+                    selected[id] = .init(folder: folder, submissions: next[file]?.activity?.submissions ?? [])
+                }
+                workspaces = CodexWorkspace(names: names, selected: selected, complete: size <= 1048576)
+                for (id, file) in matching {
+                    if let name = names[id], needsHeader(name) { ambiguousLogs[name, default: []].insert(file) }
                 }
             }
         }

@@ -23,7 +23,10 @@ public struct SegmentRow: Sendable, Equatable, FetchableRecord, Decodable {
         let host = url.flatMap { URL(string: $0)?.host() }
         return "\(bundle ?? "?")|\(host ?? title ?? "")"
     }
-    var mergeKey: String { isAway ? "away:\(event ?? "")" : "\(app_bundle_id ?? "?")|\(window_title ?? "")|\(url ?? "")" }
+    var mergeKey: String {
+        if isAway { return "away:\(event ?? "")" }
+        return "\(app_bundle_id ?? "?")|\(window_title ?? "")|\(url ?? "")|\(codexSphere ?? "")"
+    }
 }
 
 /// Turns raw segments into "subtitle" text: one line per stretch (time range, app, title / URL, later OCR).
@@ -57,8 +60,8 @@ public enum SubtitleBatcher {
             var folded: [[SegmentRow]] = []
             for g in groups {
                 let short = g.last!.end_at - g.first!.start_at < 10 && !g[0].isAway
-                if short, let prev = folded.last, prev.count > 0, prev.last!.end_at - prev.first!.start_at < 60,
-                   prev.allSatisfy({ !$0.isAway }) {
+                if short, g[0].codexSphere == nil, let prev = folded.last, prev.count > 0, prev.last!.end_at - prev.first!.start_at < 60,
+                   prev.allSatisfy({ !$0.isAway && $0.codexSphere == nil }) {
                     folded[folded.count - 1] += g
                 } else { folded.append(g) }
             }
@@ -195,6 +198,6 @@ public enum SubtitleBatcher {
             SELECT id, start_at, end_at, app_bundle_id, app_name, window_title, url, tab_title, event, extra
             FROM activity_segments WHERE id IN (\(databaseQuestionMarks(count: segIDs.count))) ORDER BY start_at
             """, arguments: StatementArguments(segIDs))
-        return lines(segs, shots: shots)
+        return try lines(CodexReplay.annotated(db, segs), shots: shots)
     }
 }

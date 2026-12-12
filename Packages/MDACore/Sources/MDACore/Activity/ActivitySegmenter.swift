@@ -107,7 +107,9 @@ public struct ActivitySegmenter: Sendable {
             pendingEvent = nil
             return []
         }
-        if k != cur.key {
+        // Two full-screen Codex windows can have exactly the same title.
+        let switchedSpace = pendingEvent == "space_switch" && s.bundleID == CodexWorkspace.bundle && !s.locked && s.idleSeconds < Self.idleThreshold
+        if k != cur.key || switchedSpace {
             var boundary = s.at
             var event: String
             switch (cur.key, k) {

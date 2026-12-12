@@ -57,7 +57,7 @@ extension TodayReader {
         // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
         let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && $0.producer != "user" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)
         if tailFrom < min(nowU, d1.unix) {
-            let edits = storedRuns.filter { $0.1 == "user" }.map { Interval($0.0.start, $0.0.end) }
+            let edits = storedRuns.filter { $0.1 == "user" || $0.1 == CodexReplay.source }.map { Interval($0.0.start, $0.0.end) }
             for r in try RuleAttribution.runs(db, from: tailFrom, to: min(nowU, d1.unix), cache: cache) {
                 for span in subtract(Interval(r.start, r.end), edits) {
                     var piece = r
@@ -68,7 +68,7 @@ extension TodayReader {
             }
             resolved.sort { $0.0.start < $1.0.start }
         }
-        let confirmedClaims = Set(derivs.filter(\.coversRunsOnly).map(\.id))
+        let confirmedClaims = Set(derivs.filter { $0.coversRunsOnly && $0.producer != CodexReplay.source }.map(\.id))
         resolved = try AttentionRules.apply(db, runs: resolved, from: d0.unix, to: min(nowU, d1.unix),
                                             claims: confirmedClaims, spheres: allSpheres)
         return (resolved, confirmedClaims)

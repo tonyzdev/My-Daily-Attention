@@ -100,8 +100,10 @@ public actor ScreenshotPipeline {
     var last: (id: String, fp: Fingerprint)?
     let ocr: @Sendable (CGImage) -> String
 
-    public init(db: AppDatabase, dir: URL = AppPaths.screenshotsDir, ocr: @escaping @Sendable (CGImage) -> String = OCR.text) {
-        self.db = db; self.dir = dir; self.ocr = ocr
+    let agents: AgentMonitor?
+
+    public init(db: AppDatabase, dir: URL = AppPaths.screenshotsDir, agents: AgentMonitor? = nil, ocr: @escaping @Sendable (CGImage) -> String = OCR.text) {
+        self.db = db; self.dir = dir; self.ocr = ocr; self.agents = agents
     }
 
     /// - ocrRect: the part of the image to read text from (the front window), normalised, origin top-left.
@@ -109,8 +111,21 @@ public actor ScreenshotPipeline {
     /// - at: when the capture started (not when processing finished).
     /// - appName / windowTitle: the front window at capture time, as the recorder would title it.
     public func process(_ img: CGImage, at: Date, bundleID: String?, appName: String? = nil, windowTitle: String? = nil,
-                        ocrRect: CGRect? = nil, quality: Double = 0.5) throws -> Outcome {
+                        ocrRect: CGRect? = nil, quality: Double = 0.5) async throws -> Outcome {
         let windowTitle = PrivacyRules.isSensitive(bundleID) ? nil : windowTitle
+        // Only inspect the project header of an already permitted foreground capture.
+        // Recheck even near-duplicates: a workspace change may leave the dHash unchanged.
+        if bundleID == CodexWorkspace.bundle, let title = windowTitle, let ocrRect,
+           let agents, await agents.needsHeader(title) {
+            let lines = Self.codexHeader(Self.crop(img, ocrRect))
+            await agents.observeHeader(title: title, at: at, lines: lines)
+        }
+        return try persist(img, at: at, bundleID: bundleID, appName: appName, windowTitle: windowTitle,
+                           ocrRect: ocrRect, quality: quality)
+    }
+
+    private func persist(_ img: CGImage, at: Date, bundleID: String?, appName: String?, windowTitle: String?,
+                         ocrRect: CGRect?, quality: Double) throws -> Outcome {
         let fp = Fingerprint.of(img)
         let id = IDs.new()
         if let last, fp.isNearDuplicate(of: last.fp) {
@@ -140,6 +155,15 @@ public actor ScreenshotPipeline {
         }
         last = (id, fp)
         return Outcome(id: id, duplicate: false, ocrChars: text.count)
+    }
+
+    static func codexHeader(_ window: CGImage) -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        request.regionOfInterest = CGRect(x: 0.72, y: 0.85, width: 0.28, height: 0.15)
+        try? VNImageRequestHandler(cgImage: window).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 
     static func crop(_ img: CGImage, _ r: CGRect?) -> CGImage {

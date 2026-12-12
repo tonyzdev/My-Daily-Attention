@@ -33,9 +33,12 @@ public enum SubtitleLog {
             let mid = (l.start + l.end) / 2
             let b = snap.actual.first { $0.start.unix <= mid && mid < $0.end.unix }
             let away = l.text.hasPrefix("【离开")
+            var source = b?.source
+            if let sphere = l.record?.activity?.codex_sphere_id, b?.sphereId == sphere,
+               source != "user", source != "private_app", source != "claim" { source = "codex_workspace" }
             return SubtitleLogRow(id: l.i, start: Date(timeIntervalSince1970: l.start), end: Date(timeIntervalSince1970: l.end),
                                   text: l.text, sphereName: away ? nil : b?.sphereId.flatMap { names[$0] },
-                                  colorToken: away ? nil : b?.colorToken, isAway: away, source: b?.source,
+                                  colorToken: away ? nil : b?.colorToken, isAway: away, source: source,
                                   app: l.record?.activity?.app, excluded: excluded.contains(l.record?.activity?.app ?? ""))
         }
     }

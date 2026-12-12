@@ -123,6 +123,7 @@ struct SubtitleView: View {
 
     func sourceLabel(_ source: String?) -> String {
         switch source {
+        case "codex_workspace": "（Codex 工作区）"
         case "user": "（手动修正）"
         case "private_app": "（应用规则）"
         case "rule_live": "（暂估）"

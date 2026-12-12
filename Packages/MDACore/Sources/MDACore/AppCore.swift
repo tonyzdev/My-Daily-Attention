@@ -11,6 +11,7 @@ public final class AppCore: Sendable {
     public let backend: any LLMBackend
     public let settings: SettingsStore
     public let screenshots: ScreenshotPipeline
+    public let agents = AgentMonitor()
 
     public static let pasteDebounce: TimeInterval = 20
     public static let subtitleEvery: TimeInterval = 10 * 60
@@ -33,7 +34,7 @@ public final class AppCore: Sendable {
         await queue.register(DaydreamStepJob.kind, DaydreamStepJob(db: db, runner: runner, queue: queue))
         await queue.register(ReplanJob.kind, ReplanJob(db: db, runner: runner))
         await queue.register(DeadlineBackfillJob.kind, DeadlineBackfillJob(db: db, runner: runner))
-        self.screenshots = ScreenshotPipeline(db: db)
+        self.screenshots = ScreenshotPipeline(db: db, agents: agents)
 
         let queue = self.queue
         await scheduler.register(.init(id: TriggerID.subtitleBatch, rule: .interval(every: Self.subtitleEvery)) { now in
@@ -151,7 +152,12 @@ public final class AppCore: Sendable {
     /// Append closed activity segments (raw layer).
     public func record(_ drafts: [SegmentDraft]) async throws {
         guard !drafts.isEmpty else { return }
-        try await db.writer.write { db in for d in drafts { try d.insert(db) } }
+        let captured: [SegmentDraft]
+        if drafts.contains(where: { $0.bundleID == CodexWorkspace.bundle && !$0.isAway }),
+           let links = try? await db.writer.read({ try CodexWorkspace.links($0) }), !links.isEmpty {
+            captured = await agents.foreground(drafts, links: links)
+        } else { captured = drafts }
+        try await db.writer.write { db in for d in captured { try d.insert(db) } }
     }
 
     public var spheres: SphereStore { SphereStore(db) }
