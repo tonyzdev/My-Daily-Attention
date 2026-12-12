@@ -16,7 +16,14 @@ struct DayTimeline: View {
         let isToday = model.viewOffset == 0
         let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(TimelineCanvas.origin(today)) / 3600)
         VStack(spacing: 0) {
-            // The lane names live in the widget's shared header band (HeaderBand), so both columns' first rows align.
+            ZStack(alignment: .leading) {
+                Text("计划").frame(width: TimelineCanvas.planW).offset(x: TimelineCanvas.planX)
+                Text("估计").frame(width: TimelineCanvas.actW).offset(x: TimelineCanvas.actX)
+            }
+            .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 24)
+            .background(WindowDragArea()).movesWindow()
             DayScroller(contentHeight: TimelineCanvas.height(snap), scroll: model.timelineScroll, nowY: nowY,
                         canPrev: model.canGoPrevDay, canNext: model.canGoNextDay,
                         onPull: { p in if p != pull { pull = p } },
@@ -28,7 +35,7 @@ struct DayTimeline: View {
             }
         }
         .overlay(alignment: .top) {
-            if pull.edge < 0 { PullHint(pull: pull, target: Self.target("上一天", model.neighborDays.prev)).padding(.top, 12) }
+            if pull.edge < 0 { PullHint(pull: pull, target: Self.target("上一天", model.neighborDays.prev)).padding(.top, 24) }
         }
         .overlay(alignment: .bottom) {
             if pull.edge > 0 { PullHint(pull: pull, target: Self.target("下一天", model.neighborDays.next)).padding(.bottom, 12) }
@@ -58,15 +65,6 @@ extension DayTimeline {
     static func target(_ word: String, _ day: String?) -> String {
         guard let day, let d = WakingPeriods.noon(of: day) else { return word }
         return "\(word) \(Fmt.md(d))"
-    }
-}
-
-struct LaneLabel: View {
-    let text: String
-    var body: some View {
-        Text(text).font(Theme.font(.caption)).foregroundStyle(Theme.faint)
-            .padding(.horizontal, Space.s1)
-            .background(Capsule().fill(Theme.glass.opacity(0.85)))
     }
 }
 

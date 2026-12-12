@@ -22,7 +22,9 @@ extension AppModel {
     func completeSphere(_ id: String, name: String) {
         let slot = archiveSlot(id)
         sphereOp { try $0.complete(id, now: now()) }
-        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
+        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self, lineOrder] in
+            self?.undoArchive(id, previous: lineOrder)
+        }
     }
     func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) }; checkClaims(id) }
 
@@ -62,12 +64,21 @@ extension AppModel {
         let slot = archiveSlot(check.sphereId)
         sphereOp { try $0.answerCheck(check.id, a, now: now()) }
         if a == .completed {
-            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
+            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self, lineOrder] in
+                self?.undoArchive(check.sphereId, previous: lineOrder)
+            }
         }
     }
+    private func undoArchive(_ id: String, previous: WorkLineOrder) {
+        sphereOp { store in
+            try store.reopen(id, now: now())
+            lineOrder.restore(id, from: previous)
+        }
+    }
+
     /// Where an archived line's card was: the undo takes its place in the list (after the cards if it had none).
     private func archiveSlot(_ id: String) -> UndoOffer.Place {
-        let active = snapshot?.active ?? []
+        let active = orderedCards(snapshot?.active ?? [])
         let i = active.firstIndex { $0.id == id }
         return .card(index: i ?? active.count, color: i.map { active[$0].colorToken } ?? "s3")
     }
