@@ -7,3 +7,5 @@ DEVELOPMENT_TEAM =
 MDA_BUNDLE_ID = com.example.MyDailyAttention
 
 #include? "Local.xcconfig"
+
+#include "Version.xcconfig"

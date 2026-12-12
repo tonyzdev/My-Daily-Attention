@@ -96,6 +96,16 @@ cp Config/Local.example.xcconfig Config/Local.xcconfig
 
 **权限**：首次运行需要在系统设置里授予 辅助功能（读取窗口标题、打字计数）、屏幕录制（截图 OCR）、自动化（读取浏览器标签页）。
 
+## Mac 发版
+
+在 Apple Silicon Mac 上使用上面的构建环境。版本号和构建号统一在 [Config/Version.xcconfig](Config/Version.xcconfig) 设置。每次新版本递增两项，例如从 `0.1.0 (1)` 改为 `0.1.1 (2)`，提交后在干净的工作区执行。
+
+- `scripts/release package` 运行核心测试和钥匙串检查，生成 arm64 Release，核对版本、架构和签名，输出 ZIP 和 SHA-256 到 `build/releases/v版本号/`。
+- `scripts/release tag` 重新执行打包，把最终 ZIP 的 SHA-256 写入本地附注标签，例如 `v0.1.0`。已有同名标签时停止。请保留该 ZIP 到发布完成。
+- `scripts/release publish` **会公开发布**。需先登录 GitHub CLI，并确保本地标签、当前提交与 GitHub 的 `main` 指向同一提交。脚本核对 ZIP，推送该标签，创建带自动更新说明、ZIP 和校验文件的 GitHub Release。若标签已推送但上传失败，先检查 GitHub Releases 中是否有草稿。
+
+日常发版建议在合并后从最新的 `main` 打标签。默认使用 ad-hoc 签名，打包会沿用本机可选的 `Config/Local.xcconfig`。流程不包含 Apple 公证，其他 Mac 可能阻止打开。手机端独立部署。
+
 ## 让编程智能体读 inbox
 
 [`agent-skills/mda-inbox`](agent-skills/mda-inbox/) 是一个给编程智能体（Claude Code 等）用的 skill：只读地查 My Daily Attention 的收集箱，找到你在 Mac 上粘贴或从手机「发到 Mac」的那一条，打开它（截图、链接、文字）并接着干活。
