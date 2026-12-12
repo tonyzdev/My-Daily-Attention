@@ -710,7 +710,12 @@ struct SphereCardView: View {
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 4) }
         .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
         .opacity(card.status == "active" ? 1 : 0.75)
-        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded {
+            model.projects.show(model, sphere: card.id)
+        }, isEnabled: isToday && !renaming)
+        .allowsWindowActivationEvents()
+        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击查看工作线与 Agent，右键更多操作" : "右键更多操作"))
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu {
             if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
