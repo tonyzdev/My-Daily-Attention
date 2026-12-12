@@ -106,7 +106,7 @@ struct StatusMenu: View {
                 Text("My Daily Attention").font(Theme.font(.body, .semibold))
                 if model.isDemo { Text("示例数据").font(Theme.font(.caption)).foregroundStyle(.secondary) }
                 Spacer()
-                Button { Task { await model.refresh(); await model.refreshCounts() } } label: { Image(systemName: "arrow.clockwise") }
+                Button { model.refreshCodexHealth(); Task { await model.refresh(); await model.refreshCounts() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).help("刷新")
             }
             // What the secretary thinks right now (computed here from the record; no AI call).
@@ -121,7 +121,7 @@ struct StatusMenu: View {
                     get: { !model.aiPaused }, set: { model.aiPaused = !$0 }))
                 Spacer()
             }
-            if let until = model.codexPausedUntil {
+            if model.backend == .codex, let until = model.codexPausedUntil {
                 QuotaLine(model: model, until: until)
             } else if model.backend == .deepseek {
                 HStack(spacing: 4) {

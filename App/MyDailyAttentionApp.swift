@@ -132,6 +132,20 @@ final class AppModel {
 
     let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
+    private static let orderKey = "widget.workLineOrder.v1"
+    var lineOrder = WorkLineOrder() {
+        didSet {
+            guard !isDemo, oldValue != lineOrder,
+                  let data = try? JSONEncoder().encode(lineOrder) else { return }
+            Self.ud.set(data, forKey: Self.orderKey)
+        }
+    }
+
+    func orderedCards(_ cards: [SphereCard]) -> [SphereCard] {
+        let byID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        return lineOrder.displayed.compactMap { byID[$0] }
+    }
+
     private let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
     var codexOK = true
@@ -336,9 +350,28 @@ final class AppModel {
         didSet {
             guard oldValue != backend, let core else { return }
             let c = backend
+            refreshCodexHealth()
             Task { try? await core.setBackend(c); await refreshCounts() }
         }
     }
+    @ObservationIgnored private var healthTask: Task<Void, Never>?
+
+    func refreshCodexHealth() {
+        healthTask?.cancel()
+        healthTask = nil
+        guard backend == .codex, !isDemo else {
+            codexOK = true
+            codexStatus = "Codex 未启用"
+            return
+        }
+        healthTask = Task {
+            let h = await CodexCLIBackend().health()
+            guard !Task.isCancelled, backend == .codex else { return }
+            codexOK = h.ok
+            codexStatus = h.message
+        }
+    }
+
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
     let deepseekKey = Credential("DeepSeek API 密钥", variable: "MDA_DEEPSEEK_API_KEY",
@@ -537,7 +570,9 @@ final class AppModel {
     func completeSphere(_ id: String, name: String) {
         let slot = archiveSlot(id)
         sphereOp { try $0.complete(id, now: now()) }
-        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(id, now: self?.now() ?? Date()) } }
+        offerUndo("「\(name)」已完成并归档", at: slot) { [weak self, lineOrder] in
+            self?.undoArchive(id, previous: lineOrder)
+        }
     }
     func reopenSphere(_ id: String) { sphereOp { try $0.reopen(id, now: now()) }; checkClaims(id) }
 
@@ -594,12 +629,21 @@ final class AppModel {
         let slot = archiveSlot(check.sphereId)
         sphereOp { try $0.answerCheck(check.id, a, now: now()) }
         if a == .completed {
-            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self] in self?.sphereOp { try $0.reopen(check.sphereId, now: self?.now() ?? Date()) } }
+            offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self, lineOrder] in
+                self?.undoArchive(check.sphereId, previous: lineOrder)
+            }
         }
     }
+    private func undoArchive(_ id: String, previous: WorkLineOrder) {
+        sphereOp { store in
+            try store.reopen(id, now: now())
+            lineOrder.restore(id, from: previous)
+        }
+    }
+
     /// Where an archived line's card was: the undo takes its place in the list (after the cards if it had none).
     private func archiveSlot(_ id: String) -> UndoOffer.Place {
-        let active = snapshot?.active ?? []
+        let active = orderedCards(snapshot?.active ?? [])
         let i = active.firstIndex { $0.id == id }
         return .card(index: i ?? active.count, color: i.map { active[$0].colorToken } ?? "s3")
     }
@@ -610,20 +654,35 @@ final class AppModel {
         /// card: the archived line's slot in the card list. step: the step's own row on its card.
         /// line: right under a line's card (a claim on it).
         enum Place: Equatable { case card(index: Int, color: String), step(String), line(String) }
-        let id = UUID(); let text: String; let place: Place; let action: () -> Void
+        let id = UUID()
+        let text: String
+        let place: Place
+        let seconds: Double
+        let deadline: ContinuousClock.Instant
+        let action: () -> Void
+
+        var fractionRemaining: CGFloat {
+            let left = ContinuousClock.now.duration(to: deadline).components
+            return min(1, max(0, (Double(left.seconds) + Double(left.attoseconds) / 1e18) / seconds))
+        }
     }
     var undo: UndoOffer?
     private var undoSeconds: Double = 6
     func offerUndo(_ text: String, at place: UndoOffer.Place, _ action: @escaping () -> Void) {
-        let o = UndoOffer(text: text, place: place, action: action)
+        let o = UndoOffer(text: text, place: place, seconds: undoSeconds,
+                          deadline: ContinuousClock.now.advanced(by: .seconds(undoSeconds)), action: action)
         undo = o
         SelfTest.log("undo offer: \(text)")
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(self?.undoSeconds ?? 6))
+            try? await Task.sleep(until: o.deadline, clock: .continuous)
             if self?.undo?.id == o.id { self?.undo = nil }
         }
     }
-    func performUndo() { let o = undo; undo = nil; o?.action() }
+    func performUndo(_ id: UUID) {
+        guard let offer = undo, offer.id == id else { return }
+        undo = nil
+        if ContinuousClock.now < offer.deadline { offer.action() }
+    }
 
     /// Steps that the tidy just ticked off because the user said they were done (not by clicking ○).
     private func announceSaidDone(old: TodaySnapshot?, new: TodaySnapshot) {
@@ -653,6 +712,10 @@ final class AppModel {
 
     func configure(args: [String]) {
         isDemo = args.contains("--demo")
+        if !isDemo, let data = Self.ud.data(forKey: Self.orderKey),
+           let saved = try? JSONDecoder().decode(WorkLineOrder.self, from: data) {
+            lineOrder = saved
+        }
         forceExpanded = args.contains("--expanded")
         if isDemo, let i = args.firstIndex(of: "--demo-now"), i + 1 < args.count {
             let parts = args[i + 1].split(separator: ":").compactMap { Double($0) }
@@ -723,9 +786,7 @@ final class AppModel {
                 dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
             }
             if !isDemo { await notifier.requestAuthorization() }
-            let h = await backend.health()
-            codexOK = h.ok
-            codexStatus = h.message
+            refreshCodexHealth()
             await refresh()
             if isDemo { await applyDemoStage() }
             await refreshCounts()
@@ -775,6 +836,9 @@ final class AppModel {
         do {
             var s = try await core.db.todaySnapshot(now: t)
             if isDemo, showBand { s.band = DemoSeed.band() }
+            if s.active.map(\.id) != snapshot?.active.map(\.id) {
+                lineOrder.reconcile(s.active.map(\.id))
+            }
             if s != snapshot { announceSaidDone(old: snapshot, new: s); snapshot = s }
         } catch {
             lastError = "\(error)"

@@ -3,7 +3,7 @@ import MDACore
 import SwiftUI
 
 /// Fixed three rows, 60 high: name (200) / next step, else the latest ticked step, else empty (icon 200, text 220) /
-/// progress bar (220) with "计划 · 实际" ending at 516.
+/// progress bar (220) with "计划 · 估计" inset from the card edge by 12pt.
 struct SphereCardView: View {
     let model: AppModel
     let card: SphereCard
@@ -12,6 +12,15 @@ struct SphereCardView: View {
     var scale: Double = 0
     /// Position in the list when it entered, so its bar draws in on the same beat as the card.
     var appearIndex = 0
+    let frames: [String: CGRect]
+    let moveTarget: GestureState<String?>
+
+    private func target(at point: CGPoint) -> String? {
+        frames.first { $0.key != card.id && $0.value.insetBy(dx: 0, dy: -WidgetGrid.cardGap / 2).contains(point) }?.key
+    }
+
+    @State private var hovering = false
+    @State private var menuID: ObjectIdentifier?
     @State private var dropTarget = false
     /// Renaming in place (right-click → 改名): Enter or clicking away saves, Esc cancels.
     @State private var renaming = false
@@ -49,13 +58,18 @@ struct SphereCardView: View {
                     .onClickOutside { if renaming { commitRename() } }
                 } else {
                     Text(card.name).font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                        .accessibilityLabel(Text("当前工作线，\(card.name)"), isEnabled: current)
                 }
-                if current {
-                    HStack(spacing: Space.s1) {
-                        Circle().fill(Theme.now).frame(width: 6, height: 6)
-                        Text("现在")
+                if isToday, !renaming {
+                    if model.lineOrder.pinned.contains(card.id) {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.dim).help("已置顶")
                     }
-                    .font(Theme.font(.caption)).foregroundStyle(Theme.now)
+                    if let phase = model.projects.events.first(where: {
+                        model.projects.bindings[$0.folder] == card.id && ($0.phase == .decision || $0.phase == .blocked)
+                    })?.phase {
+                        Text(phase.label).font(Theme.font(.caption))
+                            .foregroundStyle(phase == .blocked ? Theme.now : Theme.sphere("s4")).fixedSize()
+                    }
                 }
                 if current, let snap = model.snapshot {
                     let related = RelatedNotes.matches(snap, card: card)
@@ -71,14 +85,33 @@ struct SphereCardView: View {
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                         .padding(.horizontal, Space.s1).background(Capsule().fill(Color.white.opacity(0.07)))
                 }
+                if isToday, !renaming {
+                    Spacer(minLength: 0)
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 11)).foregroundStyle(Theme.dim)
+                        .frame(width: 24, height: 18).contentShape(Rectangle())
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 3, coordinateSpace: .named("workLines"))
+                                .updating(moveTarget) { value, targetID, _ in
+                                    targetID = target(at: value.location)
+                                }
+                                .onEnded { value in
+                                    if let id = target(at: value.location) {
+                                        model.lineOrder.move(card.id, to: id)
+                                    }
+                                }
+                        )
+                        .help("拖到另一张卡片排序，跨组时跟随目标的置顶状态")
+                        .accessibilityLabel("拖动调整工作线顺序")
+                }
             }
             .frame(height: 16)
             Group {
                 if isToday, let waiting = model.snapshot?.briefs[card.id]?.waiting, !waiting.isEmpty {
                     Button("等待 · " + waiting) { editingBrief = true }.buttonStyle(.plain).lineLimit(1).help(waiting)
-                } else if let d = undoneStep {
+                } else if let d = undoneStep, let offer = model.undo {
                     // Just ticked: the step stays on its row with 撤销 until the offer lapses.
-                    DoneStepRow(step: d, color: c) { model.performUndo() }.transition(.opacity)
+                    DoneStepRow(step: d, color: c, offer: offer) { model.performUndo(offer.id) }.transition(.opacity)
                 } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
                     StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
@@ -94,7 +127,10 @@ struct SphereCardView: View {
                 PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, runs: card.runSeconds,
                               scale: max(scale, card.actualSeconds, card.plannedSeconds), color: c)
                     .modifier(DrawIn(delay: Motion.delay(appearIndex)))
-                CardNumbers(card: card).contentTransition(.numericText()).frame(width: WidgetGrid.numbersWidth, alignment: .trailing)
+                CardNumbers(card: card)
+                    .contentTransition(.numericText())
+                    .frame(width: WidgetGrid.numbersWidth, alignment: .trailing)
+                    .padding(.trailing, Space.margin)
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
             .frame(height: 12)
@@ -106,12 +142,44 @@ struct SphereCardView: View {
         .padding(.leading, WidgetGrid.nameX).padding(.vertical, Space.s1)
         .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight, alignment: .topLeading)
         .background(dropTarget ? Theme.sphere("s4").opacity(0.18) : current ? c.opacity(0.10) : .clear)
+        .overlay {
+            let shape = RoundedRectangle(cornerRadius: Space.card, style: .continuous)
+            shape.fill(c.opacity(menuID != nil ? 0.16 : hovering ? 0.045 : 0))
+                .overlay(shape.strokeBorder(c.opacity(menuID != nil ? 0.95 : hovering ? 0.35 : 0), lineWidth: 1.5))
+                .allowsHitTesting(false)
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .animation(.easeOut(duration: 0.12), value: menuID)
+        }
+        .onHover { hovering = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
+            guard hovering, menuID == nil, let menu = note.object as? NSMenu else { return }
+            menuID = ObjectIdentifier(menu)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { note in
+            guard let menu = note.object as? NSMenu, menuID == ObjectIdentifier(menu) else { return }
+            menuID = nil
+        }
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 4) }
         .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
         .opacity(card.status == "active" ? 1 : 0.75)
-        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds))")
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded {
+            model.projects.show(model, sphere: card.id)
+        }, isEnabled: isToday && !renaming)
+        .allowsWindowActivationEvents()
+        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击查看工作线与 Agent，右键更多操作" : "右键更多操作"))
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu {
+            if isToday {
+                Button(model.lineOrder.pinned.contains(card.id) ? "取消置顶" : "置顶") {
+                    model.lineOrder.togglePin(card.id)
+                }
+                let ids = model.lineOrder.displayed
+                if let i = ids.firstIndex(of: card.id) {
+                    if i > 0 { Button("上移") { model.lineOrder.move(card.id, to: ids[i - 1]) } }
+                    if i + 1 < ids.count { Button("下移") { model.lineOrder.move(card.id, to: ids[i + 1]) } }
+                }
+            }
             if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
             if isToday { Button("目标与等待…") { editingBrief = true } }
             Button("改名") { newName = card.name; renaming = true }
@@ -246,7 +314,7 @@ struct StepRow: View {
 struct DoneStepRow: View {
     let step: DoneStep
     let color: Color
-    /// Set while its undo is on offer: 撤销 flush with the card's right edge.
+    var offer: AppModel.UndoOffer? = nil
     var onUndo: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: Space.s1) {
@@ -254,9 +322,9 @@ struct DoneStepRow: View {
                 .frame(width: WidgetGrid.icon, height: WidgetGrid.icon)
             Text(step.text).font(Theme.font(.body)).strikethrough(true, color: Theme.faint).foregroundStyle(Theme.faint).lineLimit(1)
             Text(Fmt.hm(step.at) + (step.saidEntryID != nil ? " · 你说的" : "")).font(Theme.num(.caption)).foregroundStyle(Theme.faint.opacity(0.8)).fixedSize()
-            if let onUndo {
+            if let offer, let onUndo {
                 Spacer(minLength: Space.s2)
-                Button("撤销", action: onUndo).buttonStyle(MiniButton(color: Theme.ink))
+                TimedUndoButton(offer: offer, tint: color, action: onUndo)
             }
         }
     }

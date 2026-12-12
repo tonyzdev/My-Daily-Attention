@@ -72,12 +72,16 @@ private struct WidgetLineList: View {
     let off: Int
     @AppStorage("widget.barLegendSeen") private var legendSeen = false
     /// Bottom edge of the visible part of the card list (for the "下面还有 N 条" cue).
+    @State private var cardFrames: [String: CGRect] = [:]
+    @GestureState private var moveTarget: String?
+    @State private var visibleCards: Set<String> = []
     @State private var scrollBottom: CGFloat = .infinity
-    /// Natural height of the card list.
+    /// Natural heights of the scrolling parts, so each takes no more than its content.
     @State private var cardsH: CGFloat = 0
 
     var body: some View {
-        let cards = Self.cards(day: day, off: off)
+        let cards = off == 0 ? model.orderedCards(day.active) : Self.cards(day: day, off: off)
+        let current = off == 0 ? cards.first(where: { $0.isCurrent }) : nil
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
         // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
         // Any day: on another day (or for a step whose card isn't in view) the slot goes to the top of the list.
@@ -97,49 +101,86 @@ private struct WidgetLineList: View {
         // render, so it is right after a card is archived even though the scroll position didn't move.
         let pitch = WidgetGrid.cardHeight + WidgetGrid.cardGap
         let below = (0..<rows).filter { $0 != slot?.index && CGFloat($0) * pitch + WidgetGrid.cardHeight / 2 > scrollBottom + 0.5 }.count
-        VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel(left: (off == 0 ? "活跃工作线 \(snap.active.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)")
-                         + (below > 0 ? " · 下面还有 \(below) 条" : ""))
-                .contentTransition(.numericText())
-            if !legendSeen, !cards.isEmpty {
-                // First use: what the bar means (replaces the old "计划 ┃ 实际" header).
-                BarLegend { legendSeen = true }.padding(.leading, WidgetGrid.textX)   // on the 220 line, above the bars
-            }
-            // More than three: the list shows half of the fourth card, so it's plain there's more below.
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
-                    // One scale for every card: the day's largest actual or plan.
-                    let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
-                    ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
-                        if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
-                        SphereCardView(model: model, card: card, isToday: off == 0, scale: scale, appearIndex: i)
-                            // One after another, from the side the timeline slid in from.
-                            .modifier(StaggerIn(index: i, from: model.lastShift))
-                        // Earlier time of today that may be this line's (suggested; nothing moves without 认领).
-                        if off == 0, let sug = snap.claims.first(where: { $0.sphereId == card.id }) {
-                            ClaimRow(model: model, suggestion: sug, lineName: card.name, color: Theme.sphere(card.colorToken))
-                                .padding(.top, -Space.s1)   // 4 from its card, not the 8 between cards
-                                .transition(.opacity)
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HStack(spacing: Space.s2) {
+                    Text(off == 0 ? "活跃工作线 \(cards.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)")
+                        .fixedSize().foregroundStyle(Theme.faint)
+                    if below > 0 { Text("下面还有 \(below) 条").foregroundStyle(Theme.faint) }
+                    Spacer(minLength: 0)
+                    if let current, !visibleCards.contains(current.id) {
+                        Button {
+                            withAnimation(Motion.settle) { proxy.scrollTo(current.id, anchor: .center) }
+                        } label: {
+                            HStack(spacing: Space.s1) {
+                                Text(current.name).truncationMode(.middle)
+                                Image(systemName: "arrow.up.right")
+                            }
                         }
-                    }
-                    if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo() } }
-                    if !untouched.isEmpty {
-                        Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
-                            .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
+                        .buttonStyle(.plain).foregroundStyle(Theme.sphere(current.colorToken))
+                        .help("定位当前工作线 · \(current.name)")
+                        .accessibilityLabel("定位当前工作线，\(current.name)")
                     }
                 }
-                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
-                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
-                .id(off)   // a new day is a new list: its cards enter (staggered) instead of morphing in place
-                .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
+                .font(Theme.font(.caption)).lineLimit(1)
+                if !legendSeen, !cards.isEmpty {
+                    // First use: what the bar means (replaces the old "计划 ┃ 实际" header).
+                    BarLegend { legendSeen = true }.padding(.leading, WidgetGrid.textX)   // on the 220 line, above the bars
+                }
+                // More than three: the list shows half of the fourth card, so it's plain there's more below.
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
+                        // One scale for every card: the day's largest actual or plan.
+                        let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
+                        ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
+                            if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
+                            SphereCardView(model: model, card: card, isToday: off == 0, scale: scale, appearIndex: i,
+                                           frames: cardFrames, moveTarget: $moveTarget)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workLines")) } action: { frame in
+                                    cardFrames[card.id] = frame
+                                }
+                                .overlay {
+                                    if moveTarget == card.id {
+                                        RoundedRectangle(cornerRadius: Space.card)
+                                            .strokeBorder(Theme.ink.opacity(0.75), lineWidth: 1)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                                .id(card.id)
+                                .onScrollVisibilityChange(threshold: 0.75) { visible in
+                                    if visible { visibleCards.insert(card.id) }
+                                    else { visibleCards.remove(card.id) }
+                                }
+                                .onDisappear { visibleCards.remove(card.id); cardFrames[card.id] = nil }
+                                // One after another, from the side the timeline slid in from.
+                                .modifier(StaggerIn(index: i, from: model.lastShift))
+                            // Earlier time of today that may be this line's (suggested; nothing moves without 认领).
+                            if off == 0, let sug = snap.claims.first(where: { $0.sphereId == card.id }) {
+                                ClaimRow(model: model, suggestion: sug, lineName: card.name, color: Theme.sphere(card.colorToken))
+                                    .padding(.top, -Space.s1)   // 4 from its card, not the 8 between cards
+                                    .transition(.opacity)
+                            }
+                        }
+                        if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
+                        if !untouched.isEmpty {
+                            Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、"))
+                                .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
+                        }
+                    }
+                    .coordinateSpace(name: "workLines")
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cards)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: slot?.offer.id)
+                    .id(off)   // a new day is a new list: its cards enter (staggered) instead of morphing in place
+                    .background(WindowDragArea()).movesWindow()   // inside the scroll view, the outer drag area can't be reached
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
+                .modifier(FadesOverflow())
+                // Natural height, growing into all the free space above the bottom group; scrolls only when the
+                // window can't fit every card. In a short window it gives way last.
+                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight), maxHeight: cardsH)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height } action: { _, b in scrollBottom = b }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
-            .modifier(FadesOverflow())
-            // Natural height, growing into all the free space above the bottom group; scrolls only when the
-            // window can't fit every card. In a short window it gives way last.
-            .frame(minHeight: min(cardsH, WidgetGrid.cardHeight), maxHeight: cardsH)
         }
         .layoutPriority(3)   // on the stack the column sees: cards give way last
     }
@@ -169,8 +210,42 @@ struct BarLegend: View {
     }
 }
 
+/// Only transient offers get a countdown. The clock belongs to the action, so
+/// moving between the card and the fallback row cannot restart the animation.
+struct TimedUndoButton: View {
+    let offer: AppModel.UndoOffer
+    let tint: Color
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button("撤销", action: action)
+            .buttonStyle(MiniButton(color: Theme.ink))
+            .overlay {
+                TimelineView(.animation(minimumInterval: reduceMotion ? 1 : max(1.0 / 30, offer.seconds / 180))) { _ in
+                    let remaining = offer.fractionRemaining
+                    let rim = Capsule(style: .circular).inset(by: 0.75)
+                    ZStack {
+                        rim.stroke(tint.opacity(0.2), lineWidth: 1)
+                        rim.trim(from: 0, to: remaining)
+                            .stroke(tint, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        if !reduceMotion && remaining > 0 {
+                            rim.trim(from: max(0, remaining - 0.045), to: remaining)
+                                .stroke(.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                                .shadow(color: tint, radius: 2)
+                        }
+                    }
+                    .transaction { $0.animation = nil }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .padding(.trailing, Space.margin)
+    }
+}
+
 /// An archived line's card slot for the few seconds its undo is offered: same 60pt box and 4pt bar at 188,
-/// "「杂务」已完成并归档" at 200, 撤销 flush right. When the offer lapses the slot collapses.
+/// "「杂务」已完成并归档" at 200, 撤销 inset from the right. When the offer lapses the slot collapses.
 struct UndoSlotRow: View {
     let offer: AppModel.UndoOffer
     let color: String
@@ -181,7 +256,7 @@ struct UndoSlotRow: View {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(c.opacity(0.8)).frame(width: WidgetGrid.icon)
             Text(offer.text).foregroundStyle(Theme.dim).lineLimit(1)
             Spacer(minLength: Space.s2)
-            Button("撤销", action: action).buttonStyle(MiniButton(color: Theme.ink))
+            TimedUndoButton(offer: offer, tint: c, action: action)
         }
         .font(Theme.font(.body))
         .padding(.leading, WidgetGrid.nameX)
