@@ -7,7 +7,7 @@ import GRDB
 /// is one plan derivation over [now, expected sleep), so the past plan stays for "计划 vs 实际".
 public struct Replan: LLMTask {
     public static let name = "Replan"
-    public static let promptVersion = "replan.v1"
+    public static let promptVersion = "replan.v3"
     public static let tier = LLMTier.fast
 
     public struct StepRef: Codable, Sendable {
@@ -79,7 +79,7 @@ public struct Replan: LLMTask {
         原则：
         - 只排在可排的时段 \(input.window) 之内（从 \(input.date) 0 点算，超过 24 表示次日凌晨），不早于现在，不排进过去。
         - 用户自己排的块（下面"固定"）不动，也不能与之重叠。用户亲自说过时间的待办（user_said=true），按用户说的放。
-        - 当前计划里仍然合理的块尽量保留原时间；错过的块不补回过去，需要就挪到之后的空档。
+        - 旧建议不是用户意图。只为明确待办或有依据的当前目标建议时间，没依据就留空。不得补排未采纳的建议，不根据工作线名称编造收尾任务。
         - 根据秘书的当前认知安排：用户在睡觉或离开时不排；预计入睡前留出收尾时间。
         - 专注块（is_focus）单块不超过 \(input.focusMaxMin) 分钟，本期剩余深度专注合计不超过 \(input.deepLeftMin) 分钟；其余是浅层工作，不标专注。
         - 每个待办最多一个块；next_step_id 填它的 id；没归线的待办 sphere_id 为 null。放不下的就不排，不要硬塞。
@@ -227,7 +227,6 @@ public struct Replan: LLMTask {
     struct Prepared: Sendable {
         var input: Input; var rules: PlanCheck.Rules; var active: Set<String>; var steps: Set<String>
         var fixed: [TodayReader.Interval]; var period: DayPeriod
-        var current: [TimelineBlock]
     }
 
     static func prepare(_ db: Database, now: Date, reason: String) throws -> Prepared {
@@ -241,14 +240,22 @@ public struct Replan: LLMTask {
         // A block under way is left as it is: the re-plan starts where it ends (its scope never cuts it short).
         let from = max(n, snap.plan.filter { $0.start.unix <= n && $0.end.unix > n }.map(\.end.unix).max() ?? n)
         // Deep focus already spent or still under way counts against the period's total.
-        let deepDone = snap.plan.filter { $0.isFocus && $0.start.unix < from }.reduce(0.0) { $0 + min($1.end.unix, from) - $1.start.unix }
+        let deepDone = snap.plan.filter { !$0.suggested && $0.isFocus && $0.start.unix < from }.reduce(0.0) { $0 + min($1.end.unix, from) - $1.start.unix }
         let rules = PlanCheck.Rules(t0: t0, windowStart: from, windowEnd: max(end, from), maxFocusBlock: Double(baseline) * 60,
                                     maxDeep: max(0, FocusBaseline.maxDeepPerDay - deepDone))
-        let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
+        let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' AND id NOT IN (SELECT sphere_id FROM project_briefs WHERE waiting <> '') ORDER BY slot")
         let stepRows = try Row.fetchAll(db, sql: """
             SELECT id, sphere_id, text, estimate_min, when_hint, hint_by FROM next_steps
-            WHERE done_at IS NULL AND dropped_at IS NULL ORDER BY created_at
-            """)
+            WHERE done_at IS NULL AND dropped_at IS NULL
+              AND (sphere_id IS NULL OR sphere_id IN (SELECT id FROM spheres WHERE status='active'
+                   AND id NOT IN (SELECT sphere_id FROM project_briefs WHERE waiting <> '')))
+              AND NOT EXISTS (
+                SELECT 1 FROM plan_choices c JOIN plan_blocks b ON b.id=c.block_id
+                WHERE b.next_step_id=next_steps.id AND c.accepted=0 AND c.at>=?
+                  AND (next_steps.hint_by IS NOT 'user' OR coalesce(next_steps.hint_at,0)<=c.at)
+              )
+            ORDER BY created_at
+            """, arguments: [state.period.start.unix])
         let activeIDs = Set(spheres.map(\.id))
         let lines = spheres.map { s in
             LineRef(id: s.id, name: s.name, open_steps: stepRows.filter { ($0["sphere_id"] as String?) == s.id }.map {
@@ -261,9 +268,9 @@ public struct Replan: LLMTask {
                     user_said: ($0["hint_by"] as String?) == "user")
         }
         // Fixed: the user's own blocks, and whatever is under way now.
-        let fixedBlocks = snap.plan.filter { $0.end.unix > n && ($0.source == "user" || $0.start.unix <= n) }
+        let fixedBlocks = snap.plan.filter { $0.end.unix > n && (!$0.suggested || $0.start.unix <= n) }
         let fixed = fixedBlocks.map { TodayReader.Interval(max($0.start.unix, n) - t0, $0.end.unix - t0) }
-        let current = snap.plan.filter { $0.start.unix > n && $0.source != "user" }
+        let current = snap.plan.filter { $0.start.unix > n && $0.suggested }
         func line(_ b: TimelineBlock) -> String {
             "\(PlanCheck.hhmm(b.start.unix - t0))–\(PlanCheck.hhmm(b.end.unix - t0)) \(b.title ?? "")" + (b.isFocus ? "（专注）" : "")
                 + (b.nextStepID.map { "（待办 \($0)）" } ?? "")
@@ -271,9 +278,9 @@ public struct Replan: LLMTask {
         let input = Input(now: BeijingTime.iso(now), date: BeijingTime.fmt(now, "yyyy-MM-dd"), window: rules.windowText, focusMaxMin: baseline,
                           deepLeftMin: Int(rules.maxDeep / 60), reason: reason, lines: lines, todos: todos,
                           fixedBlocks: fixedBlocks.map(line), currentPlan: current.map(line),
-                          secretary: state.promptBlock(.full), problems: [], previousAttempt: nil)
+                          secretary: try ([state.promptBlock(.full)] + ProjectBrief.context(db)).joined(separator: "\n"), problems: [], previousAttempt: nil)
         return Prepared(input: input, rules: rules, active: activeIDs, steps: Set(stepRows.map { $0["id"] as String }),
-                        fixed: fixed, period: state.period, current: current)
+                        fixed: fixed, period: state.period)
     }
 
     /// The model's blocks in PlanCheck's terms (a block without a line checks as the "" line).
@@ -284,6 +291,7 @@ public struct Replan: LLMTask {
     static func check(_ blocks: [Block], _ p: Prepared) -> [String] {
         var problems = PlanCheck.validate(blocks.map(asPlan), active: p.active.union([""]), fixed: p.fixed, rules: p.rules)
         for b in blocks {
+            if b.sphere_id?.isEmpty != false && b.next_step_id == nil { problems.append("建议必须关联工作线或待办") }
             if let s = b.next_step_id, !p.steps.contains(s) { problems.append("\(b.start)–\(b.end)「\(b.title)」的 next_step_id 不是未完成的待办") }
         }
         var seen = Set<String>()
@@ -316,7 +324,8 @@ public struct Replan: LLMTask {
             guard kept.contains("\(b.start)|\(b.end)|\(b.title)|\(b.is_focus)") || kept.contains("\(b.start)|\(b.end)|\(b.title)|false") else { return nil }
             var b = b
             if !kept.contains("\(b.start)|\(b.end)|\(b.title)|true") { b.is_focus = false }
-            if let s = b.next_step_id, !p.steps.contains(s) || !used.insert(s).inserted { b.next_step_id = nil }
+            if let s = b.next_step_id, !p.steps.contains(s) || !used.insert(s).inserted { return nil }
+            guard b.sphere_id?.isEmpty == false || b.next_step_id != nil else { return nil }
             return b
         }
         let callID = result.callID, prepared = p
@@ -326,8 +335,7 @@ public struct Replan: LLMTask {
         return trace + "；写入 \(written) 块"
     }
 
-    /// One plan derivation over [now, window end). An agreed focus block that the re-plan keeps (same line,
-    /// mostly the same time) stays agreed. Nothing written when there is nothing to plan (the old plan stands).
+    /// Replace only suggestions. Explicitly accepted blocks remain pinned by the reader.
     static func write(_ db: Database, blocks: [Block], prepared p: Prepared, callID: String?, reason: String, now: Date) throws -> Int {
         let t0 = p.rules.t0
         guard !blocks.isEmpty else {
@@ -347,11 +355,6 @@ public struct Replan: LLMTask {
                 INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id, suggested, reason)
                 VALUES (?,?,?,?,?,?,'ai_quick',?,?,?,1,?)
                 """, arguments: [id, d.id, p.period.day, s, en, b.sphere_id, b.title, b.is_focus, b.next_step_id, b.reason])
-            if b.is_focus, let old = p.current.first(where: { o in
-                o.isFocus && o.sphereId == b.sphere_id && min(o.end.unix, en) - max(o.start.unix, s) >= 0.5 * (en - s)
-            }), try PlanAcks.isAcked(db, blockID: old.id) {
-                try PlanAcks.ackBlock(db, blockID: id, at: now)
-            }
         }
         return blocks.count
     }

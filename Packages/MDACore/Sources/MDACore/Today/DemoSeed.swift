@@ -26,7 +26,6 @@ public enum DemoSeed {
 
             let plan = Derivation(kind: "plan", producer: .aiQuick, promptVersion: "demo", scopeStart: d0.unix, scopeEnd: d0.unix + 86_400)
             try plan.insert(db)
-            try PlanAcks.ackPlan(db, derivationID: plan.id, at: d0)   // the user saw and accepted this plan
             let planBlocks: [(Double, Double, String, String, Bool)] = [
                 (9, 10.5, "s1", "论文", false), (11, 12, "s3", "杂务", false), (14, 15, "s2", "App", false),
                 (15, 17, "s1", "论文§3", true), (19.5, 20.5, "s2", "App", false),
@@ -37,6 +36,8 @@ public enum DemoSeed {
                     VALUES (?,?,?,?,?,?,'ai_quick',?,?)
                     """, arguments: [IDs.new(), plan.id, day, t(a), t(b), ids[k], title, focus])
             }
+            try PlanAcks.ackPlan(db, derivationID: plan.id, at: d0)   // the user saw and accepted this plan
+
 
             let act: [(Double, Double, String)] = [
                 (8.9, 9.3, "s1"), (9.3, 9.45, "s3"), (9.45, 9.8, "s1"), (9.8, 10.6, "s2"), (10.6, 10.9, "off"),

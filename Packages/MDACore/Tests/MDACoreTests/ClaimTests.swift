@@ -178,7 +178,7 @@ func claimEcho(_ r: LLMRequest) throws -> String {
         #expect(again.items.isEmpty)
     }
 
-    @Test func userEditsAndDaydreamWin() async throws {
+    @Test func userEditsAndConfirmedClaimsWin() async throws {
         let db = try AppDatabase.inMemory()
         let s = try ClaimFixture.seed(db)
         try SphereStore(db).confirm(s.line, now: s.now)
@@ -194,14 +194,17 @@ func claimEcho(_ r: LLMRequest) throws -> String {
         let sug = try #require(try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }.claims.first)
         #expect(!sug.items.contains { $0.start >= t(12.9) })
         try LineClaims.claim(db, sug.id, now: s.now)
-        // A daydream recompute of the morning overrides the claim.
+        // Even a newer daydream must retain exactly the explicitly claimed interval.
+        let before = try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }
+        let claimed = try #require(before.active.first { $0.id == s.line }?.actualSeconds)
+        #expect(claimed > 0)
         try await db.writer.write { db in
             let d = Derivation(kind: "attribution", producer: .daydream, promptVersion: "t", scopeStart: t(10), scopeEnd: t(12)); try d.insert(db)
             try db.execute(sql: "INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids) VALUES (?,?,?,?,?,0,'日梦','[]')",
                            arguments: [IDs.new(), d.id, t(10), t(12), s.chores])
         }
         let snap = try await db.writer.read { try TodayReader.snapshot($0, now: s.now) }
-        #expect(snap.active.first { $0.id == s.line }!.actualSeconds == 0)
+        #expect(snap.active.first { $0.id == s.line }!.actualSeconds == claimed)
     }
 
     /// One more stretch on `sphere` (nil = 未归线) by `producer`, with a screenshot at its end.
@@ -225,7 +228,7 @@ func claimEcho(_ r: LLMRequest) throws -> String {
     }
 
     /// A claim holds when a later quick pass (a 20-minute subtitle batch, a keyframe description) re-files the
-    /// same time: the user confirmed it. Only daydream and user edits override it (`userEditsAndDaydreamWin`).
+    /// same time: the user confirmed it. Only direct user edits override it (`userEditsAndConfirmedClaimsWin`).
     @Test func claimSurvivesLaterQuickPasses() async throws {
         let db = try AppDatabase.inMemory()
         let s = try ClaimFixture.seed(db)

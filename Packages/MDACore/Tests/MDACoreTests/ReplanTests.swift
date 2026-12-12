@@ -117,6 +117,11 @@ import Testing
         }
         try present(db, "2026-12-09 08:30", "2026-12-09 10:00")
         #expect(try why("2026-12-09 08:40") == nil)                    // within 30 min of the last one
+        #expect(try why("2026-12-09 09:59") == nil) // unanswered suggestion
+        try db.writer.write { db in
+            let id = try #require(try String.fetchOne(db, sql: "SELECT id FROM plan_blocks"))
+            try PlanAcks.ackBlock(db, blockID: id, at: bj("2026-12-09 08:55"))
+        }
         #expect(try why("2026-12-09 09:59")?.hasPrefix("错过了计划块") == true)
         // A re-plan for the missed block ran at 09:59 (an empty one: the old plan stands).
         try db.writer.write { db in
@@ -222,7 +227,12 @@ import Testing
         let backend = FakeBackend { r in
             calls.add(r.prompt)
             let first = calls.items.count == 1
-            // v1 puts 买票 on the user's block; v2 moves it.
+            // v1 overlaps both fixed blocks. v2 leaves both untouched.
+            if !first {
+                return """
+                {"blocks":[{"start":"11:00","end":"11:20","sphere_id":null,"next_step_id":"t1","title":"买票","is_focus":false,"reason":"空档"}],"rationale":"x"}
+                """
+            }
             return """
             {"blocks":[{"start":"09:00","end":"09:25","sphere_id":"\(a.id)","next_step_id":null,"title":"写","is_focus":true,"reason":"保留原计划"},
                        {"start":"\(first ? "10:30" : "11:00")","end":"\(first ? "10:50" : "11:20")","sphere_id":null,"next_step_id":"t1","title":"买票","is_focus":false,"reason":"空档"}],
@@ -239,6 +249,7 @@ import Testing
         #expect(s.plan.map { BeijingTime.hm($0.start) } == ["08:00", "09:00", "10:00", "11:00"])
         #expect(s.plan.first { $0.id == userID } != nil)
         #expect(s.plan.first { BeijingTime.hm($0.start) == "11:00" }?.reason == "空档")
+        #expect(s.plan.first { $0.id == oldFocus }?.suggested == false)
         // The agreed focus block kept its agreement.
         let s9 = try await db.writer.read { try TodayReader.snapshot($0, now: bj("2026-12-09 09:05")) }
         #expect(s9.focus != nil)

@@ -49,7 +49,7 @@ public enum FocusBaseline {
             let s = try TodayReader.snapshot(db, now: min(p.upper, now).addingTimeInterval(-1), period: p)
             longest.append(s.stats.longestRunSeconds / 60)
             for b in s.plan where b.isFocus && b.end <= now {
-                guard try b.source == "user" || PlanAcks.isAcked(db, blockID: b.id) else { continue }
+                guard !b.suggested, b.sphereId != nil else { continue }
                 let did = s.runs.filter { $0.sphereId == b.sphereId }
                     .reduce(0) { $0 + max(0, min($1.end, b.end.unix) - max($1.start, b.start.unix)) }
                 outcomes.append((b.end.unix, did / max(1, b.end.timeIntervalSince(b.start))))
@@ -65,13 +65,15 @@ public enum FocusBaseline {
     static func cacheKey(_ db: Database, recent: [DayPeriod], now: Date) throws -> String {
         let row = try Row.fetchOne(db, sql: """
             SELECT (SELECT max(created_at) FROM derivations) AS d, (SELECT count(*) FROM derivations) AS dn,
-                   (SELECT count(*) FROM plan_block_acks) AS a, (SELECT count(*) FROM activity_segments) AS s,
+                   (SELECT group_concat(block_id || accepted) FROM plan_choices) AS a,
+                   (SELECT group_concat(name || excluded) FROM private_apps) AS rules,
+                   (SELECT group_concat(id) FROM profile_facts WHERE source='stated' AND superseded_by IS NULL) AS prefs, (SELECT count(*) FROM activity_segments) AS s,
                    (SELECT max(end_at) FROM activity_segments) AS se, (SELECT count(*) FROM spheres) AS sp,
                    (SELECT group_concat(status) FROM spheres) AS ss, (SELECT count(*) FROM next_steps WHERE done_at IS NOT NULL) AS nd
             """)
         let parts = recent.map { "\($0.start.unix)-\(min($0.upper, now).unix)" }
         return parts.joined(separator: ",") + "|" + (row.map { r in
-            ["d", "dn", "a", "s", "se", "sp", "ss", "nd"].map { "\(r[$0] as DatabaseValue)" }.joined(separator: ";")
+            ["d", "dn", "a", "rules", "prefs", "s", "se", "sp", "ss", "nd"].map { "\(r[$0] as DatabaseValue)" }.joined(separator: ";")
         } ?? "")
     }
 
@@ -89,21 +91,35 @@ public enum FocusBaseline {
     static let cache = Cache()
 }
 
-/// The user said yes to an AI focus block: clicked 开始专注, or saw the morning report that carried the plan. Only
-/// then does an AI block collapse the widget (the user's own blocks always do).
+/// Explicit choices only. A report impression has no scheduling effect.
 public enum PlanAcks {
-    public static func ackBlock(_ db: Database, blockID: String, kind: String = "start", at: Date = Date()) throws {
-        try db.execute(sql: "INSERT OR IGNORE INTO plan_block_acks (id, block_id, derivation_id, kind, at) VALUES (?,?,NULL,?,?)",
-                       arguments: [IDs.new(), blockID, kind, at.unix])
+    public static func ackBlock(_ db: Database, blockID: String, at: Date = Date()) throws {
+        try choose(db, blockID: blockID, accept: true, at: at)
     }
-    public static func ackPlan(_ db: Database, derivationID: String, kind: String = "report_seen", at: Date = Date()) throws {
-        try db.execute(sql: "INSERT OR IGNORE INTO plan_block_acks (id, block_id, derivation_id, kind, at) VALUES (?,NULL,?,?,?)",
-                       arguments: [IDs.new(), derivationID, kind, at.unix])
+
+    public static func choose(_ db: Database, blockID: String, accept: Bool, at: Date = Date()) throws {
+        try db.execute(sql: """
+            INSERT INTO plan_choices(block_id, accepted, at) VALUES (?,?,?)
+            ON CONFLICT(block_id) DO UPDATE SET accepted=excluded.accepted, at=excluded.at
+            """, arguments: [blockID, accept, at.unix])
     }
+
+    public static func restore(_ db: Database, blockID: String, wasSuggestion: Bool, at: Date) throws {
+        if wasSuggestion {
+            try db.execute(sql: "DELETE FROM plan_choices WHERE block_id=? AND accepted=0 AND at=?", arguments: [blockID, at.unix])
+        } else {
+            try db.execute(sql: "UPDATE plan_choices SET accepted=1 WHERE block_id=? AND accepted=0 AND at=?", arguments: [blockID, at.unix])
+        }
+    }
+
+    /// Explicit bulk acceptance (also used by the demo fixtures).
+    public static func ackPlan(_ db: Database, derivationID: String, at: Date = Date()) throws {
+        try db.execute(sql: """
+            INSERT OR IGNORE INTO plan_choices SELECT id,1,? FROM plan_blocks WHERE derivation_id=?
+            """, arguments: [at.unix, derivationID])
+    }
+
     public static func isAcked(_ db: Database, blockID: String) throws -> Bool {
-        try Bool.fetchOne(db, sql: """
-            SELECT EXISTS (SELECT 1 FROM plan_block_acks a WHERE a.block_id = ?
-                           OR a.derivation_id = (SELECT derivation_id FROM plan_blocks WHERE id = ?))
-            """, arguments: [blockID, blockID]) ?? false
+        try Bool.fetchOne(db, sql: "SELECT accepted FROM plan_choices WHERE block_id=?", arguments: [blockID]) ?? false
     }
 }

@@ -20,6 +20,12 @@ final class StatusItemController: NSObject {
         glyph?.isTemplate = true
         glyph?.accessibilityDescription = "My Daily Attention"
         item.button?.image = glyph ?? NSImage(systemSymbolName: "timeline.selection", accessibilityDescription: "My Daily Attention")
+        let normal = item.button?.image
+        let alert = NSImage(systemSymbolName: "bell.badge", accessibilityDescription: "有项目动态")
+        model.projects.onHint = { [weak self] active in
+            self?.item.button?.image = active ? (alert ?? normal) : normal
+        }
+        model.projects.onHint?(model.projects.hint != nil)
         item.button?.target = self
         item.button?.action = #selector(toggle)
         popover.behavior = .transient
@@ -65,6 +71,9 @@ struct StatusMenu: View {
             if !permsOK { permissions }
             stats
             actions
+            Button { model.projects.show(model) } label: {
+                Label(model.projects.hint == nil ? "项目记忆与 Agent" : "有新动态 · 查看项目", systemImage: "rectangle.stack")
+            }.buttonStyle(.borderless)
             Divider()
             VStack(spacing: Space.s1) {
                 SettingsSection(title: "小组件", icon: "rectangle.on.rectangle", open: $openWidget) { widgetSettings }

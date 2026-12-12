@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if args.contains("--selftest") { await SelfTest.run(widget: widget, status: status) }
             if args.contains("--selftest-m2") { await SelfTest.runM2(widget: widget, model: model) }
             if args.contains("--daydream-now") { await model.daydreamNow() }
+            if args.contains("--demo-projects"), model.isDemo { model.projects.seedDemo(model); model.projects.show(model) }
             if args.contains("--open-subtitles") { self.subtitles.show() }
             if args.contains("--open-appearance") { self.appearance.show() }
             if let i = args.firstIndex(of: "--timeline-shift"), i + 1 < args.count, let n = Int(args[i + 1]) {
@@ -129,6 +130,7 @@ final class AppModel {
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var needsRefresh = false
 
+    let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
     private let notifier = ReminderNotifier()
     var codexStatus = "检查 codex…"
@@ -141,7 +143,7 @@ final class AppModel {
     private var recorder: ActivityRecorder?
     /// User switch "暂停记录" (persisted).
     var recordingPaused = ud.object(forKey: "record.paused") as? Bool ?? false {
-        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording() }
+        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); if recordingPaused { projects.pause() } }
     }
     var permAccessibility = false
     var permAutomation = "未知"
@@ -416,12 +418,23 @@ final class AppModel {
         }
     }
 
-    /// The user said yes to an AI focus block running now: from here on it collapses the widget like their own blocks.
-    func startFocus(_ blockID: String) {
-        guard let core else { return }
-        do { try core.db.writer.write { try PlanAcks.ackBlock($0, blockID: blockID, at: self.now()) } } catch { lastError = "\(error)" }
-        focusExpandedOverride = nil
-        Task { await refresh() }
+    func choosePlan(_ block: TimelineBlock, accept: Bool) {
+        guard let core, block.source != "user", block.end > now() else { return }
+        let time = now()
+        do {
+            try core.db.writer.write { try PlanAcks.choose($0, blockID: block.id, accept: accept, at: time) }
+            if !accept {
+                offerUndo("已移除「\(block.title ?? "安排")」", at: .card(index: 0, color: "s1")) { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try core.db.writer.write { try PlanAcks.restore($0, blockID: block.id, wasSuggestion: block.suggested, at: time) }
+                        Task { await self.refresh() }
+                    } catch { self.inboxError = error.localizedDescription }
+                }
+            }
+            focusExpandedOverride = nil
+            Task { await refresh() }
+        } catch { inboxError = error.localizedDescription }
     }
 
     func markReportShown() {
@@ -446,6 +459,22 @@ final class AppModel {
         SelfTest.log("paste items=\(items.count)")
         guard !items.isEmpty else { inboxError = "剪贴板里没有可用的文字、链接或图片"; return }
         await ingest(items, source: "paste")
+    }
+
+    func applyCorrection(_ text: String) throws -> Bool {
+        guard let core, let request = RecentCorrection(text) else { return false }
+        let time = now()
+        let receipt = try core.db.writer.write { try request.apply($0, now: time) }
+        inboxError = nil
+        offerUndo("已修正 " + Fmt.minutes(receipt.seconds) + " · " + request.target, at: .card(index: 0, color: "s3")) { [weak self] in
+            guard let self else { return }
+            do {
+                try core.db.writer.write { try receipt.undo($0) }
+                Task { await self.refresh() }
+            } catch { self.inboxError = error.localizedDescription }
+        }
+        Task { await refresh() }
+        return true
     }
 
     func ingest(_ items: [InboxItem], source: String) async {
@@ -764,6 +793,7 @@ final class AppModel {
             if due != dueReminderIDs { dueReminderIDs = due }
         }
         await refreshDaydream()
+        if let snapshot { await projects.refresh(self, snap: snapshot) }
     }
 
     /// Reminders ReminderPolicy lets out now, shown in the widget when system notifications are off.

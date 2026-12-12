@@ -12,6 +12,8 @@ public struct SubtitleLogRow: Sendable, Equatable, Identifiable {
     public var colorToken: String?
     public var isAway: Bool
     public var source: String?
+    public var app: String?
+    public var excluded: Bool = false
 }
 
 public enum SubtitleLog {
@@ -27,13 +29,15 @@ public enum SubtitleLog {
         let snap = try TodayReader.snapshot(db, now: Date(timeIntervalSince1970: to - 1), period: period)
         var names = Dictionary(uniqueKeysWithValues: try Sphere.fetchAll(db).map { ($0.id, $0.name) })
         names[Leisure.id] = Leisure.name
+        let excluded = try AttentionRules.privateApps(db)
         return lines.map { l in
             let mid = (l.start + l.end) / 2
             let b = snap.actual.first { $0.start.unix <= mid && mid < $0.end.unix }
             let away = l.text.hasPrefix("【离开")
             return SubtitleLogRow(id: l.i, start: Date(timeIntervalSince1970: l.start), end: Date(timeIntervalSince1970: l.end),
                                   text: l.text, sphereName: away ? nil : b?.sphereId.flatMap { names[$0] },
-                                  colorToken: away ? nil : b?.colorToken, isAway: away, source: b?.source)
+                                  colorToken: away ? nil : b?.colorToken, isAway: away, source: b?.source,
+                                  app: l.record?.activity?.app, excluded: excluded.contains(l.record?.activity?.app ?? ""))
         }
     }
 }

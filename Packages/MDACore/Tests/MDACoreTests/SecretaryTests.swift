@@ -164,6 +164,7 @@ import Testing
                 try db.execute(sql: "INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus) VALUES (?,?,?,?,?,?,'daydream','x',1)",
                                arguments: [IDs.new(), d.id, "2026-12-09", bj("2026-12-09 \(s)").unix, bj("2026-12-09 \(e)").unix, a.id])
             }
+            try PlanAcks.ackPlan(db, derivationID: d.id)
             // A to-do that never got a line (inbox) and one on the line.
             try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at) VALUES ('t1', NULL, '买票', ?)", arguments: [bj("2026-12-09 07:00").unix])
             try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at) VALUES ('t2', ?, '写第 3 节', ?)", arguments: [a.id, bj("2026-12-09 07:10").unix])

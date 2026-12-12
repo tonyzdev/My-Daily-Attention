@@ -272,13 +272,6 @@ public enum Daydream {
     public static func markShown(_ db: AppDatabase, reportID: String, at: Date = Date()) throws {
         try db.writer.write { db in
             try db.execute(sql: "UPDATE daydream_reports SET shown_at = coalesce(shown_at, ?) WHERE id = ?", arguments: [at.unix, reportID])
-            // Seeing the report is seeing its plan: its focus blocks may now collapse the widget.
-            for pid in try String.fetchAll(db, sql: """
-                SELECT p.id FROM derivations p JOIN derivations r ON r.note = p.note
-                JOIN daydream_reports x ON x.derivation_id = r.id WHERE x.id = ? AND p.kind = 'plan'
-                """, arguments: [reportID]) {
-                try PlanAcks.ackPlan(db, derivationID: pid, at: at)
-            }
         }
     }
 
@@ -341,7 +334,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v7"
+    public static let promptVersion = "daydream_review.v9"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -380,6 +373,12 @@ public struct DaydreamReview: LLMTask {
         public var fact_id: String?; public var statement: String; public var confidence: Double; public var evidence: [String]
     }
     public struct Suggestion: Codable, Sendable, Equatable { public var sphere_id: String?; public var text: String }
+    public struct ProjectUpdate: Codable, Sendable, Equatable {
+        public var sphere_id: String
+        public var kind: String
+        public var text: String
+        public var ref: String
+    }
     public struct LineCheck: Codable, Sendable, Equatable { public var sphere_id: String; public var kind: String; public var evidence: String }
     public struct Output: Codable, Sendable, Equatable {
         public var mismatch: String
@@ -390,12 +389,13 @@ public struct DaydreamReview: LLMTask {
         public var notes_for_planner: String
         /// Optional only so review outputs stored before v2 still decode.
         public var line_checks: [LineCheck]? = nil
+        public var project_updates: [ProjectUpdate]? = nil
     }
 
     public static let outputSchema = """
     {
       "type": "object", "additionalProperties": false,
-      "required": ["mismatch","patterns","profile_updates","suggestions","question","notes_for_planner","line_checks"],
+      "required": ["mismatch","patterns","profile_updates","suggestions","question","notes_for_planner","line_checks","project_updates"],
       "properties": {
         "mismatch": {"type": "string", "description": "计划与实际的错位，1–2 句，只用记录值"},
         "patterns": {"type": "array", "items": {
@@ -418,6 +418,10 @@ public struct DaydreamReview: LLMTask {
           "properties": {"sphere_id": {"type": ["string","null"]}, "text": {"type": "string"}}}},
         "question": {"type": ["string","null"]},
         "notes_for_planner": {"type": "string"},
+        "project_updates": {"type":"array","items":{
+          "type":"object","additionalProperties":false,"required":["sphere_id","kind","text","ref"],
+          "properties":{"sphere_id":{"type":"string"},"kind":{"type":"string","enum":["progress","decision","blocker"]},
+                        "text":{"type":"string"},"ref":{"type":"string"}}}},
         "line_checks": {"type": "array", "items": {
           "type": "object", "additionalProperties": false, "required": ["sphere_id","kind","evidence"],
           "properties": {"sphere_id": {"type": "string"}, "kind": {"type": "string", "enum": ["maybe_done","stale"]}, "evidence": {"type": "string"}}}}
@@ -436,6 +440,7 @@ public struct DaydreamReview: LLMTask {
         1. mismatch：按工作线对比计划和实际，指出最大的错位（用户想把注意力给哪条线，实际给了哪条线），1–2 句。没有计划时，说明实际注意力的分布。
         2. patterns：找出行为模式（例如卡住时转去某类事、某个时段更专注、切走前停在同一处）。每条必须有证据（evidence 填时间线编号 R… 或截图编号 S…）；
            occurrences 是这个模式在历史记录和今天合计出现的次数（结合 history 和偏好档案判断，不确定就只算今天）。没有把握就不写，宁缺毋滥。
+        归线和专注时长是根据前台活动推测的，无法证明工作成果。计划分钟只含已确认安排。不要把未安排的活动当成失约，单日行为不能当成用户偏好。
         3. profile_updates：更新长期偏好档案里"观察到的倾向"。和已有 source=observed 的条目是同一个倾向时，填它的 fact_id 并给出新的置信度
            （0–1，有新证据就上调，有反例就下调）；新发现的倾向 fact_id=null。evidence 填 R…/S… 编号。只写对之后分析有用、可被数据检验的倾向，不写评价。
            source=stated 的条目是用户自己说的规则，不要改写，也不要填它的 fact_id；记录和它不符时，在 question 里问用户。
@@ -448,6 +453,9 @@ public struct DaydreamReview: LLMTask {
            - stale：days_since_active ≥ 7 且没有任何完成迹象，只是问用户还在不在做，evidence 写"N 天没有记录"。
            只是在等（截止日未到、等审稿、等下一轮）的迹象明显时不要问。没有就给 []。最多 2 条。用户会自己确认，不要据此改计划。
 
+        8. project_updates：只提取有直接证据的新进展、已作出的决定及理由、或具体阻塞。每条给同一工作线的时间线 R 编号 ref。
+           不能用时长、打开窗口、计划或自己的建议证明任务已完成。不要记录敏感信息或私人对话。每条最多 100 字，总计最多 3 条，无证据填 []。
+           这些只是待核实的草稿，不得当成用户已经确认的项目记忆。
         对账里的「休息/娱乐」(sphere_id=leisure) 是固定类别，不是工作线：如实记录，不评价，不要建议减少它，排计划时也不为它排块。
         原则：数字只引用下面给出的记录值，不要自己编数字；不评价用户；截图里如有聊天、邮件等私人内容，只说活动类型，不转述内容、人名或数字。
 
@@ -466,7 +474,7 @@ public struct DaydreamReview: LLMTask {
         \((input.todos ?? []).isEmpty ? "（无）" : (input.todos ?? []).joined(separator: "\n"))
         已有偏好档案：
         \((try? JSON.string(input.facts)) ?? "[]")
-        过去 14 天对账（日梦写下的记录值）：
+        过去 14 天对账与已确认项目记忆：
         \(input.history.isEmpty ? "（暂无）" : input.history.joined(separator: "\n"))
         用户对之前问题的回答：
         \(input.answers.isEmpty ? "（暂无）" : input.answers.joined(separator: "\n"))
@@ -478,7 +486,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v9"
+    public static let promptVersion = "daydream_plan.v11"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {
@@ -543,6 +551,7 @@ public struct DaydreamPlan: LLMTask {
         """
         你在为用户排下一个清醒期（醒来到入睡，按北京时间 \(input.tomorrow) 的钟点）的计划。不要执行命令，不要读写文件，不要上网。
         规则（违反会被自检打回）：
+        - 这是建议。优先明确待办、截止时间和用户填写的目标。只有项目名或历史耗时不足以排程，没有依据就留空。不要把短期作息当作偏好。
         - 只用下面列出的活跃工作线（sphere_id 必须是其中之一；做"还没归线的待办"时 sphere_id 为空字符串 ""，next_step_id 填它的 id）；时间格式 HH:MM，按 \(input.tomorrow) 的钟点，小时数可以超过 24（表示次日凌晨）。
         - 所有块都落在 \(input.window ?? "用户醒着的时段") 之内：这是从"现在或预计醒来"到"预计入睡"的窗口，按用户自己的作息算出，不要排到窗口外。
           每块至少 15 分钟；块之间不重叠，也不和"已固定的块"重叠。
@@ -1098,7 +1107,7 @@ public struct DaydreamStepJob: JobHandler {
                                        evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count,
                                        source: $0["source"], evidence_days: $0["evidence_days"])
             }
-            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names)
+            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names) + ProjectBrief.context(db)
             let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
             let answers = try Row.fetchAll(db, sql: """
                 SELECT a.question, a.answer, r.day FROM daydream_answers a JOIN daydream_reports r ON r.id = a.report_id ORDER BY a.created_at DESC LIMIT 10
@@ -1183,6 +1192,21 @@ public struct DaydreamStepJob: JobHandler {
                     trace.append("偏好档案：新增「\(u.statement)」(\(u.evidence.count) 条证据, 置信度 \(String(format: "%.2f", conf)))")
                 }
             }
+            // An inferred update always stays outside the planner until explicitly confirmed.
+            let kinds: [String: ProjectMemory.Kind] = ["progress": .proposedProgress, "decision": .proposedDecision, "blocker": .proposedBlocker]
+            for update in (out.project_updates ?? []).prefix(3) {
+                guard let kind = kinds[update.kind], let row = recon.timeline.first(where: { $0.ref == update.ref }),
+                      let line = g.spheres.first(where: { $0.id == update.sphere_id && $0.name == row.sphere }),
+                      g.spheres.filter({ $0.name == row.sphere }).count == 1 else { continue }
+                try ProjectMemory.add(db, sphere: line.id, kind: kind, text: String(update.text.prefix(120)),
+                                      now: Date(timeIntervalSince1970: run.end), origin: "日梦 " + row.ref + " · " + row.time,
+                                      id: "draft:\(run.day):\(line.id):\(update.kind):\(row.run_id)")
+            }
+            for (index, suggestion) in out.suggestions.prefix(3).enumerated() {
+                guard let sid = suggestion.sphere_id, g.spheres.contains(where: { $0.id == sid }) else { continue }
+                try ProjectMemory.add(db, sphere: sid, kind: .review, text: suggestion.text, now: Date(timeIntervalSince1970: run.end),
+                                      origin: "日梦 " + run.day, id: "review:\(run.id):\(index)")
+            }
             // "Is this line over?" — only questions; the user answers in the widget.
             let eligible = Set(g.spheres.filter { ($0.status == "active" || $0.status == "shelved") && !$0.check_open }.map(\.id))
             for c in (out.line_checks ?? []).prefix(2) where eligible.contains(c.sphere_id) && ["maybe_done", "stale"].contains(c.kind) {
@@ -1223,13 +1247,13 @@ public struct DaydreamStepJob: JobHandler {
                 open[(r["sphere_id"] as String?) ?? "", default: []].append(.init(id: r["id"], text: r["text"], estimate_min: r["estimate_min"],
                                                                                   when_hint: r["when_hint"], user_said: (r["hint_by"] as String?) == "user"))
             }
-            let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' ORDER BY slot")
+            let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' AND id NOT IN (SELECT sphere_id FROM project_briefs WHERE waiting <> '') ORDER BY slot")
                 .map { DaydreamPlan.SphereRef(id: $0.id, name: $0.name, open_steps: open[$0.id] ?? []) }
             let todos = Array((open[""] ?? []).prefix(30))
-            let facts = try ProfileFacts.lines(db)
+            let facts = try ProfileFacts.lines(db) + ProjectBrief.context(db)
             var fixed: [(Double, Double, String)] = []
             // The user's own blocks in that window (by time, not by day label).
-            fixed = try TodayReader.planRows(db, from: rules.windowStart, to: rules.windowEnd).filter { ($0["source"] as String) == "user" }
+            fixed = try TodayReader.planRows(db, from: rules.windowStart, to: rules.windowEnd).filter { ($0["source"] as String) == "user" || ($0["accepted"] as Bool?) == true }
                 .map { ($0["start_at"], $0["end_at"], $0["title"] ?? "") }
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = DayKey.timeZone; f.dateFormat = "MM-dd HH:mm"

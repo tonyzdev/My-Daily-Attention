@@ -79,7 +79,6 @@ public enum DemoFragmentedDay {
             let plan = Derivation(kind: "plan", producer: .daydream, promptVersion: "demo", scopeStart: d0.unix, scopeEnd: d0.unix + 86_400,
                                   createdAt: d0.addingTimeInterval(1.2 * 3600))
             try plan.insert(db)
-            try PlanAcks.ackPlan(db, derivationID: plan.id, at: d0)   // the user saw and accepted this plan
             let earlyStep = IDs.new()   // done at 15:24, before its 16:00 block
             let blocks: [(Double, Double, String, String, Bool)] = [
                 (9, 10.5, "s1", "复现 baseline", true), (10.5, 11, "s3", "集中回消息", false), (11, 12, "s2", "特征工程", false),
@@ -94,6 +93,8 @@ public enum DemoFragmentedDay {
                     VALUES (?,?,?,?,?,?,'daydream',?,?,?)
                     """, arguments: [id, plan.id, day, t(a), t(b), ids[k], title, focus, title == "整理回测样本" ? earlyStep : nil])
             }
+            try PlanAcks.ackPlan(db, derivationID: plan.id, at: d0)   // the user saw and accepted this plan
+
 
             // Times on the timeline: a clock reminder (20:00), one that waits for the 20:00 block to end (estimated), and a
             // to-do without a line that the secretary suggested a slot for (建议).
