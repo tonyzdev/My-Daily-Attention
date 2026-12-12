@@ -18,19 +18,26 @@ import Testing
                 try segment(String(day), bj("2026-12-0\(day) 10:00"), duration: 1200)
             }
             var resolutions = 0
+            var overlapReads = 0
             db.trace { event in
+                if event.description.contains("SELECT id FROM activity_segments WHERE start_at") { overlapReads += 1 }
                 if event.description.contains("FROM derivations d JOIN plan_blocks p") { resolutions += 1 }
             }
             defer { db.trace(nil) }
             func recomputed() throws -> Int {
                 resolutions = 0
+                overlapReads = 0
                 _ = try FocusBaseline.compute(db, now: now)
                 return resolutions
             }
             #expect(try recomputed() == 7)
             #expect(try recomputed() == 0)
+            #expect(overlapReads == 0)
             try segment("today", now.addingTimeInterval(-20), duration: 20)
             #expect(try recomputed() == 0)
+            #expect(overlapReads == 7)
+            #expect(try recomputed() == 0)
+            #expect(overlapReads == 0)
             // A late segment within an existing stretch leaves all boundaries unchanged.
             try segment("late", bj("2026-12-06 10:05"), duration: 10)
             #expect(try recomputed() == 1)

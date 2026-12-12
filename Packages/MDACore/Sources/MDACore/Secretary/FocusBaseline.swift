@@ -39,24 +39,35 @@ public enum FocusBaseline {
     /// Cached: the result only changes with the record it reads (periods, attributions, plans, acks), so a menu refresh
     /// or every LLM call doesn't redo 7 snapshots.
     public static func compute(_ db: Database, now: Date) throws -> Int {
-        let ps = try WakingPeriods.all(db, now: now.unix).filter { $0.start < now }
+        try compute(db, now: now, periods: WakingPeriods.all(db, now: now.unix))
+    }
+
+    static func compute(_ db: Database, now: Date, periods: [DayPeriod]) throws -> Int {
+        let ps = periods.filter { $0.start < now }
         let recent = Array(ps.suffix(8).filter { $0.upper <= now || $0.end != nil }.suffix(7))
         guard !recent.isEmpty else { return defaultMinutes }
-        let shared = try sharedInputs(db)
+        let (shared, tail) = try sharedInputs(db)
         var longest: [Double] = []
         var outcomes: [(Double, Double)] = []
         for p in recent {
             let cutoff = min(p.upper, now)
-            let key = try periodKey(db, period: p, cutoff: cutoff, shared: shared)
+            let key = Key(period: p, cutoff: cutoff, shared: shared)
+            let hit = cache.get(db, key)
+            // An unchanged append-only stream needs no per-day lookups. If a
+            // segment arrived, recheck overlap even for backdated imports.
+            let last: String?
+            if let hit, hit.tail == tail { last = hit.lastSegment }
+            else { last = try lastSegment(db, period: p, cutoff: cutoff) }
             let sample: Sample
-            if let hit = cache.get(db, key) {
-                sample = hit
+            if let hit, hit.lastSegment == last {
+                sample = hit.sample
+                if hit.tail != tail { cache.set(db, key, Value(tail: tail, lastSegment: last, sample: sample)) }
             } else {
                 let rules = RuleAttribution.Cache()
                 let snap = try TodayReader.timeline(db, now: cutoff.addingTimeInterval(-1), period: p, cache: rules)
                 sample = Sample(snapshot: snap)
                 // A referenced segment may arrive outside this period and change the learned map.
-                if !rules.missingSegments.withLock({ $0 }) { cache.set(db, key, sample) }
+                if !rules.missingSegments.withLock({ $0 }) { cache.set(db, key, Value(tail: tail, lastSegment: last, sample: sample)) }
             }
             longest.append(sample.longest)
             outcomes += sample.outcomes.filter { $0.0 <= now.unix }
@@ -81,9 +92,10 @@ public enum FocusBaseline {
 
     // RuleAttribution learns across periods. Keep changes to those assignments,
     // plan visibility, explicit corrections and privacy rules global.
-    private static func sharedInputs(_ db: Database) throws -> [DatabaseValue] {
+    private static func sharedInputs(_ db: Database) throws -> ([DatabaseValue], String?) {
         let row = try Row.fetchOne(db, sql: """
-            SELECT (SELECT id FROM derivations WHERE kind IN ('plan','attribution') ORDER BY rowid DESC LIMIT 1),
+            SELECT (SELECT id FROM activity_segments ORDER BY rowid DESC LIMIT 1),
+                   (SELECT id FROM derivations WHERE kind IN ('plan','attribution') ORDER BY rowid DESC LIMIT 1),
                    (SELECT id FROM attributed_runs ORDER BY rowid DESC LIMIT 1),
                    (SELECT id FROM plan_blocks ORDER BY rowid DESC LIMIT 1),
                    (SELECT json_group_array(json_array(block_id,accepted,at)) FROM plan_choices),
@@ -96,43 +108,47 @@ public enum FocusBaseline {
                    (SELECT json_group_array(json_array(id,sphere_id,dropped_at)) FROM next_steps
                     WHERE id IN (SELECT next_step_id FROM plan_blocks WHERE next_step_id IS NOT NULL))
             """)
-        return row.map { Array($0.databaseValues) } ?? []
+        return (row.map { Array($0.databaseValues.dropFirst()) } ?? [], row?[0])
     }
 
     private struct Key: Equatable {
         let period: DayPeriod
         let cutoff: Date
         let shared: [DatabaseValue]
-        let lastSegment: String?
     }
 
-    private static func periodKey(_ db: Database, period: DayPeriod, cutoff: Date, shared: [DatabaseValue]) throws -> Key {
+    private struct Value {
+        let tail: String?
+        let lastSegment: String?
+        let sample: Sample
+    }
+
+    private static func lastSegment(_ db: Database, period: DayPeriod, cutoff: Date) throws -> String? {
         // Raw segments are append-only. Insertion order catches late arrivals
         // even when they end before the previous latest event.
-        let id = try String.fetchOne(db, sql: """
+        try String.fetchOne(db, sql: """
             SELECT id FROM activity_segments WHERE start_at < ? AND end_at > ? ORDER BY rowid DESC LIMIT 1
             """, arguments: [cutoff.unix, period.start.unix])
-        return Key(period: period, cutoff: cutoff, shared: shared, lastSegment: id)
     }
 
     private final class Cache: @unchecked Sendable {
         private struct Entry {
             weak var owner: Database?
             let key: Key
-            let sample: Sample
+            let value: Value
         }
         private let lock = NSLock()
         private var items: [Entry] = []
 
-        func get(_ db: Database, _ key: Key) -> Sample? {
+        func get(_ db: Database, _ key: Key) -> Value? {
             lock.lock(); defer { lock.unlock() }
-            return items.first { $0.owner === db && $0.key == key }?.sample
+            return items.first { $0.owner === db && $0.key == key }?.value
         }
 
-        func set(_ db: Database, _ key: Key, _ sample: Sample) {
+        func set(_ db: Database, _ key: Key, _ value: Value) {
             lock.lock(); defer { lock.unlock() }
             items.removeAll { $0.owner == nil || ($0.owner === db && $0.key.period.start == key.period.start) }
-            items.insert(Entry(owner: db, key: key, sample: sample), at: 0)
+            items.insert(Entry(owner: db, key: key, value: value), at: 0)
             if items.count > 64 { items.removeLast() }
         }
     }
