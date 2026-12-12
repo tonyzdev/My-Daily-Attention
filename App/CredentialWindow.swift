@@ -19,7 +19,7 @@ struct CredentialSettings: View {
                 }
             }
             Section {
-                Label("凭据保存在 macOS 钥匙串中，已有值不会显示。Codex 登录由 Codex CLI 管理。", systemImage: "lock.shield")
+                Label("凭据加密保存在本机，随当前登录账号自动解锁。同一账号下有文件访问权限的程序也可能解密。Codex 登录由 Codex CLI 管理。", systemImage: "lock.shield")
                     .font(.callout).foregroundStyle(Theme.dim)
             }
         }
@@ -46,7 +46,7 @@ private struct CredentialEditor: View {
             Text(credential.status.rawValue).foregroundStyle(Theme.dim)
         }
         if credential.status == .environment {
-            Text("当前由 \(credential.variable) 提供。移除环境变量并重新启动后可管理钥匙串中的值。")
+            Text("当前由 \(credential.variable) 提供。移除环境变量并重新启动后可管理本机凭据。")
                 .font(.callout).foregroundStyle(Theme.dim)
         } else if editing {
             SecureField("输入新的\(credential.title)", text: $draft)
@@ -61,7 +61,12 @@ private struct CredentialEditor: View {
             }.disabled(credential.busy)
         } else {
             HStack {
-                Button("重新读取") { perform(.refresh) }
+                if credential.status == .missing && !model.isDemo {
+                    Button("从旧钥匙串导入") { perform(.importLegacy) }
+                        .help("可能需要一次系统授权。导入后保留旧条目。")
+                } else {
+                    Button("重新读取") { perform(.refresh) }
+                }
                 Spacer()
                 if credential.status == .saved {
                     Button("移除…", role: .destructive) { confirming = true }
@@ -69,11 +74,11 @@ private struct CredentialEditor: View {
                             Button("取消", role: .cancel) {}
                             Button("移除", role: .destructive) { perform(.delete) }
                         } message: {
-                            Text("将从本机钥匙串删除，无法撤销。服务端凭据仍然有效。")
+                            Text("仅删除本应用保存的本机副本。旧钥匙串和服务端不受影响。")
                         }
                 }
-                if credential.status == .missing || credential.status == .saved {
-                    Button(credential.status == .saved ? "更换…" : "添加…") { editing = true }
+                if credential.status != .pending {
+                    Button(credential.status == .missing ? "添加…" : "更换…") { editing = true }
                 }
             }.disabled(credential.busy)
         }

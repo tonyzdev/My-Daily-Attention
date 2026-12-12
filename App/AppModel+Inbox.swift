@@ -80,6 +80,11 @@ extension AppModel {
         Task { await refresh() }
     }
     func openNotificationSettings() {
-        PermissionPane.notifications.open()
+        guard !isDemo else { return }
+        if notifier.authorized == nil {
+            Task { await notifier.requestAuthorization() }
+        } else {
+            PermissionPane.notifications.open()
+        }
     }
 }

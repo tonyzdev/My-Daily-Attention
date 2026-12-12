@@ -46,8 +46,10 @@ fi
 git show-ref --verify --quiet "refs/tags/$tag" && fail "$tag already exists. Bump $config."
 mkdir -p "$out"
 swift test --package-path Packages/MDACore --disable-automatic-resolution
-swiftc -swift-version 6 App/Credential.swift Tests/CredentialCheck.swift -o build/credential-check
+swiftc -swift-version 6 App/Credential.swift App/LocalCredential.swift Tests/CredentialCheck.swift -o build/credential-check
 build/credential-check
+swiftc -swift-version 6 App/ScreenPermissionRepair.swift Tests/ScreenPermissionRepairCheck.swift -o build/screen-check
+build/screen-check
 
 xcodegen generate
 project=MyDailyAttention.xcodeproj

@@ -56,7 +56,7 @@ final class ActivityRecorder {
                 MainActor.assumeIsolated { self?.locked = lock; self?.tick() }
             })
         }
-        if let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] _ in
+        if Self.axTrusted, let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.keyCount += 1 }
         }) { keyMonitors.append(g) }
         if let l = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in self?.keyCount += 1; return e }) { keyMonitors.append(l) }
@@ -216,6 +216,9 @@ final class ActivityRecorder {
 
     /// Active tab of ego lite's front window. Incognito windows: URL and title are not recorded.
     nonisolated static func egoActiveTab() -> Result<Tab, ScriptError> {
+        guard egoAutomationStatus(ask: false) == noErr else {
+            return .failure(ScriptError(message: "未授权读取 ego lite 标签页"))
+        }
         let src = """
         tell application id "\(egoBundle)"
           if (count of windows) is 0 then return {"", "", "normal"}

@@ -7,16 +7,17 @@ import UserNotifications
 /// Reminders may also wait for a state (睡醒后, 回到电脑前, 这段计划结束后); see ReminderPolicy.
 @MainActor @Observable
 final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
-    private let center = UNUserNotificationCenter.current()
-    private(set) var authorized: Bool?
-
-    override init() {
-        super.init()
+    @ObservationIgnored private lazy var center: UNUserNotificationCenter = {
+        let center = UNUserNotificationCenter.current()
         center.delegate = self
         // Earlier builds scheduled reminders ahead by clock time; those would fire regardless of the user's state.
         // This build only sends what ReminderPolicy lets out now, so anything still pending is a leftover.
         center.removeAllPendingNotificationRequests()
-    }
+        return center
+    }()
+
+    private(set) var authorized: Bool?
+    private var attemptedAutomaticRequest = false
 
     private(set) var requesting = false
 
@@ -54,6 +55,13 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard !due.isEmpty else { return [] }
         // The widget can open System Settings without the dashboard ever becoming key.
         await refreshAuthorization()
+        #if !DEBUG
+        if authorized == nil, !requesting, !attemptedAutomaticRequest,
+           Bundle.main.bundleIdentifier == "com.example.MyDailyAttention" {
+            attemptedAutomaticRequest = true
+            await requestAuthorization()
+        }
+        #endif
         guard authorized == true else { return due.map(\.id) }
         for r in due { await add(r) }
         await Task.detached(priority: .utility) {
