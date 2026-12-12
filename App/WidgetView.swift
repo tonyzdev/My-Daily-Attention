@@ -118,7 +118,7 @@ struct TopBar: View {
                 Chip(text: "日梦中 · \(d.stepTitle)", color: Theme.accent)
             } else if let r = model.report {
                 Button { model.presentReport?() } label: {
-                    Chip(text: r.day == snap.day ? "今日日梦 ›" : "昨日日梦 ›", color: r.shownAt == nil ? Theme.ink : Theme.dim)
+                    Chip(text: r.day == DayKey.string(for:snap.now) ? "今日日梦 ›" : WakingPeriods.nextDay(r.day) == DayKey.string(for:snap.now) ? "昨日日梦 ›" : "查看晨报 ›", color: r.shownAt == nil ? Theme.ink : Theme.dim)
                 }.buttonStyle(.plain)
             }
             if model.backend == .codex && !model.codexOK { Chip(text: "Codex 异常", color: Theme.error).help(model.codexStatus) }

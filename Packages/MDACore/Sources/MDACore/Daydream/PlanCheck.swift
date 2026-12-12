@@ -43,6 +43,15 @@ public enum PlanCheck {
     /// `next`: the label/midnight to use when there is no rhythm to go by (the calendar date after the run's day).
     public static func target(now: Date, state: SecretaryState?, runPeriodStart: Date, baselineMin: Int, waking: Bool,
                               next: (day: String, t0: Double)) -> Target {
+        if let state, let rhythm = state.deskRhythm {
+            let t0 = max(next.t0,TodayReader.dayStart(for:now).unix)
+            let earliest = max(t0, now.unix)
+            let learned = rhythm.regularHours.map { t0+Double($0)*3600 }.first { $0 >= earliest }
+            let working = state.presence == .atComputer && now.unix >= t0
+            let start = working ? earliest : max(earliest, learned ?? (t0+6*3600))
+            let rules = Rules(t0:t0,windowStart:start,windowEnd:t0+86400,maxFocusBlock:Double(baselineMin)*60)
+            return Target(day:DayKey.string(for:Date(timeIntervalSince1970:t0)),t0:t0,rules:rules,current:now.unix >= t0)
+        }
         if waking, plansCurrent(state: state, runPeriodStart: runPeriodStart), let s = state {
             let from = max(now, s.period.start)
             let t0 = TodayReader.dayStart(for: from).unix

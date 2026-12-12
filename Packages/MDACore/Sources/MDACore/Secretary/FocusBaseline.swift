@@ -39,7 +39,7 @@ public enum FocusBaseline {
     /// Cached: the result only changes with the record it reads (periods, attributions, plans, acks), so a menu refresh
     /// or every LLM call doesn't redo 7 snapshots.
     public static func compute(_ db: Database, now: Date) throws -> Int {
-        try compute(db, now: now, periods: WakingPeriods.all(db, now: now.unix))
+        try compute(db, now: now, periods: WakingPeriods.baselinePeriods(db, now: now))
     }
 
     static func compute(_ db: Database, now: Date, periods: [DayPeriod]) throws -> Int {

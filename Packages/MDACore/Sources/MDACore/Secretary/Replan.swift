@@ -7,7 +7,7 @@ import GRDB
 /// is one plan derivation over [now, expected sleep), so the past plan stays for "计划 vs 实际".
 public struct Replan: LLMTask {
     public static let name = "Replan"
-    public static let promptVersion = "replan.v3"
+    public static let promptVersion = "replan.v4"
     public static let tier = LLMTier.fast
 
     public struct StepRef: Codable, Sendable {
@@ -74,13 +74,13 @@ public struct Replan: LLMTask {
 
     public func prompt(for input: Input) -> String {
         """
-        你是用户的私人秘书，现在为这一天（一个清醒期）剩下的时间重新安排计划。不要执行命令，不要读写文件。
+        你是用户的私人秘书，现在为当前日期或时段剩下的时间重新安排计划。不要执行命令，不要读写文件。
         触发原因：\(input.reason)
         原则：
         - 只排在可排的时段 \(input.window) 之内（从 \(input.date) 0 点算，超过 24 表示次日凌晨），不早于现在，不排进过去。
         - 用户自己排的块（下面"固定"）不动，也不能与之重叠。用户亲自说过时间的待办（user_said=true），按用户说的放。
         - 旧建议不是用户意图。只为明确待办或有依据的当前目标建议时间，没依据就留空。不得补排未采纳的建议，不根据工作线名称编造收尾任务。
-        - 根据秘书的当前认知安排：用户在睡觉或离开时不排；预计入睡前留出收尾时间。
+        - 根据秘书的当前认知安排：用户在睡觉或离开时不排；在计划窗口结束前留出收尾时间，缺少睡眠证据时不要猜测作息。
         - 专注块（is_focus）单块不超过 \(input.focusMaxMin) 分钟，本期剩余深度专注合计不超过 \(input.deepLeftMin) 分钟；其余是浅层工作，不标专注。
         - 每个待办最多一个块；next_step_id 填它的 id；没归线的待办 sphere_id 为 null。放不下的就不排，不要硬塞。
         - 每个块写一句 reason，说明为什么放在这里（依据记录和用户说过的话，不编造）。
@@ -139,12 +139,19 @@ public struct Replan: LLMTask {
             return "用户改了待办的时间"
         }
         // Woke up, been here 10 min, and nothing planned (nor tried) for the rest of the period.
-        let morning = n - p.start.unix >= 600 && n - p.start.unix < 3 * 3600 && last < p.start.unix
+        let morning: Bool
+        if try WakingPeriods.mode(db) == .adaptive {
+            guard n + 900 < p.upper.unix else { return nil }
+            let present = try DeskRhythm.recentPresence(db,now:now,hours:24)
+            let used = present.reduce(0.0) { $0 + max(0,$1.1-max($1.0,p.start.unix)) }
+            let continued = present.contains { $0.0 < p.start.unix && $0.1 >= p.start.unix - 1800 } && n-p.start.unix < 3*3600
+            morning = !continued && used >= 600 && used < 3*3600 && last < p.start.unix && n-last >= minGap
+        } else { morning = n - p.start.unix >= 600 && n - p.start.unix < 3 * 3600 && last < p.start.unix }
         guard morning || n - last >= minGap else { return nil }
         let snapshot = try TodayReader.timeline(db, now: now, period: p)
         let (current, remaining, missed) = SecretaryState.assessPlan(snapshot, names: snapshot.lineNames, now: now)
         if morning, remaining.isEmpty, current == nil {
-            return "醒来后这一天还没有计划"
+            return p.isCalendar ? "今天开始使用电脑后还没有计划" : "醒来后这一天还没有计划"
         }
         guard n - last >= minGap else { return nil }
         if let m = missed.last(where: { $0.end.unix > last && $0.end.unix >= n - 3 * 3600 }) {
@@ -184,7 +191,7 @@ public struct Replan: LLMTask {
         guard len <= 4 * 3600 else { return false }
         let state = try SecretaryState.compute(db, now: now)
         let n = now.unix
-        let horizon = state.expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(state.period.start.unix + 16 * 3600, n + 2 * 3600)
+        let horizon = state.planningEnd
         let t0 = TodayReader.dayStart(for: now).unix
         let rules = PlanCheck.Rules(t0: t0, windowStart: n - 60, windowEnd: min(horizon, t0 + 47 * 3600), maxFocusBlock: 0)
         let fixed = try TodayReader.planRows(db, from: n - 60, to: rules.windowEnd + 4 * 3600)
@@ -238,7 +245,7 @@ public struct Replan: LLMTask {
         let state = try SecretaryState.compute(db, now: now, period: period, snapshot: snap)
         let t0 = TodayReader.dayStart(for: now).unix
         let n = now.unix
-        let horizon = state.expectedSleep.flatMap { $0.unix > n + 1800 ? $0.unix : nil } ?? max(state.period.start.unix + 16 * 3600, n + 2 * 3600)
+        let horizon = state.planningEnd
         let end = min(horizon, t0 + 47 * 3600)
         let baseline = state.focusBaselineMin ?? FocusBaseline.defaultMinutes
         // A block under way is left as it is: the re-plan starts where it ends (its scope never cuts it short).
