@@ -73,6 +73,8 @@ public struct TodoItem: Sendable, Equatable, Identifiable {
     /// Rough "when" kept for the next re-plan (AI's guess or what the user said).
     public var whenHint: String?
     public var hintByUser: Bool = false
+    public var isDeferred: Bool { hintByUser && TodoTiming.deferred(whenHint) }
+    public var awaitingReplan: Bool = false
 }
 
 public struct SphereCard: Sendable, Equatable, Identifiable {
@@ -432,12 +434,17 @@ public enum TodayReader {
         // Every block of every plan touching the range: a newer plan's scope decides what older blocks keep.
         let all = try Row.fetchAll(db, sql: """
             SELECT p.*, s.done_at AS step_done_at, c.accepted, c.at AS choice_at
-            FROM plan_blocks p LEFT JOIN next_steps s ON s.id = p.next_step_id
+            FROM plan_blocks p JOIN derivations origin ON origin.id=p.derivation_id
+            LEFT JOIN next_steps s ON s.id = p.next_step_id
             LEFT JOIN plan_choices c ON c.block_id=p.id
             LEFT JOIN project_briefs brief ON brief.sphere_id=coalesce(p.sphere_id,s.sphere_id)
             LEFT JOIN spheres line ON line.id=coalesce(p.sphere_id,s.sphere_id)
             WHERE p.derivation_id IN (\(marks))
               AND coalesce(c.accepted,1)=1
+              -- Supersede only outstanding AI suggestions for this task. Keep
+              -- earlier history and all user-confirmed time boxes.
+              AND (p.source='user' OR c.accepted=1 OR s.hint_by IS NOT 'user' OR s.hint_at IS NULL
+                   OR origin.created_at >= s.hint_at OR p.end_at <= s.hint_at)
               AND (p.source='user' OR (
                 (brief.waiting IS NULL OR brief.waiting='' OR p.end_at <= brief.updated_at OR c.accepted=1) AND
                 (line.status IS NOT 'archived' OR p.end_at <= line.completed_at)

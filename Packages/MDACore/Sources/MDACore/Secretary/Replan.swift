@@ -79,6 +79,7 @@ public struct Replan: LLMTask {
         原则：
         - 只排在可排的时段 \(input.window) 之内（从 \(input.date) 0 点算，超过 24 表示次日凌晨），不早于现在，不排进过去。
         - 用户自己排的块（下面"固定"）不动，也不能与之重叠。用户亲自说过时间的待办（user_said=true），按用户说的放。
+        - 用户的时间要求优先。指定未来日期、尚未满足的条件、暂缓或超出本窗口时，不要挪到当前空档；不能安排就返回空列表并在 rationale 解释。不可换标题或去掉待办 ID 绕过这些限制。
         - 旧建议不是用户意图。只为明确待办或有依据的当前目标建议时间，没依据就留空。不得补排未采纳的建议，不根据工作线名称编造收尾任务。
         - 根据秘书的当前认知安排：用户在睡觉或离开时不排；在计划窗口结束前留出收尾时间，缺少睡眠证据时不要猜测作息。
         - 专注块（is_focus）单块不超过 \(input.focusMaxMin) 分钟，本期剩余深度专注合计不超过 \(input.deepLeftMin) 分钟；其余是浅层工作，不标专注。
@@ -133,9 +134,7 @@ public struct Replan: LLMTask {
         let p = try TodayReader.period(db, for: now, now: now)
         guard try failedAttempts(db, since: p.start.unix) < maxFailedPerPeriod else { return nil }
         // The user said when a to-do should happen: follow it now (each word of theirs triggers at most one attempt).
-        if try Bool.fetchOne(db, sql: """
-            SELECT EXISTS (SELECT 1 FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND hint_by = 'user' AND hint_at > ?)
-            """, arguments: [last]) == true {
+        if try TodoTiming.hasNewHint(db, since: last, userOnly: true) {
             return "用户改了待办的时间"
         }
         // Woke up, been here 10 min, and nothing planned (nor tried) for the rest of the period.
@@ -158,9 +157,7 @@ public struct Replan: LLMTask {
         if let m = missed.last(where: { $0.end.unix > last && $0.end.unix >= n - 3 * 3600 }) {
             return "错过了计划块「\(m.title ?? m.line ?? "")」"
         }
-        if try Bool.fetchOne(db, sql: """
-            SELECT EXISTS (SELECT 1 FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND when_hint IS NOT NULL AND hint_at > ?)
-            """, arguments: [last]) == true {
+        if try TodoTiming.hasNewHint(db, since: last, userOnly: false) {
             return "有待办还没排进时间"
         }
         return nil
@@ -355,7 +352,10 @@ public struct Replan: LLMTask {
     static func write(_ db: Database, blocks: [Block], prepared p: Prepared, callID: String?, reason: String, now: Date) throws -> Int {
         let t0 = p.rules.t0
         let cooldowns = try DecisionHabits.cooldowns(db,now:now)
-        let blocks=blocks.filter { !cooldowns.contains($0.next_step_id ?? "") }
+        let changed = Set(try String.fetchAll(db, sql: """
+            SELECT id FROM next_steps WHERE hint_by='user' AND hint_at > ?
+            """, arguments:[now.unix]))
+        let blocks = blocks.filter { !cooldowns.contains($0.next_step_id ?? "") && !changed.contains($0.next_step_id ?? "") }
         guard !blocks.isEmpty else {
             // The model had nothing to plan: the old plan stands (and the attempt didn't fail).
             try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID, createdAt: now, note: emptyNote + reason).insert(db)

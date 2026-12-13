@@ -106,7 +106,7 @@ struct ShelfRows: View {
             ForEach(snap.todos) { t in
                 row {
                     Circle().fill(t.colorToken.map { Theme.sphere($0) } ?? Theme.faint).frame(width: 6, height: 6)
-                    Text(t.scheduledStart.map { Fmt.when($0, now: snap.now) } ?? t.whenHint ?? "未排").widgetContent(when: t.scheduledStart == nil && t.whenHint != nil)
+                    Text(t.scheduledStart.map { Fmt.when($0, now: snap.now) } ?? (t.isDeferred ? "已暂缓" : t.awaitingReplan ? "待 AI 排程" : t.whenHint ?? "未排")).widgetContent(when: t.scheduledStart == nil && t.whenHint != nil)
                         .font(Theme.num(.caption)).foregroundStyle(t.suggested ? Theme.dim : Theme.faint).lineLimit(1).fixedSize()
                     if t.suggested { Text("建议").font(Theme.font(.caption)).foregroundStyle(Theme.faint).fixedSize() }
                     Text(t.text).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)

@@ -15,6 +15,16 @@ struct CardViewportCheck {
             }
         }
         precondition(CardViewport(height: 60, gap: 8).hiddenCards(count: 6, undoIndex: 2) == 0)
+        let frame = CGRect(x: 0, y: 272, width: 300, height: 60)
+        func list(_ y: CGFloat, _ height: CGFloat) -> CardViewport {
+            CardViewport(bottom:y+height,height:60,gap:8,visible:CGRect(x:0,y:y,width:300,height:height),contentHeight:402)
+        }
+        precondition(!list(0,600).needsLocator(frame))
+        precondition(!list(0,317).needsLocator(frame))
+        precondition(list(0,316).needsLocator(frame))
+        precondition(list(300,100).needsLocator(frame))
+        precondition(!list(230,150).needsLocator(frame))
+        precondition(!list(0,0).needsLocator(frame) && !list(0,180).needsLocator(nil))
         print("Card midpoint, overscroll and undo checks passed")
     }
 }
