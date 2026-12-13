@@ -181,7 +181,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v12"
+    public static let promptVersion = "daydream_plan.v13"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {

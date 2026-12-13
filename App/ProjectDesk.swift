@@ -21,7 +21,8 @@ final class ProjectDesk {
         }
     }
 
-    func show(_ model: AppModel, sphere: String? = nil) {
+    func show(_ model: AppModel, sphere: String? = nil, viaHint: Bool = false) {
+        model.usage.projectOpened(model, viaHint: viaHint || sphere == nil ? hint?.id : nil, fromCard: sphere != nil)
         selected = sphere ?? hint?.sphere ?? selected ?? model.snapshot?.active.first?.id
         if panel == nil {
             let p = NSPanel(contentRect: NSRect(x: 0,y: 0,width: 780,height: 610),
@@ -62,8 +63,9 @@ final class ProjectDesk {
             let list = recent.sorted { $0.time > $1.time }
             if events != list { events = list; reload += 1 }
             guard !list.isEmpty else { hint = nil; return }
+            let quieter = model.usage.enabled && model.usage.book.week(ending:snap.now).quieterHints
             let suggestion = try await core.db.writer.write { db in
-                try Intervention.observe(db, events: list, bindings: folders, snap: snap)
+                try Intervention.observe(db, events: list, bindings: folders, snap: snap, quieter:quieter)
             }
             guard revision == ticket else { return }
             let previous = hint?.id
@@ -72,11 +74,16 @@ final class ProjectDesk {
         } catch { hint = nil; problem = error.localizedDescription }
     }
 
-    func respond(_ model: AppModel, hint h: Intervention.Hint, _ response: Intervention.Response) {
+    func respond(_ model: AppModel, hint h: Intervention.Hint, _ response: Intervention.Response, feedback: UsageBook.Event? = nil) {
         guard let core = model.core else { return }
         let time = model.now()
         do {
             try core.db.writer.write { try Intervention.respond($0, event: h.id, sphere: h.sphere, response: response, now: time) }
+            switch response {
+            case .shown: model.usage.hintPresented(model)
+            case .later: model.countUsage(.later)
+            case .seen: model.countUsage(feedback ?? .acknowledge)
+            }
             if response != .shown { hint = nil; revision += 1 }
         } catch { problem = error.localizedDescription }
     }
@@ -150,7 +157,7 @@ struct ProjectHintBar: View {
             Text(snap.active.first { $0.id == hint.sphere }?.name ?? hint.activity.client).widgetContent().lineLimit(1)
             Text(hint.activity.client).foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
-            Button("查看") { model.projects.show(model, sphere: hint.sphere) }.buttonStyle(MiniButton(color: Theme.ink))
+            Button("查看") { model.projects.show(model, sphere: hint.sphere, viaHint: true) }.buttonStyle(MiniButton(color: Theme.ink))
             Button("30 分钟后") { model.projects.respond(model, hint: hint, .later) }.buttonStyle(MiniButton(color: Theme.dim))
             Button("知道了") { model.projects.respond(model, hint: hint, .seen) }.buttonStyle(MiniButton(color: Theme.dim))
         }

@@ -106,7 +106,9 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
 }
 
 @Suite struct DaydreamPipelineTests {
-    @Test(arguments: [false,true]) func fullRunWritesReportPlanAndProfile(adaptive: Bool) async throws {
+    @Test(arguments: ["legacy","adaptive","automatic"]) func fullRunWritesReportPlanAndProfile(mode: String) async throws {
+        let adaptive = mode != "legacy"
+        let automatic = mode == "automatic"
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-dd-\(UUID())")
         defer { try? FileManager.default.removeItem(at: dir) }
         let db = try AppDatabase.inMemory()
@@ -168,7 +170,7 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         let queue = JobQueue(db: db)
         let runner = LLMRunner(db: db, backend: backend, archiveRoot: nil)
         await queue.register(DaydreamStepJob.kind, DaydreamStepJob(db: db, runner: runner, queue: queue))
-        let runID = try await Daydream.start(db: db, queue: queue, dayStart: bj("2026-12-07 00:00"), trigger: "manual", now: bj("2026-12-07 23:00"))
+        let runID = try await Daydream.start(db: db, queue: queue, dayStart: bj("2026-12-07 00:00"), trigger: automatic ? "auto" : "manual", now: automatic ? bj("2026-12-08 01:00") : bj("2026-12-07 23:00"))
         await #expect(throws: DaydreamError.self) {
             try await Daydream.start(db: db, queue: queue, dayStart: bj("2026-12-07 00:00"), trigger: "manual", now: bj("2026-12-07 23:00"))
         }
@@ -196,6 +198,11 @@ func addSegment(_ db: AppDatabase, _ a: String, _ b: String, app: String = "Xcod
         #expect(rep.report.calls.count == 4)    // attribution, review, plan v1, plan v2
         #expect(planCalls.items.count == 2 && planCalls.items[1].contains("重叠"))
 
+        if automatic {
+            let before = try await db.writer.read { try Int.fetchOne($0,sql:"SELECT count(*) FROM plan_blocks") }
+            #expect(before == 0)
+            try Daydream.markShown(db,reportID:rep.id,at:bj("2026-12-08 07:00"))
+        }
         let (blocks, steps, superseded, evidence, sources) = try await db.writer.read { db in
             (try Row.fetchAll(db, sql: "SELECT source, day, sphere_id, next_step_id FROM plan_blocks ORDER BY start_at").map {
                 "\($0["source"] as String)@\($0["day"] as String)" + (($0["sphere_id"] as String?) == nil ? ":\($0["next_step_id"] as String? ?? "")" : "")

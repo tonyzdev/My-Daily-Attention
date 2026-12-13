@@ -34,6 +34,15 @@ final class WidgetPanel: NSPanel {
     }
     override var canBecomeKey: Bool { true }   // typing + ⌘V into the widget
     var onPaste: (() -> Void)?
+    var onInteraction: (() -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .scrollWheel: onInteraction?()
+        default: break
+        }
+        super.sendEvent(event)
+    }
 
     /// ⌘V anywhere in the widget captures the clipboard as new material — unless the user is editing
     /// non-empty text in the input field, where ⌘V pastes into the field as usual.
@@ -61,6 +70,7 @@ final class WidgetController {
         self.model = model
         let root = WidgetRoot(model: model) { [weak self] collapsed in self?.setCollapsed(collapsed) }
         panel.contentView = NSHostingView(rootView: root)
+        panel.onInteraction = { [weak model] in if let model { model.usage.widgetInteraction(model) } }
         panel.onPaste = { Task { @MainActor in await model.pasteFromPasteboard() } }
         if !panel.setFrameUsingName(Self.autosaveName) {
             let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)

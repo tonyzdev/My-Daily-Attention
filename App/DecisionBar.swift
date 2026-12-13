@@ -25,7 +25,7 @@ struct DecisionBar: View {
                 Spacer()
             }
             if blocks.count > 1 {
-                Button("全部 \(blocks.count)") { expanded.toggle() }
+                Button("全部 \(blocks.count)") { expanded.toggle(); if expanded { model.countUsage(.expandPlan) } }
                     .buttonStyle(MiniButton(color: Theme.dim))
                     .popover(isPresented: $expanded) {
                         SchedulePopover(model: model, blocks: blocks, now: snap.now)

@@ -88,6 +88,10 @@ private struct ProjectDetail: View {
                         HStack {
                             Text(hint.reason).foregroundStyle(Theme.dim)
                             Spacer()
+                            if model.usage.enabled && !model.recordingPaused {
+                                Button("有用") { desk.respond(model, hint: hint, .seen, feedback: .useful) }
+                                Button("打扰了我") { desk.respond(model, hint: hint, .seen, feedback: .interrupt) }
+                            }
                             Button("30 分钟后") { desk.respond(model, hint: hint, .later) }
                             Button("知道了") { desk.respond(model, hint: hint, .seen) }
                         }.controlSize(.small)
@@ -248,6 +252,7 @@ private struct ProjectDetail: View {
                 if let id = note.proposalID { try ProjectMemory.retire(db, note: id, now: time) }
                 try ProjectMemory.add(db, sphere: card.id, kind: note.kind, text: note.draft, now: time, origin: note.origin)
             }
+            model.countUsage(note.proposalID != nil ? .approvedDraft : (note.origin == nil ? .manualNote : .agentNote))
             note.proposalID = nil
             note.draft = ""; note.origin = nil; desk.reload += 1
         } catch { desk.problem = error.localizedDescription }
@@ -258,6 +263,7 @@ private struct ProjectDetail: View {
         let time = model.now()
         do {
             try core.db.writer.write { try ProjectMemory.retire($0, note: id, now: time) }
+            if history.contains(where: { $0.id == id && $0.proposal != nil }) { model.countUsage(.dismissedDraft) }
             desk.reload += 1
         } catch { desk.problem = error.localizedDescription }
     }

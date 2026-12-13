@@ -105,6 +105,7 @@ private struct WidgetLineList: View {
                     Spacer(minLength: 0)
                     if let current, !visibleCards.contains(current.id) {
                         Button {
+                            model.usage.locate(model, id: current.id)
                             withAnimation(Motion.settle) { proxy.scrollTo(current.id, anchor: .center) }
                         } label: {
                             HStack(spacing: Space.s1) {
@@ -143,10 +144,10 @@ private struct WidgetLineList: View {
                                 }
                                 .id(card.id)
                                 .onScrollVisibilityChange(threshold: 0.75) { visible in
-                                    if visible { visibleCards.insert(card.id) }
-                                    else { visibleCards.remove(card.id) }
+                                    if visible { visibleCards.insert(card.id); model.usage.cardVisible(model, id:card.id) }
+                                    else { visibleCards.remove(card.id); model.usage.visibleCards.remove(card.id) }
                                 }
-                                .onDisappear { visibleCards.remove(card.id); cardFrames[card.id] = nil }
+                                .onDisappear { visibleCards.remove(card.id); model.usage.visibleCards.remove(card.id); cardFrames[card.id] = nil }
                                 // One after another, from the side the timeline slid in from.
                                 .modifier(StaggerIn(index: i, from: model.lastShift))
                             // Earlier time of today that may be this line's (suggested; nothing moves without 认领).

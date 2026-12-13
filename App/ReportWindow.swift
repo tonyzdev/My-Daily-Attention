@@ -147,7 +147,7 @@ struct ReportView: View {
     }
 
     private func tomorrow(_ r: MorningReport) -> some View {
-        Block("\(Self.md(r.tomorrow)) 的原始建议", note: "仅供回顾，查看晨报不会自动采纳") {
+        Block("\(Self.md(r.tomorrow)) 的原始建议", note: "原始草稿仅供回顾。实际建议见顶部安排，查看不会自动采纳") {
             VStack(alignment: .leading, spacing: Space.s3) {
                 if !r.plan.isEmpty {
                     // Past midnight a time reads "次日 01:30": the column widens so it stays on one line.

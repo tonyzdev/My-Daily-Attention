@@ -14,11 +14,13 @@ extension AppModel {
         guard let core, let request = RecentCorrection(text) else { return false }
         let time = now()
         let receipt = try core.db.writer.write { try request.apply($0, now: time) }
+        countUsage(.editTyped)
         inboxError = nil
         offerUndo("已修正 " + Fmt.minutes(receipt.seconds) + " · " + request.target, at: .card(index: 0, color: "s3")) { [weak self] in
             guard let self else { return }
             do {
                 try core.db.writer.write { try receipt.undo($0) }
+                self.countUsage(.undoTyped)
                 Task { await self.refresh() }
             } catch { self.inboxError = error.localizedDescription }
         }
