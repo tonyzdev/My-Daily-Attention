@@ -14,6 +14,7 @@ struct SphereCardView: View {
     var appearIndex = 0
     let frames: [String: CGRect]
     let moveTarget: GestureState<String?>
+    @Binding var selected: String?
 
     private func target(at point: CGPoint) -> String? {
         frames.first { $0.key != card.id && $0.value.insetBy(dx: 0, dy: -WidgetGrid.cardGap / 2).contains(point) }?.key
@@ -35,6 +36,7 @@ struct SphereCardView: View {
     var body: some View {
         let c = Theme.sphere(card.colorToken)
         let current = isToday && card.isCurrent
+        let chosen = selected == card.id
         VStack(alignment: .leading, spacing: Space.s1) {
             HStack(spacing: Space.s2) {
                 if renaming {
@@ -129,8 +131,8 @@ struct SphereCardView: View {
         .background(dropTarget ? Theme.selection : current ? c.opacity(0.10) : .clear)
         .overlay {
             let shape = RoundedRectangle(cornerRadius: Space.card, style: .continuous)
-            shape.fill(c.opacity(menuID != nil ? 0.16 : hovering ? 0.045 : 0))
-                .overlay(shape.strokeBorder(c.opacity(menuID != nil ? 0.95 : hovering ? 0.35 : 0), lineWidth: 1.5))
+            shape.fill(c.opacity(chosen ? 0.10 : menuID != nil ? 0.16 : hovering ? 0.045 : 0))
+                .overlay(shape.strokeBorder(c.opacity(chosen ? 1 : menuID != nil ? 0.95 : hovering ? 0.35 : 0), lineWidth: 1.5))
                 .allowsHitTesting(false)
                 .animation(.easeOut(duration: 0.12), value: hovering)
                 .animation(.easeOut(duration: 0.12), value: menuID)
@@ -146,13 +148,16 @@ struct SphereCardView: View {
         }
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 4) }
         .clipShape(RoundedRectangle(cornerRadius: Space.card, style: .continuous))
-        .opacity(card.status == "active" ? 1 : 0.75)
+        .opacity(selected != nil && !chosen ? 0.64 : (card.status == "active" || chosen ? 1 : 0.75))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
         .contentShape(Rectangle())
         .gesture(TapGesture().onEnded {
-            model.projects.show(model, sphere: card.id)
-        }, isEnabled: isToday && !renaming)
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { selected = chosen ? nil : card.id }
+        }, isEnabled: !renaming)
         .allowsWindowActivationEvents()
-        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击查看工作线与 Agent，右键更多操作" : "右键更多操作"))
+        .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击高亮时间轴，再点恢复全览，右键查看项目记忆与 Agent" : "单击高亮时间轴，再点恢复全览"))
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu { cardActions }
         // Drop a shelved line here: it comes in, this one goes to the shelf.

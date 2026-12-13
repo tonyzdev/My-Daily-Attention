@@ -5,6 +5,8 @@ import SwiftUI
 struct RightColumn: View {
     let model: AppModel
     let snap: TodaySnapshot
+    let cards: [SphereCard]
+    @Binding var selected: String?
     @State private var checksH: CGFloat = 0
     var body: some View {
         // Record of the viewed day (follows the left timeline); proposals, checks, shelf and paste box are "now".
@@ -14,7 +16,7 @@ struct RightColumn: View {
         // at the bottom. An open fold list grows upward into the gap.
         VStack(alignment: .leading, spacing: Space.s3) {
             stats(day: day, offset: off)
-            WidgetLineList(model: model, snap: snap, day: day, off: off)
+            WidgetLineList(model: model, snap: snap, day: day, off: off, cards: cards, selected: $selected)
             if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
@@ -65,11 +67,13 @@ struct RightColumn: View {
     }
 }
 
-private struct WidgetLineList: View {
+struct WidgetLineList: View {
     let model: AppModel
     let snap: TodaySnapshot
     let day: TodaySnapshot
     let off: Int
+    let cards: [SphereCard]
+    @Binding var selected: String?
     @AppStorage("widget.barLegendSeen") private var legendSeen = false
     @State private var cardFrames: [String: CGRect] = [:]
     @GestureState private var moveTarget: String?
@@ -79,7 +83,6 @@ private struct WidgetLineList: View {
     @State private var cardsH: CGFloat = 0
 
     var body: some View {
-        let cards = off == 0 ? model.orderedCards(day.active) : Self.cards(day: day, off: off)
         let current = off == 0 ? cards.first(where: { $0.isCurrent }) : nil
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
         // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
@@ -99,23 +102,30 @@ private struct WidgetLineList: View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: Space.s2) {
                 HStack(spacing: Space.s2) {
-                    Text(off == 0 ? "活跃工作线 \(cards.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)")
-                        .fixedSize().foregroundStyle(Theme.faint)
-                    if below > 0 { Text("下面还有 \(below) 条").foregroundStyle(Theme.faint) }
-                    Spacer(minLength: 0)
-                    if let current, !visibleCards.contains(current.id) {
-                        Button {
-                            model.usage.locate(model, id: current.id)
-                            withAnimation(Motion.settle) { proxy.scrollTo(current.id, anchor: .center) }
-                        } label: {
-                            HStack(spacing: Space.s1) {
-                                Text(current.name).widgetContent().truncationMode(.middle)
-                                Image(systemName: "arrow.up.right")
+                    if let card = cards.first(where: { $0.id == selected }) {
+                        Text(card.name).widgetContent().truncationMode(.middle)
+                        Text(Fmt.minutes(card.actualSeconds)).monospacedDigit().foregroundStyle(Theme.sphere(card.colorToken))
+                        Spacer(minLength: 0)
+                        Button("恢复全览") { selected = nil }.buttonStyle(.plain).foregroundStyle(Theme.dim)
+                    } else {
+                        Text(off == 0 ? "活跃工作线 \(cards.count)/\(SphereStore.maxActive)" : off > 0 ? "排了计划的工作线 \(cards.count)" : "这天的工作线 \(cards.count)")
+                            .fixedSize().foregroundStyle(Theme.faint)
+                        if below > 0 { Text("下面还有 \(below) 条").foregroundStyle(Theme.faint) }
+                        Spacer(minLength: 0)
+                        if let current, !visibleCards.contains(current.id) {
+                            Button {
+                                model.usage.locate(model, id: current.id)
+                                withAnimation(Motion.settle) { proxy.scrollTo(current.id, anchor: .center) }
+                            } label: {
+                                HStack(spacing: Space.s1) {
+                                    Text(current.name).widgetContent().truncationMode(.middle)
+                                    Image(systemName: "arrow.up.right")
+                                }
                             }
+                            .buttonStyle(.plain).foregroundStyle(Theme.sphere(current.colorToken))
+                            .widgetHelp("定位当前工作线 · \(current.name)")
+                            .accessibilityLabel("定位当前工作线，\(current.name)")
                         }
-                        .buttonStyle(.plain).foregroundStyle(Theme.sphere(current.colorToken))
-                        .widgetHelp("定位当前工作线 · \(current.name)")
-                        .accessibilityLabel("定位当前工作线，\(current.name)")
                     }
                 }
                 .font(Theme.font(.caption)).lineLimit(1)
@@ -131,7 +141,7 @@ private struct WidgetLineList: View {
                         ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
                             if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
                             SphereCardView(model: model, card: card, isToday: off == 0, scale: scale, appearIndex: i,
-                                           frames: cardFrames, moveTarget: $moveTarget)
+                                           frames: cardFrames, moveTarget: $moveTarget, selected: $selected)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workLines")) } action: { frame in
                                     cardFrames[card.id] = frame
                                 }
