@@ -6,6 +6,10 @@ import SwiftUI
 struct TimelineCanvas: View {
     @Environment(\.blurWidgetContent) private var masked
     let snap: TodaySnapshot
+    let overview: ActivityOverview
+    let cards: [SphereCard]
+    let selected: String?
+    @Environment(\.displayScale) private var displayScale
     var showBand = true
     var showWhiteLine = true
     /// Only today has a "now" arrow; past days draw the white line to the end of the day.
@@ -57,6 +61,8 @@ struct TimelineCanvas: View {
         let names = Dictionary((snap.active + snap.dayLines).map { ($0.id, $0.name) } + snap.shelved.map { ($0.id, $0.name) },
                                uniquingKeysWith: { a, _ in a })
         let style = TimelineStyle()
+        let cardColors = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, style.sphere($0.colorToken)) })
+        let scale = max(1, displayScale)
         let hideLabels = masked
         Canvas { ctx, size in
             let W = size.width, H = size.height
@@ -110,28 +116,6 @@ struct TimelineCanvas: View {
                 let top = min(yd(b.start) + 1, bottom - 2)
                 let rect = CGRect(x: x, y: top, width: w, height: bottom - top)
                 let shape = Path(roundedRect: rect, cornerRadius: radius)
-                if b.isAway {
-                    ctx.drawLayer { l in
-                        l.clip(to: shape)
-                        var stripes = Path()
-                        var s = rect.minX - rect.height
-                        while s < rect.maxX { stripes.move(to: CGPoint(x: s, y: rect.maxY)); stripes.addLine(to: CGPoint(x: s + rect.height, y: rect.minY)); s += 6 }
-                        l.stroke(stripes, with: .color(style.awayStripe), lineWidth: 2.5)
-                    }
-                    return
-                }
-                if b.lane == .actual, let kind = b.activityKind {
-                    ctx.fill(shape, with: .color(style.activity(kind).opacity(kind == .unknown ? 0.64 : 0.88)))
-                    if kind == .project {
-                        ctx.drawLayer { layer in
-                            layer.clip(to: shape)
-                            layer.fill(Path(CGRect(x: x+5, y: top, width: w-5, height: rect.height)),
-                                       with: .color(style.sphere(b.colorToken)))
-                        }
-                    }
-                    if b.source == "user" { ctx.stroke(shape, with: .color(style.ink.opacity(0.7)), lineWidth: 1) }
-                    return
-                }
                 if b.doneEarly {
                     // Its step was done before the block started: an outline with a tick, the slot is free.
                     let c = style.sphere(b.colorToken)
@@ -172,7 +156,44 @@ struct TimelineCanvas: View {
                 }
             }
             for b in snap.plan { drawBlock(b, x: Self.planX, w: Self.planW, radius: 4) }
-            for b in snap.actual { drawBlock(b, x: Self.actX, w: Self.actW, radius: 2) }
+            // Align both edges to the same pixel grid. A minimum height of
+            // two points used to overwrite neighboring short stretches.
+            for span in overview.spans {
+                let top = (yd(span.start) * scale).rounded() / scale
+                let bottom = (yd(span.end) * scale).rounded() / scale
+                guard bottom > top else { continue }
+                let rect = CGRect(x: Self.actX, y: top, width: Self.actW, height: bottom - top)
+                let path = Path(rect)
+                var lane = ctx
+                if let selected, span.tone != .line(selected) { lane.opacity = 0.17 }
+                if span.tone == .away {
+                    lane.clip(to: path)
+                    var stripes = Path()
+                    var s = rect.minX - rect.height
+                    while s < rect.maxX {
+                        stripes.move(to: CGPoint(x: s, y: rect.maxY))
+                        stripes.addLine(to: CGPoint(x: s + rect.height, y: rect.minY))
+                        s += 6
+                    }
+                    lane.stroke(stripes, with: .color(style.awayStripe), lineWidth: 2.5)
+                    continue
+                }
+                let color: Color, left: Double, right: Double
+                switch span.tone {
+                case .line(let id): (color, left, right) = (cardColors[id] ?? style.dim, 0.56, 1)
+                case .otherLine: (color, left, right) = (style.dim, 0.55, 0.85)
+                case .communication: (color, left, right) = (style.dim, 0.34, 0.76)
+                case .upkeep: (color, left, right) = (style.dim, 0.66, 0.66)
+                case .leisure: (color, left, right) = (style.dim, 0.95, 0.45)
+                case .unknown: (color, left, right) = (style.dim, 0.25, 0.25)
+                case .away: continue
+                }
+                lane.fill(path, with: .linearGradient(Gradient(colors: [color.opacity(left),color.opacity(right)]),
+                          startPoint: CGPoint(x:rect.minX,y:top), endPoint: CGPoint(x:rect.maxX,y:top)))
+                if span.corrected && rect.height >= 2 {
+                    lane.stroke(Path(rect.insetBy(dx: 0.5, dy: 0.5)), with: .color(style.ink.opacity(0.7)), lineWidth: 1)
+                }
+            }
 
             // Reminders on the plan lane: a tick at their time with a bell and the first characters of the text. One
             // that waits for a state or event sits at its expected time, dashed and marked ≈. Never a block.

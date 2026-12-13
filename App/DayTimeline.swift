@@ -8,6 +8,8 @@ import SwiftUI
 struct DayTimeline: View {
     let model: AppModel
     let today: TodaySnapshot
+    let cards: [SphereCard]
+    let selected: String?
     @State private var pull = DayPull.none
     @State private var showBreakdown = false
     @State private var flash: String?
@@ -15,6 +17,7 @@ struct DayTimeline: View {
     var body: some View {
         let snap = model.timelineSnapshot(today: today)
         let isToday = model.viewOffset == 0
+        let overview = ActivityOverview(actual: snap.actual, cardIDs: Set(cards.map(\.id)))
         let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(TimelineCanvas.origin(today)) / 3600)
         VStack(spacing: 0) {
             ZStack(alignment: .leading) {
@@ -26,7 +29,7 @@ struct DayTimeline: View {
                     }.frame(width: 48, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help("查看活动类型与用时")
-                .popover(isPresented: $showBreakdown) { ActivityBreakdown(snap: snap) }
+                .popover(isPresented: $showBreakdown) { ActivityBreakdown(overview: overview, cards: cards) }
                 .offset(x: TimelineCanvas.actX - 8)
             }
             .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
@@ -37,7 +40,7 @@ struct DayTimeline: View {
                         canPrev: model.canGoPrevDay, canNext: model.canGoNextDay,
                         onPull: { p in if p != pull { pull = p } },
                         onSwitch: { d in Task { await model.shiftDay(d) } }) {
-                TimelineCanvas(snap: snap, showBand: model.showBand && isToday, showWhiteLine: model.showWhiteLine, isToday: isToday)
+                TimelineCanvas(snap: snap, overview: overview, cards: cards, selected: selected, showBand: model.showBand && isToday, showWhiteLine: model.showWhiteLine, isToday: isToday)
                     .background(WindowDragArea()).movesWindow()
                     .modifier(SlideIn(from: model.lastShift))
                     .id(model.viewOffset)
@@ -287,30 +290,58 @@ final class PullScrollView: NSScrollView {
 }
 
 private struct ActivityBreakdown: View {
-    let snap: TodaySnapshot
+    let overview: ActivityOverview
+    let cards: [SphereCard]
+    @State private var byKind = false
+
+    private func icon(_ kind: ActivityKind) -> String {
+        switch kind {
+        case .project: "folder"
+        case .communication: "bubble.left.and.bubble.right"
+        case .upkeep: "wrench.and.screwdriver"
+        case .leisure: "moon"
+        case .unknown: "questionmark.circle"
+        case .away: "line.diagonal"
+        }
+    }
+
+    private func row(_ name: String, _ seconds: Double, icon: String = "", color: Color? = nil) -> some View {
+        HStack(spacing: 9) {
+            if let color {
+                Circle().fill(color).frame(width: 9, height: 9).frame(width: 17)
+                Text(name).widgetContent().lineLimit(1).truncationMode(.middle)
+            } else {
+                Image(systemName: icon).foregroundStyle(.secondary).frame(width: 17)
+                Text(name)
+            }
+            Spacer(minLength: 6)
+            Text(seconds > 0 && seconds < 60 ? "不足 1 分钟" : Fmt.minutes(seconds))
+                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+        }.frame(minHeight: 22)
+    }
 
     var body: some View {
-        let style = TimelineStyle()
         VStack(alignment: .leading, spacing: 12) {
             Text("这一天的时间去向").font(.headline)
-            ForEach(ActivityKind.allCases, id: \.self) { kind in
-                let total = snap.actual.filter { $0.activityKind == kind }.reduce(0.0) {
-                    $0 + $1.end.timeIntervalSince($1.start)
+            Picker("统计方式", selection: $byKind) {
+                Text("按工作线").tag(false)
+                Text("按活动类型").tag(true)
+            }.labelsHidden().pickerStyle(.segmented)
+            if byKind {
+                ForEach(ActivityKind.allCases, id: \.self) { kind in
+                    row(kind.label, overview.byKind[kind] ?? 0, icon: icon(kind))
                 }
-                HStack(spacing: 8) {
-                    if kind == .away {
-                        Image(systemName: "line.diagonal").frame(width: 12)
-                    } else {
-                        RoundedRectangle(cornerRadius: 3).fill(style.activity(kind)).frame(width: 12, height: 12)
-                    }
-                    Text(kind.label)
-                    Spacer()
-                    Text(total > 0 && total < 60 ? "不足 1 分钟" : Fmt.minutes(total)).monospacedDigit()
+            } else {
+                ForEach(cards) { card in
+                    row(card.name, overview.byLine[card.id] ?? 0, color: Theme.sphere(card.colorToken))
                 }
+                if overview.other > 0 { row("其他工作线", overview.other, icon: "rectangle.stack") }
+                row("未关联工作线", overview.unlinked, icon: "minus")
             }
             Divider()
-            Text("项目左侧有绿色标记，主体沿用工作线颜色。沟通和工具用时不一定属于项目。待确认表示线索不足。")
+            Text(byKind ? "按活动性质统计。项目中的沟通也可能计入日常沟通，两种视图的用时不相加。"
+                 : "只统计在电脑前的时间。颜色与右侧卡片一致，没有对应卡片的时间以灰阶显示。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.padding(16).frame(width: 264)
+        }.padding(16).frame(width: 292)
     }
 }

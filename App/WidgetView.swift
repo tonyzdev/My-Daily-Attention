@@ -59,10 +59,14 @@ struct WidgetRoot: View {
 }
 
 struct WidgetView: View {
+    @State private var selected: String?
     let model: AppModel
     let snap: TodaySnapshot
 
     var body: some View {
+        let day = model.timelineSnapshot(today: snap)
+        let off = model.viewOffset
+        let cards = off == 0 ? model.orderedCards(day.active) : WidgetLineList.cards(day: day, off: off)
         VStack(spacing: 0) {
             TopBar(model: model, snap: snap)
             if model.viewOffset == 0 {
@@ -71,11 +75,16 @@ struct WidgetView: View {
                 } else { DecisionBar(model: model, snap: snap) }
             }
             HStack(spacing: 0) {
-                DayTimeline(model: model, today: snap)
+                DayTimeline(model: model, today: snap, cards: cards, selected: selected)
                     .frame(width: WidgetGrid.leftColumn - 1)
                 Rectangle().fill(Theme.line).frame(width: 1)
-                RightColumn(model: model, snap: snap)
+                RightColumn(model: model, snap: snap, cards: cards, selected: $selected)
             }
+        }
+        .onChange(of: day.dayStart) { selected = nil }
+        .onChange(of: off) { selected = nil }
+        .onChange(of: cards.map(\.id)) { _, ids in
+            if let id = selected, !ids.contains(id) { selected = nil }
         }
         // Press and drag anywhere that isn't a control to move the widget (buttons, fields, cards' menus keep working).
         .background(WindowDragArea()).movesWindow()
