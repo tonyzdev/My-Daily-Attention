@@ -57,11 +57,20 @@ extension AppModel {
         }
         Task { await refresh() }
     }
-    /// 改时间: the user's words about when; the next re-plan (within a minute) places it accordingly.
+    /// Explicit timing requests go through the planner. A deferral is local.
     func retimeTodo(_ id: String, when: String) {
         guard let core else { return }
-        do { try InboxStore(core.db).retimeTodo(id, when: when, now: now()) } catch { lastError = "\(error)" }
-        Task { await refresh() }
+        let time = now()
+        do {
+            try InboxStore(core.db).retimeTodo(id, when: when, now: time)
+        } catch { lastError = error.localizedDescription; return }
+        Task {
+            if !isDemo && !aiPaused && !TodoTiming.deferred(when) {
+                do { _ = try await Replan.enqueueIfDue(db: core.db, queue: core.queue, now: time) }
+                catch { lastError = "已保存时间要求，排程暂未启动：" + error.localizedDescription }
+            }
+            await refresh()
+        }
     }
     func cancelReminder(_ id: String) {
         guard let core else { return }

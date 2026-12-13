@@ -77,7 +77,6 @@ struct WidgetLineList: View {
     @AppStorage("widget.barLegendSeen") private var legendSeen = false
     @State private var cardFrames: [String: CGRect] = [:]
     @GestureState private var moveTarget: String?
-    @State private var visibleCards: Set<String> = []
     @State private var viewport = CardViewport(height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap)
     /// Natural heights of the scrolling parts, so each takes no more than its content.
     @State private var cardsH: CGFloat = 0
@@ -112,7 +111,7 @@ struct WidgetLineList: View {
                             .fixedSize().foregroundStyle(Theme.faint)
                         if below > 0 { Text("下面还有 \(below) 条").foregroundStyle(Theme.faint) }
                         Spacer(minLength: 0)
-                        if let current, !visibleCards.contains(current.id) {
+                        if let current, viewport.needsLocator(cardFrames[current.id]) {
                             Button {
                                 model.usage.locate(model, id: current.id)
                                 withAnimation(Motion.settle) { proxy.scrollTo(current.id, anchor: .center) }
@@ -153,11 +152,7 @@ struct WidgetLineList: View {
                                     }
                                 }
                                 .id(card.id)
-                                .onScrollVisibilityChange(threshold: 0.75) { visible in
-                                    if visible { visibleCards.insert(card.id); model.usage.cardVisible(model, id:card.id) }
-                                    else { visibleCards.remove(card.id); model.usage.visibleCards.remove(card.id) }
-                                }
-                                .onDisappear { visibleCards.remove(card.id); model.usage.visibleCards.remove(card.id); cardFrames[card.id] = nil }
+                                .onDisappear { cardFrames[card.id] = nil }
                                 // One after another, from the side the timeline slid in from.
                                 .modifier(StaggerIn(index: i, from: model.lastShift))
                             // Earlier time of today that may be this line's (suggested; nothing moves without 认领).
@@ -182,9 +177,18 @@ struct WidgetLineList: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CardViewport.self) { geometry in
                     CardViewport(bottom: geometry.contentOffset.y + geometry.containerSize.height,
-                                 height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap)
+                                 height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap,
+                                 visible: geometry.visibleRect, contentHeight: geometry.contentSize.height)
                 } action: { _, boundary in viewport = boundary }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
+                .onChange(of: Set(cardFrames.compactMap { id, frame in
+                    (viewport.visibleFraction(of: frame) ?? 0) >= 0.75 ? id : nil
+                }), initial: true) { _, visible in
+                    guard off == 0 else { return }
+                    let entered = visible.subtracting(model.usage.visibleCards)
+                    model.usage.visibleCards = visible
+                    for id in entered { model.usage.cardVisible(model, id: id) }
+                }
                 .modifier(FadesOverflow())
                 // Natural height, growing into all the free space above the bottom group; scrolls only when the
                 // window can't fit every card. In a short window it gives way last.

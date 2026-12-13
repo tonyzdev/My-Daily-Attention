@@ -14,8 +14,9 @@ struct DecisionBar: View {
         HStack(spacing: Space.s2) {
             if let b = blocks.first {
                 PlanChoice(model: model, block: b, now: snap.now)
-            } else if let todo = snap.todos.first(where: { snap.briefs[$0.sphereId ?? ""]?.waiting.isEmpty != false }) {
-                Text("待办").foregroundStyle(Theme.dim)
+            } else if let todo = snap.todos.first(where: { !$0.isDeferred && snap.briefs[$0.sphereId ?? ""]?.waiting.isEmpty != false }) {
+                Text(todo.awaitingReplan ? (model.aiPaused ? "AI 已暂停" : "待 AI 排程") : todo.hintByUser ? "暂未排入" : "待办")
+                    .foregroundStyle(Theme.dim).fixedSize()
                 Text(todo.text).widgetContent().lineLimit(1).widgetHelp(todo.text)
                 Spacer(minLength: 0)
                 Button("完成") { model.completeStep(todo.id, text: todo.text) }.buttonStyle(MiniButton(color: Theme.ink))

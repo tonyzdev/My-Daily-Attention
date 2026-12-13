@@ -18,11 +18,11 @@ extension TodayReader {
         let work = t.runs.filter { isWork($0.sphereId) }
         let spheres = allSpheres.filter { $0.status != .archived }
         let steps = try Row.fetchAll(db, sql: """
-            SELECT id, sphere_id, text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
+            SELECT id, sphere_id, text, when_hint, hint_by FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NOT NULL ORDER BY created_at
             """)
         var nextStep: [String: String] = [:]
         var nextStepID: [String: String] = [:]
-        for r in steps { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
+        for r in steps where (r["hint_by"] as String?) != "user" || !TodoTiming.deferred(r["when_hint"]) { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
 
         // Steps ticked off on this day.
         var doneBySphere: [String: [DoneStep]] = [:]
@@ -78,9 +78,11 @@ extension TodayReader {
         let nowU = t.now.unix, plan = t.plan, color = t.color
         let names = Dictionary(uniqueKeysWithValues: t.allSpheres.map { ($0.id, $0.name) })
         // Every open to-do (lines archived or finished left out), with its block in this period if it has one.
+        let lastAttempt = try Replan.lastAttempt(db)
+        let running = try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='replan' AND status IN ('queued','running'))") == true
         let blockFor = Dictionary(plan.filter { $0.nextStepID != nil && $0.end.unix > nowU }.map { ($0.nextStepID!, $0) }, uniquingKeysWith: { a, _ in a })
         return try Row.fetchAll(db, sql: """
-            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
+            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by, n.hint_at FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
             WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
             ORDER BY n.created_at
             """).map { r in
@@ -88,7 +90,9 @@ extension TodayReader {
             let b = blockFor[r["id"]]
             return TodoItem(id: r["id"], text: r["text"], sphereId: sid, sphereName: sid.flatMap { names[$0] }, colorToken: sid.flatMap { color[$0] },
                             createdAt: Date(timeIntervalSince1970: r["created_at"]), scheduledStart: b?.start, scheduledEnd: b?.end,
-                            suggested: b?.suggested ?? false, reason: b?.reason, whenHint: r["when_hint"], hintByUser: (r["hint_by"] as String?) == "user")
+                            suggested: b?.suggested ?? false, reason: b?.reason, whenHint: r["when_hint"], hintByUser: (r["hint_by"] as String?) == "user",
+                            awaitingReplan: (r["hint_by"] as String?) == "user" && !TodoTiming.deferred(r["when_hint"]) &&
+                                (r["hint_at"] as Double?).map { $0 > lastAttempt || (running && $0 >= lastAttempt-300) } == true)
         }
     }
 }

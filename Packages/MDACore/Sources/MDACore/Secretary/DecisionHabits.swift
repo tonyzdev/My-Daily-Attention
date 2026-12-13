@@ -131,8 +131,8 @@ public struct DecisionHabits: Sendable, Equatable {
           AND coalesce(c.at,b.end_at) BETWEEN ? AND ?
         ORDER BY moment DESC
         """, arguments: [now.unix - 72 * 3600, now.unix])
-    guard !rows.isEmpty else { return [] }
-    var blocked = Set<String>()
+    var blocked = try TodoTiming.deferredIDs(db)
+    guard !rows.isEmpty else { return blocked }
     // Several revisions can contain the same slot. They are not separate
     // attempts. Count only suggestions surviving plan resolution.
     let effective = Set(

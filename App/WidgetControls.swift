@@ -39,11 +39,25 @@ struct RetimeButton: View {
     var body: some View {
         Button("改时间") { open = true }.buttonStyle(MiniButton(color: Theme.dim))
             .popover(isPresented: $open, arrowEdge: .bottom) {
-                HStack(spacing: Space.s2) {
-                    TextField("什么时候做？", text: $text).textFieldStyle(.roundedBorder).frame(width: 180)
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    TextField("例如：今天下午三点", text: $text)
+                        .textFieldStyle(.roundedBorder)
                         .onSubmit { send() }
-                    Button("好", action: send).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Text(TodoTiming.deferred(text)
+                         ? "保留在待办中，改时间后再安排。"
+                         : "交给 AI 结合今天的空档安排，排不下时保留待办。")
+                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        if !TodoTiming.deferred(text) {
+                            Button("暂不安排") { text = "暂不安排"; send() }.buttonStyle(.plain)
+                        }
+                        Spacer()
+                        Button(TodoTiming.deferred(text) ? "确认暂缓" : "交给 AI 排程", action: send)
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
+                .frame(width: 254)
                 .padding(Space.s3).themedPopover()
             }
     }
