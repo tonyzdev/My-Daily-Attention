@@ -175,7 +175,7 @@ struct SphereCardView: View {
                     }
                     .onEnded { value in
                         if let id = target(at: value.location) {
-                            model.lineOrder.move(card.id, to: id)
+                            model.moveCard(card.id,to:id,drag:true)
                         }
                     }
             )
@@ -186,12 +186,14 @@ struct SphereCardView: View {
     @ViewBuilder private var cardActions: some View {
         if isToday {
             Button(model.lineOrder.pinned.contains(card.id) ? "取消置顶" : "置顶") {
+                let before=model.lineOrder
                 model.lineOrder.togglePin(card.id)
+                if before != model.lineOrder { model.countUsage(model.lineOrder.pinned.contains(card.id) ? .pin : .unpin) }
             }
             let ids = model.lineOrder.displayed
             if let i = ids.firstIndex(of: card.id) {
-                if i > 0 { Button("上移") { model.lineOrder.move(card.id, to: ids[i - 1]) } }
-                if i + 1 < ids.count { Button("下移") { model.lineOrder.move(card.id, to: ids[i + 1]) } }
+                if i > 0 { Button("上移") { model.moveCard(card.id,to:ids[i - 1],drag:false) } }
+                if i + 1 < ids.count { Button("下移") { model.moveCard(card.id,to:ids[i + 1],drag:false) } }
             }
         }
         if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }

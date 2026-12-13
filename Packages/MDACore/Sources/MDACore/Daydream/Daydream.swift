@@ -283,6 +283,7 @@ public enum Daydream {
 
     public static func markShown(_ db: AppDatabase, reportID: String, at: Date = Date()) throws {
         try db.writer.write { db in
+            try DecisionHabits.publishDraft(db,reportID:reportID,now:at)
             try db.execute(sql: "UPDATE daydream_reports SET shown_at = coalesce(shown_at, ?) WHERE id = ?", arguments: [at.unix, reportID])
         }
     }

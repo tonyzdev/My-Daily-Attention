@@ -123,6 +123,7 @@ private struct DashboardActions: View {
                 DashboardLink(title: "添加剪贴板内容", icon: "doc.on.clipboard") {
                     Task { await model.pasteFromPasteboard(); feedback = model.inboxError ?? "已添加剪贴板内容" }
                 }
+                DashboardLink(title: "使用回顾", icon: "chart.bar") { model.usage.show(model) }
                 DashboardLink(title: "晨报与日梦", icon: "moon.stars") { navigation.push(.dream) }
                 DashboardLink(title: model.projects.hint == nil ? "项目记忆与 Agent" : "有新动态 · 查看项目",
                               icon: "rectangle.stack") { model.projects.show(model) }

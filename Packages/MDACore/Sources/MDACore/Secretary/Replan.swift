@@ -7,7 +7,7 @@ import GRDB
 /// is one plan derivation over [now, expected sleep), so the past plan stays for "计划 vs 实际".
 public struct Replan: LLMTask {
     public static let name = "Replan"
-    public static let promptVersion = "replan.v4"
+    public static let promptVersion = "replan.v5"
     public static let tier = LLMTier.fast
 
     public struct StepRef: Codable, Sendable {
@@ -141,9 +141,10 @@ public struct Replan: LLMTask {
         // Woke up, been here 10 min, and nothing planned (nor tried) for the rest of the period.
         let morning: Bool
         if try WakingPeriods.mode(db) == .adaptive {
-            guard n + 900 < p.upper.unix else { return nil }
+            guard n + 900 < p.upper.unix, try !DecisionHabits.pendingReport(db,now:now),
+                  try DecisionHabits.readyToPresent(db,now:now) else { return nil }
             let present = try DeskRhythm.recentPresence(db,now:now,hours:24)
-            let used = present.reduce(0.0) { $0 + max(0,$1.1-max($1.0,p.start.unix)) }
+            let used = DecisionHabits.used(present,since:p.start.unix)
             let continued = present.contains { $0.0 < p.start.unix && $0.1 >= p.start.unix - 1800 } && n-p.start.unix < 3*3600
             morning = !continued && used >= 600 && used < 3*3600 && last < p.start.unix && n-last >= minGap
         } else { morning = n - p.start.unix >= 600 && n - p.start.unix < 3 * 3600 && last < p.start.unix }
@@ -187,6 +188,7 @@ public struct Replan: LLMTask {
     @discardableResult
     public static func suggest(_ db: Database, stepID: String, sphereID: String?, title: String, start: Date, end: Date,
                                reason: String, version: String, callID: String?, now: Date) throws -> Bool {
+        guard try !DecisionHabits.cooldowns(db,now:now).contains(stepID) else {return false}
         let a = start.unix, e = end.unix, len = e - a
         guard len <= 4 * 3600 else { return false }
         let state = try SecretaryState.compute(db, now: now)
@@ -255,6 +257,7 @@ public struct Replan: LLMTask {
         let rules = PlanCheck.Rules(t0: t0, windowStart: from, windowEnd: max(end, from), maxFocusBlock: Double(baseline) * 60,
                                     maxDeep: max(0, FocusBaseline.maxDeepPerDay - deepDone))
         let spheres = try Sphere.fetchAll(db, sql: "SELECT * FROM spheres WHERE status = 'active' AND id NOT IN (SELECT sphere_id FROM project_briefs WHERE waiting <> '') ORDER BY slot")
+        let cooldowns = try DecisionHabits.cooldowns(db,now:now)
         let stepRows = try Row.fetchAll(db, sql: """
             SELECT id, sphere_id, text, estimate_min, when_hint, hint_by FROM next_steps
             WHERE done_at IS NULL AND dropped_at IS NULL
@@ -266,7 +269,7 @@ public struct Replan: LLMTask {
                   AND (next_steps.hint_by IS NOT 'user' OR coalesce(next_steps.hint_at,0)<=c.at)
               )
             ORDER BY created_at
-            """, arguments: [state.period.start.unix])
+            """, arguments: [state.period.start.unix]).filter { !cooldowns.contains($0["id"] as String) }
         let activeIDs = Set(spheres.map(\.id))
         let lines = spheres.map { s in
             LineRef(id: s.id, name: s.name, open_steps: stepRows.filter { ($0["sphere_id"] as String?) == s.id }.map {
@@ -286,10 +289,12 @@ public struct Replan: LLMTask {
             "\(PlanCheck.hhmm(b.start.unix - t0))–\(PlanCheck.hhmm(b.end.unix - t0)) \(b.title ?? "")" + (b.isFocus ? "（专注）" : "")
                 + (b.nextStepID.map { "（待办 \($0)）" } ?? "")
         }
+        var context = state
+        context.todos.removeAll { cooldowns.contains($0.id) }
         let input = Input(now: BeijingTime.iso(now), date: BeijingTime.fmt(now, "yyyy-MM-dd"), window: rules.windowText, focusMaxMin: baseline,
                           deepLeftMin: Int(rules.maxDeep / 60), reason: reason, lines: lines, todos: todos,
                           fixedBlocks: fixedBlocks.map(line), currentPlan: current.map(line),
-                          secretary: try ([state.promptBlock(.full)] + ProjectBrief.context(db)).joined(separator: "\n"), problems: [], previousAttempt: nil)
+                          secretary: try ([context.promptBlock(.full), DecisionHabits.read(db,now:now).explanation] + ProjectBrief.context(db)).joined(separator: "\n"), problems: [], previousAttempt: nil)
         return Prepared(input: input, rules: rules, active: activeIDs, steps: Set(stepRows.map { $0["id"] as String }),
                         fixed: fixed, period: state.period)
     }
@@ -349,6 +354,8 @@ public struct Replan: LLMTask {
     /// Replace only suggestions. Explicitly accepted blocks remain pinned by the reader.
     static func write(_ db: Database, blocks: [Block], prepared p: Prepared, callID: String?, reason: String, now: Date) throws -> Int {
         let t0 = p.rules.t0
+        let cooldowns = try DecisionHabits.cooldowns(db,now:now)
+        let blocks=blocks.filter { !cooldowns.contains($0.next_step_id ?? "") }
         guard !blocks.isEmpty else {
             // The model had nothing to plan: the old plan stands (and the attempt didn't fail).
             try Derivation(kind: "plan_attempt", producer: .aiQuick, promptVersion: promptVersion, llmCallId: callID, createdAt: now, note: emptyNote + reason).insert(db)

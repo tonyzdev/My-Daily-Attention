@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         AppModel.shared.stopServicesForQuit()
+        AppModel.shared.usage.flush()
         Thread.sleep(forTimeInterval: 0.3)   // let the last segment write land
     }
 
@@ -76,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if args.contains("--selftest") { await SelfTest.run(widget: widget, status: status) }
             if args.contains("--selftest-m2") { await SelfTest.runM2(widget: widget, model: model) }
             if args.contains("--daydream-now") { await model.daydreamNow() }
+            if args.contains("--demo-usage"), model.isDemo { model.usage.show(model) }
             if args.contains("--demo-projects"), model.isDemo { model.projects.seedDemo(model); model.projects.show(model) }
             if args.contains("--open-subtitles") { self.subtitles.show() }
             if args.contains("--open-appearance") { self.appearance.show() }
@@ -137,6 +139,7 @@ final class AppModel {
     private let refreshCoordinator = RefreshCoordinator()
     private let browser = TimelineBrowser()
 
+    let usage = UsageReview()
     let projects = ProjectDesk()
     var snapshot: TodaySnapshot?
     private static let orderKey = "widget.workLineOrder.v1"
@@ -165,7 +168,7 @@ final class AppModel {
     private var recorder: ActivityRecorder?
     /// User switch "暂停记录" (persisted).
     var recordingPaused = ud.object(forKey: "record.paused") as? Bool ?? false {
-        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); if recordingPaused { projects.pause() } }
+        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); if recordingPaused { projects.pause(); usage.resetSession() } }
     }
     var permAccessibility = false
     var permAutomation: PermissionStatus = .unchecked
@@ -407,7 +410,8 @@ final class AppModel {
         let (run, rep, period) = (try? await core.db.writer.read { db in
             let report = try Daydream.latestReport(db)
             let period = report != nil && report?.shownAt == nil ? try TodayReader.period(db, for: t, now: t) : nil
-            return (try Daydream.latestRun(db), report, period)
+            let allowed = period != nil ? try DecisionHabits.readyToPresent(db,now:t) : false
+            return (try Daydream.latestRun(db), report, allowed ? period : nil)
         }) ?? (nil, nil, nil)
         if run != daydream {
             if let r = run, r.status != daydream?.status || r.step != daydream?.step {
@@ -432,11 +436,13 @@ final class AppModel {
         let time = now()
         do {
             try core.db.writer.write { try PlanAcks.choose($0, blockID: block.id, accept: accept, at: time) }
+            countUsage(accept ? .accept : (block.suggested ? .skip : .cancel))
             if !accept {
                 offerUndo("已移除「\(block.title ?? "安排")」", at: .card(index: 0, color: "s1")) { [weak self] in
                     guard let self else { return }
                     do {
                         try core.db.writer.write { try PlanAcks.restore($0, blockID: block.id, wasSuggestion: block.suggested, at: time) }
+                        self.countUsage(.restore)
                         Task { await self.refresh() }
                     } catch { self.inboxError = error.localizedDescription }
                 }
@@ -448,8 +454,10 @@ final class AppModel {
 
     func markReportShown() {
         guard let core, let id = report?.id, report?.shownAt == nil else { return }
-        try? Daydream.markShown(core.db, reportID: id)
-        Task { await refreshDaydream() }
+        do {
+            try Daydream.markShown(core.db, reportID: id,at:now())
+            Task { await refresh() }
+        } catch { daydreamError = error.localizedDescription }
     }
 
     func answerQuestion(_ q: String, _ a: String) {
@@ -575,6 +583,7 @@ final class AppModel {
     }
 
     private func startSession() async {
+        usage.load(demo:isDemo)
         do {
             await deepseekKey.perform(.refresh)
             let session = try await AppStartup.makeCore(

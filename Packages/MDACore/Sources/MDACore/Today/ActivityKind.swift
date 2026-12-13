@@ -86,6 +86,8 @@ enum ActivityKinds {
         ORDER BY captured_at
         """, arguments: [from, to])
     var screenIndex = 0
+    var context = ProjectVocabulary()
+    var trained: ProjectVocabulary?
     let cursor = try Row.fetchCursor(
       db,
       sql: """
@@ -111,7 +113,10 @@ enum ActivityKinds {
         continue
       }
       var start = r.start
-      func append(_ end: Double, kind: ActivityKind, project: String? = nil, local: Bool = false) {
+      func append(
+        _ end: Double, kind: ActivityKind, project: String? = nil, local: Bool = false,
+        inferred: Bool = false
+      ) {
         guard end > start else { return }
         var part = r
         part.start = start
@@ -120,14 +125,16 @@ enum ActivityKinds {
         part.isSwitch = start == r.start && r.isSwitch
         if let project {
           part.sphereId = project
-          part.label = "飞书同名会话"
+          if !inferred { part.label = "飞书同名会话" }
         }
         if local {
           part.sphereId = nil
           part.isSwitch = false
           part.label = kind == .upkeep ? "桌面组件" : "无可见前台窗口"
         }
-        let origin = local ? "local_window" : project == nil ? source : "lark_chat"
+        let origin =
+          inferred
+          ? "codex_semantic" : local ? "local_window" : project == nil ? source : "lark_chat"
         if let (last, previous) = result.last, last.id == part.id, last.end == start,
           previous == origin, last.activityKind == kind, last.sphereId == part.sphereId
         {
@@ -144,7 +151,35 @@ enum ActivityKinds {
           let bundle: String = segment["app_bundle_id"]
           let blocked = source == "private_app" || excluded.contains(segment["app_name"] ?? "")
           var title: String = segment["window_title"] ?? ""
-          if bundle == WindowSnapshot.desktopBundle
+          var inferredID: String?
+          if !blocked && bundle == CodexWorkspace.bundle && !title.isEmpty {
+            if base == .project, let id = r.sphereId {
+              context.observe(title: title, line: id, start: start, end: min(end, r.end))
+            } else if base == .unknown, let label = r.label, min(end, r.end) - start >= 8,
+              context.hasContext(title: title, at: start)
+            {
+              if trained == nil {
+                trained = try ProjectVocabulary.history(db, before: from, spheres: spheres)
+              }
+              if let trained {
+                let texts = try String.fetchAll(
+                  db,
+                  sql: """
+                    SELECT ocr_text FROM screenshots WHERE captured_at>=? AND captured_at<?
+                    AND app_bundle_id=? AND window_title=? AND ocr_text IS NOT NULL ORDER BY captured_at LIMIT 3
+                    """, arguments: [start, min(end, r.end), bundle, title])
+                let body = texts.flatMap { OCRLayout.decode($0) }.filter {
+                  $0.title == OCRLayout.main
+                }
+                .flatMap(\.lines).joined(separator: " ")
+                inferredID = context.infer(
+                  title: title, label: label, at: start, using: trained, body: body)
+              }
+            }
+          }
+          if let inferredID {
+            append(min(end, r.end), kind: .project, project: inferredID, inferred: true)
+          } else if bundle == WindowSnapshot.desktopBundle
             || (bundle == "com.example.MyDailyAttention" && title == "桌面组件")
           {
             append(

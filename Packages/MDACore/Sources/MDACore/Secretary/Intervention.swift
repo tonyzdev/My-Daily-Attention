@@ -40,7 +40,7 @@ public enum Intervention {
         public let reason: String
     }
 
-    public static func observe(_ db: Database, events: [AgentActivity], bindings: [String:String], snap: TodaySnapshot) throws -> Hint? {
+    public static func observe(_ db: Database, events: [AgentActivity], bindings: [String:String], snap: TodaySnapshot, quieter: Bool = false) throws -> Hint? {
         let now = snap.now
         var candidates: [(String, AgentActivity)] = []
         for event in events {
@@ -56,6 +56,8 @@ public enum Intervention {
             }
         }
         guard !candidates.isEmpty else { return nil }
+        if try WakingPeriods.mode(db) == .adaptive,
+           try !DecisionHabits.settled(db,now:now,minutes:3) { return nil }
         let moment = Moment(state: try SecretaryState.compute(db, now: now), snap: snap)
         let last = try Double.fetchOne(db, sql: "SELECT max(shown) FROM agent_notices") ?? 0
         var best: Hint?
@@ -67,7 +69,8 @@ public enum Intervention {
             if let snooze, snooze > now.unix { continue }
             let shown: Double? = row?["shown"]
             let visible = shown.map { now.unix - $0 < 240 && snooze == nil } ?? false
-            if !visible && (now.unix - last < 900 || (shown != nil && snooze == nil)) { continue }
+            let interval:Double = quieter && event.phase != .decision && snooze == nil ? 2700 : 900
+            if !visible && (now.unix - last < interval || (shown != nil && snooze == nil)) { continue }
             let waiting = snap.briefs[sphere]?.waiting.isEmpty == false
             var rank = moment.priority(event.phase, sphere: sphere, waiting: waiting || snooze != nil)
             guard rank > 0 else { continue }

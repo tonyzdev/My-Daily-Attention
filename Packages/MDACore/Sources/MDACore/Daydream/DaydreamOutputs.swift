@@ -61,6 +61,7 @@ public struct PlanStepOutput: Codable, Sendable {
     public var trace: String
     /// The date the plan's clock times count from (the next waking period's wake date). Optional: older runs.
     public var planDay: String? = nil
+    public var awaitingPresentation: Bool? = nil
 }
 
 public struct MorningReport: Codable, Sendable, Equatable {

@@ -25,6 +25,7 @@ final class SubtitleController {
         }
         NSApp.activate()
         panel?.makeKeyAndOrderFront(nil)
+        model.countUsage(.subtitles)
         SelfTest.log("subtitle_window shown window=\(panel?.windowNumber ?? -1)")
     }
     var windowNumber: Int? { panel?.isVisible == true ? panel?.windowNumber : nil }
@@ -100,6 +101,7 @@ struct SubtitleView: View {
                                         guard let core = model.core else { return }
                                         do {
                                             try core.db.writer.write { try AttentionRules.setPrivate($0, app: app, excluded: !r.excluded) }
+                                            model.countUsage(r.excluded ? .includeApp : .excludeApp)
                                             Task { await model.refresh(); await load() }
                                         } catch { editError = error.localizedDescription }
                                     }
@@ -124,6 +126,7 @@ struct SubtitleView: View {
     func sourceLabel(_ source: String?) -> String {
         switch source {
         case "lark_chat": "（飞书同名会话）"
+        case "codex_semantic": "（会话内容推测）"
         case "codex_workspace": "（Codex 工作区）"
         case "user": "（手动修正）"
         case "private_app": "（应用规则）"
@@ -139,6 +142,7 @@ struct SubtitleView: View {
         let time = model.now()
         do {
             try core.db.writer.write { try AttentionRules.correct($0, start: row.start, end: row.end, sphereID: sphere, now: time) }
+            model.countUsage(.editSubtitle)
             Task { await model.refresh(); await load() }
         } catch { editError = error.localizedDescription }
     }
