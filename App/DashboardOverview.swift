@@ -14,7 +14,8 @@ extension AppModel {
     }
 
     var aiIssue: String? {
-        if let customDefault { return customDefault.credential.flatMap { try? LocalCredential.connection($0,customDefault.baseURL).read() } == nil && customDefault.credential != nil ? "请检查自定义连接密钥" : nil }
+        if let connectionIssue { return connectionIssue }
+        if customDefault != nil { return nil }
         if backend == .deepseek {
             if deepseekKey.status == .failed { return "DeepSeek 密钥读取失败" }
             return deepseekHasKey ? nil : "未设置 DeepSeek 密钥"

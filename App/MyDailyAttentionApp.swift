@@ -315,17 +315,19 @@ final class AppModel {
         didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); browser.resetBoundary(); Task { await refresh() } } }
     }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
+    var connectionIssue: String?
+    func checkConnectionKeys() {
+        let inUse = Set(modelRoutes.overrides.values).union([modelRoutes.primary].compactMap { $0 })
+        let missing = modelRoutes.connections.first { profile in
+            guard inUse.contains(profile.id), let id = profile.credential else { return false }
+            return (try? LocalCredential.connection(id, profile.baseURL).read()) == nil
+        }
+        connectionIssue = missing.map { "请检查「\($0.title)」的密钥" }
+    }
     var modelRoutes = ModelRoutes()
     var customDefault: ModelConnection? { modelRoutes.connections.first { $0.id == modelRoutes.primary } }
     var usingCodex: Bool { modelRoutes.primary == nil && backend == .codex }
-    var backend = BackendChoice.codex {
-        didSet {
-            guard oldValue != backend, let core else { return }
-            let c = backend
-            refreshCodexHealth()
-            Task { try? await core.setBackend(c); await refreshCounts() }
-        }
-    }
+    var backend = BackendChoice.codex
     @ObservationIgnored private var healthTask: Task<Void, Never>?
 
     func refreshCodexHealth() {
@@ -619,6 +621,7 @@ final class AppModel {
         deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
         let g = BackendGate(st)
         do { modelRoutes = try ModelRoutes.load(st) } catch { lastError = "模型连接读取失败，AI 请求已暂停" }
+        checkConnectionKeys()
         self.backend = g.choice
         dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
     }

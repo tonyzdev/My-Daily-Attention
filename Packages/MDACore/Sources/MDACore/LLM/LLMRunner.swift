@@ -44,7 +44,7 @@ public struct LLMRunner: Sendable {
     }
 
     func usesLocalPages<T: LLMTask>(_ task: T.Type) -> Bool {
-        if case .run(let client, _) = route(tier: T.tier, task: T.name) { return !client.supportsWebSearch }
+        if case .run(let client, _) = route(tier: T.tier, task: T.name) { return client.name != backend.name || !client.supportsWebSearch }
         return true
     }
 
@@ -95,10 +95,13 @@ public struct LLMRunner: Sendable {
         let search = task.needsWebSearch(for: input)
         let inputJSON = try JSON.string(input)
         var feedback: String?
-        var lastBackend: String?
+        var selected: Route?
         for _ in 0..<4 {
             let (be, model): (any LLMBackend, ModelConfig)
-            switch route(tier: T.tier, task: T.name, forcePrimary: forcePrimary) {
+            // Never send a retry, or the contents of an earlier reply, to another connection.
+            let current = selected ?? route(tier: T.tier, task: T.name, forcePrimary: forcePrimary)
+            selected = current
+            switch current {
             case .wait(let b, let until): throw LLMError.waiting(backend: b, until: until)
             case .run(let b, let m): (be, model) = (b, m)
             }
@@ -106,8 +109,6 @@ public struct LLMRunner: Sendable {
             if (!images.isEmpty && !be.supportsImages(model: model.model)) || (search && !be.supportsWebSearch) {
                 throw LLMError.backendUnavailable("\(be.name) can't take images or read links (\(T.name))")
             }
-            if let lastBackend, lastBackend != be.name { throw LLMError.backendUnavailable("模型配置已切换，请重试") }
-            lastBackend = be.name
             let callID = IDs.new()
             let fullPrompt = feedback.map { prompt + "\n\n【上一次输出不符合要求】\n\($0)\n请重新输出完整的 JSON，严格符合 schema。" } ?? prompt
             let req = LLMRequest(callID: callID, prompt: fullPrompt, schemaJSON: Data(T.outputSchema.utf8), model: model,
@@ -136,10 +137,10 @@ public struct LLMRunner: Sendable {
             guard let failure else { return Result(output: decoded!, callID: callID) }
             switch failure {
             case LLMError.quotaExhausted(let b, let resetAt):
-                // Pause it (persisted) and route again: the fallback takes text tasks, otherwise this waits.
+                // Wait for this provider. A model switch will wake queued jobs.
                 try gate.pause(b, until: resetAt)
                 if forcePrimary { throw failure }
-                continue
+                throw LLMError.waiting(backend: b, until: resetAt)
             case LLMError.schemaMismatch(let p) where feedback == nil && !be.enforcesSchema:
                 feedback = p; continue
             case LLMError.decodeFailed(let p) where feedback == nil && !be.enforcesSchema:

@@ -228,13 +228,26 @@ public struct SubtitleAttributionJob: JobHandler {
                   let id = activity.codex_sphere_id, valid.contains(id) else { return nil }
             return id
         }
+        // Honor the same two-minute boundary as the prompt even if a model
+        // merged an absence with activity. Keep short interruptions eligible
+        // for smoothing and leave old unstructured records unchanged.
+        func presenceOverride(_ index: Int, _ kind: String) -> String? {
+            let line = lines[index]
+            switch line.record?.type {
+            case "away" where line.end - line.start >= 120: return "away"
+            case "activity", "rapid_switching": return kind == "away" ? "unclear" : nil
+            default: return nil
+            }
+        }
         var result: [SubtitleAttribution.Run] = []
         for original in runs {
             var first = original.first_line
             while first <= original.last_line {
                 let id = workspace(first)
                 var last = first
-                while last < original.last_line && workspace(last + 1) == id { last += 1 }
+                let override = presenceOverride(first, original.kind)
+                while last < original.last_line && workspace(last + 1) == id
+                    && presenceOverride(last + 1, original.kind) == override { last += 1 }
                 var part = original
                 part.first_line = first
                 part.last_line = last
@@ -244,6 +257,12 @@ public struct SubtitleAttributionJob: JobHandler {
                     part.sphere_id = id
                     part.kind = "work"
                     part.proposed_sphere_name = nil
+                } else if let override {
+                    part.kind = override
+                    part.sphere_id = nil
+                    part.proposed_sphere_name = nil
+                    part.is_switch = false
+                    part.label = override == "away" ? "away" : "在场，归属待确认"
                 }
                 result.append(part)
                 first = last + 1
