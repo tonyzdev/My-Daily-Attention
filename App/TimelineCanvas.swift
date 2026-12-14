@@ -178,18 +178,13 @@ struct TimelineCanvas: View {
                     lane.stroke(stripes, with: .color(style.awayStripe), lineWidth: 2.5)
                     continue
                 }
-                let color: Color, left: Double, right: Double
-                switch span.tone {
-                case .line(let id): (color, left, right) = (cardColors[id] ?? style.dim, 0.56, 1)
-                case .otherLine: (color, left, right) = (style.dim, 0.55, 0.85)
-                case .communication: (color, left, right) = (style.dim, 0.34, 0.76)
-                case .upkeep: (color, left, right) = (style.dim, 0.66, 0.66)
-                case .leisure: (color, left, right) = (style.dim, 0.95, 0.45)
-                case .unknown: (color, left, right) = (style.dim, 0.25, 0.25)
-                case .away: continue
+                let color: Color
+                if case .line(let id) = span.tone {
+                    color = cardColors[id] ?? style.dim
+                } else {
+                    color = style.dim
                 }
-                lane.fill(path, with: .linearGradient(Gradient(colors: [color.opacity(left),color.opacity(right)]),
-                          startPoint: CGPoint(x:rect.minX,y:top), endPoint: CGPoint(x:rect.maxX,y:top)))
+                lane.fill(path, with: .color(color.opacity(span.opacity)))
                 if span.corrected && rect.height >= 2 {
                     lane.stroke(Path(rect.insetBy(dx: 0.5, dy: 0.5)), with: .color(style.ink.opacity(0.7)), lineWidth: 1)
                 }
