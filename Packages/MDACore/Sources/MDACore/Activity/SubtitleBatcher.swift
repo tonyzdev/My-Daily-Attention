@@ -49,7 +49,7 @@ public enum SubtitleBatcher {
     static func groups(_ segs: [SegmentRow]) -> [[SegmentRow]] {
         var groups: [[SegmentRow]] = []
         for s in segs.sorted(by: { $0.start_at < $1.start_at }) {
-            if let last = groups.last?.last, last.mergeKey == s.mergeKey, s.start_at - last.end_at < 5 {
+            if let last = groups.last?.last, s.event != "window_change", last.mergeKey == s.mergeKey, s.start_at - last.end_at < 5 {
                 groups[groups.count - 1].append(s)
             } else {
                 groups.append([s])
@@ -60,7 +60,7 @@ public enum SubtitleBatcher {
             var folded: [[SegmentRow]] = []
             for g in groups {
                 let short = g.last!.end_at - g.first!.start_at < 10 && !g[0].isAway
-                if short, g[0].codexSphere == nil, let prev = folded.last, prev.count > 0, prev.last!.end_at - prev.first!.start_at < 60,
+                if short, g[0].event != "window_change", g[0].codexSphere == nil, let prev = folded.last, prev.count > 0, prev.last!.end_at - prev.first!.start_at < 60,
                    prev.allSatisfy({ !$0.isAway && $0.codexSphere == nil }) {
                     folded[folded.count - 1] += g
                 } else { folded.append(g) }

@@ -49,10 +49,10 @@ extension TodayReader {
     }
 
     static func activity(_ db: Database, period p: DayPeriod, now: Date, allSpheres: [Sphere],
-                         cache: RuleAttribution.Cache? = nil) throws -> (resolved: [(RunRow, String)], claims: Set<String>) {
+                         cache: RuleAttribution.Cache? = nil, includeDaydream:Bool = true) throws -> (resolved: [(RunRow, String)], claims: Set<String>) {
         let d0 = p.start, d1 = p.upper, nowU = now.unix
         // Actual: resolve overlapping attribution derivations, clip to [dayStart, now].
-        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix))
+        let (derivs, storedRuns) = try storedResolved(db, from: d0.unix, to: min(nowU, d1.unix),includeDaydream:includeDaydream)
         var resolved = storedRuns
         // Live tail after the last AI/daydream batch: rough rule attribution from raw segments (not stored).
         let tailFrom = max(d0.unix, derivs.filter { $0.producer != "rule" && $0.producer != "user" && !$0.coversRunsOnly }.map(\.scopeEnd).max() ?? d0.unix)

@@ -19,6 +19,8 @@ public struct ActivitySample: Sendable, Equatable {
     public var keys: Int = 0
     /// Claude Code session's folder name ("a-share-quant"), from the desktop app's session list.
     public var workspace: String?
+    /// Ephemeral, only used to notice same-title foreground window changes.
+    public var windowID: UInt32?
     public init(at: Date, bundleID: String?, appName: String?, windowTitle: String? = nil, url: String? = nil,
                 tabTitle: String? = nil, idleSeconds: Double = 0, locked: Bool = false, fullScreen: Bool = false,
                 mouse: [Double]? = nil, mediaPlaying: Bool = false) {
@@ -109,7 +111,9 @@ public struct ActivitySegmenter: Sendable {
         }
         // Two full-screen Codex windows can have exactly the same title.
         let switchedSpace = pendingEvent == "space_switch" && s.bundleID == CodexWorkspace.bundle && !s.locked && s.idleSeconds < Self.idleThreshold
-        if k != cur.key || switchedSpace {
+        let changedWindow = s.bundleID == CodexWorkspace.bundle && s.windowID != nil &&
+            cur.sample.windowID != nil && s.windowID != cur.sample.windowID
+        if k != cur.key || switchedSpace || changedWindow {
             var boundary = s.at
             var event: String
             switch (cur.key, k) {
@@ -126,6 +130,7 @@ public struct ActivitySegmenter: Sendable {
             var out: [SegmentDraft] = []
             if boundary.timeIntervalSince(cur.start) >= 0.5 { out.append(Self.draft(cur, end: boundary)) }
             if case .active = k, let p = pendingEvent, event != "return" { event = p }
+            if changedWindow && k == cur.key { event = "window_change" }
             open = Open(key: k, start: boundary, event: event, sample: s, watched: s.watching)
             pendingEvent = nil
             return out
@@ -133,6 +138,8 @@ public struct ActivitySegmenter: Sendable {
         // Same key: keep the latest sample's extras (fullscreen, mouse) and flush periodically.
         cur.sample.fullScreen = cur.sample.fullScreen || s.fullScreen
         cur.watched = cur.watched || s.watching
+        if let id=s.windowID {cur.sample.windowID=id}
+        cur.sample.mediaPlaying = s.mediaPlaying
         cur.sample.mouse = s.mouse
         cur.sample.tabTitle = s.tabTitle ?? cur.sample.tabTitle
         cur.sample.appName = s.appName ?? cur.sample.appName
@@ -156,7 +163,9 @@ public struct ActivitySegmenter: Sendable {
     static func draft(_ o: Open, end: Date) -> SegmentDraft {
         var extra: [String: String] = [:]
         if o.sample.fullScreen { extra["fullscreen"] = "1" }
-        if o.watched { extra["watching"] = "1" }
+        if o.watched || (o.sample.bundleID == ForegroundEvidence.wechat && o.sample.mediaPlaying) {
+            extra["watching"] = "1"
+        }
         if o.keys > 0 { extra["keys"] = "\(o.keys)" }
         if let m = o.sample.mouse, m.count == 2 { extra["mouse"] = "\(Int(m[0])),\(Int(m[1]))" }
         if let w = o.sample.workspace { extra["workspace"] = w }

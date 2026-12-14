@@ -16,6 +16,7 @@ public struct SubtitleLogRow: Sendable, Equatable, Identifiable {
     public var excluded: Bool = false
     public var activityKind: ActivityKind? = nil
     public var kindDetail: String? = nil
+    public var earlierEstimate: String? = nil
 }
 
 public enum SubtitleLog {
@@ -30,6 +31,11 @@ public enum SubtitleLog {
         let lines = try Daydream.dayLines(db, from: d0, to: to)
         let snap = try TodayReader.timeline(db, now: Date(timeIntervalSince1970: to - 1), period: period)
         let names = snap.lineNames
+        // Compare the two effective estimates, including the same local evidence
+        // on both sides. A live-tail heuristic is not a second AI judgement.
+        let earlier = snap.actual.contains(where:{$0.source == "daydream"})
+            ? try TodayReader.activity(db,period:period,now:Date(timeIntervalSince1970:to-1),allSpheres:snap.allSpheres,includeDaydream:false).resolved
+            : []
         let excluded = try AttentionRules.privateApps(db)
         return lines.map { l in
             let mid = (l.start + l.end) / 2
@@ -38,6 +44,12 @@ public enum SubtitleLog {
             var source = b?.source
             if let sphere = l.record?.activity?.codex_sphere_id, b?.sphereId == sphere,
                source != "user", source != "private_app", source != "claim" { source = "codex_workspace" }
+            var estimate: String?
+            if !away, source == "daydream", let b,
+               let prior=earlier.first(where:{$0.0.start <= mid && mid < $0.0.end}),
+               prior.1=="ai_quick",prior.0.sphereId != b.sphereId {
+                estimate=prior.0.sphereId.flatMap{names[$0]} ?? prior.0.activityKind?.label ?? "未归线"
+            }
             var detail: String?
             if b?.activityKind == .unknown, let bundle = l.record?.activity?.bundle_id {
                 if LarkNavigation.isLark(bundle) { detail = "飞书会话未确认" }
@@ -47,7 +59,7 @@ public enum SubtitleLog {
             return SubtitleLogRow(id: l.i, start: Date(timeIntervalSince1970: l.start), end: Date(timeIntervalSince1970: l.end),
                                   text: l.text, sphereName: away ? nil : b?.sphereId.flatMap { names[$0] },
                                   colorToken: away ? nil : b?.colorToken, isAway: away, source: source,
-                                  app: l.record?.activity?.app, excluded: excluded.contains(l.record?.activity?.app ?? ""), activityKind:b?.activityKind, kindDetail:detail)
+                                  app: l.record?.activity?.app, excluded: excluded.contains(l.record?.activity?.app ?? ""), activityKind:b?.activityKind, kindDetail:detail, earlierEstimate:estimate)
         }
     }
 }

@@ -153,6 +153,7 @@ private struct UsageWindow: View {
     let review: UsageReview
     @State private var confirmClear = false
     @State private var habits = ""
+    @State private var attribution: AttributionReview?
     typealias Event = UsageBook.Event
 
     var body: some View {
@@ -182,7 +183,27 @@ private struct UsageWindow: View {
                                 guard let core=model.core else {return}
                                 let now=model.now()
                                 habits=(try? await core.db.writer.read { try DecisionHabits.read($0,now:now).explanation }) ?? "等待数据"
+                                attribution=try? await core.db.writer.read { try AttributionReview.read($0,now:now) }
                             }
+                        Text("归类与人工修正 · 近 28 天").font(.title3.bold())
+                        if let attribution {
+                            if attribution.models.isEmpty {
+                                Text("暂无可对照的修正。右键字幕修正归属后，这里会对照修正前的归类记录。")
+                            } else {
+                                ForEach(attribution.models.keys.sorted(),id:\.self) { name in
+                                    if let sample=attribution.models[name] {
+                                        HStack {
+                                            Text(name)
+                                            Spacer()
+                                            Text("\(sample.count) 条 · 不同 \(Int(sample.different.rounded())) / \(Int(sample.seconds.rounded())) 秒")
+                                                .monospacedDigit()
+                                        }
+                                    }
+                                }
+                                Text("只比较曾手动修正的区间与当时最近的模型归属，排除撤销和重叠。未修正时段不计入，无法由此推算整体准确率。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {Text("等待本地归类记录")}
                         Text("下一步值得验证什么").font(.title3.bold())
                         Text(review.enabled || recent.activeDays > 0 ? recent.nextCheck : "打开上方开关后开始统计。不会回填之前的使用记录。").fixedSize(horizontal: false, vertical: true)
                         HStack {

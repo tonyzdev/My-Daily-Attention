@@ -604,10 +604,11 @@ public enum TodayReader {
 
     /// Stored attribution for [from, to): derivations in effect (undone line claims left out) and the
     /// resolved runs clipped to the range, with their producer.
-    public static func storedResolved(_ db: Database, from: Double, to: Double) throws -> ([DerivRow], [(RunRow, String)]) {
+    public static func storedResolved(_ db: Database, from: Double, to: Double, includeDaydream:Bool = true) throws -> ([DerivRow], [(RunRow, String)]) {
         let derivs = try Row.fetchAll(db, sql: """
             SELECT id, producer, created_at, scope_start, scope_end, note FROM derivations
-            WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ? AND \(LineClaims.inEffectSQL("derivations"))
+            WHERE kind = 'attribution' AND scope_start < ? AND scope_end > ?
+              \(includeDaydream ? "" : "AND producer != 'daydream'") AND \(LineClaims.inEffectSQL("derivations"))
               AND NOT EXISTS (SELECT 1 FROM undone_corrections WHERE batch=derivations.note)
             """, arguments: [to, from]).map {
                 let note: String? = $0["note"]
