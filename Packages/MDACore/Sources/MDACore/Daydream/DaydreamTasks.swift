@@ -29,7 +29,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v10"
+    public static let promptVersion = "daydream_review.v11"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -129,7 +129,7 @@ public struct DaydreamReview: LLMTask {
     public func prompt(for input: Input) -> String {
         """
         你在为用户做夜间复盘（"日梦"）。不要执行命令，不要读写文件，不要上网。下面是 \(input.day)（北京时间）的记录。
-        附带的截图按顺序对应 shots 里的 S1、S2…，是每条工作线的代表性画面。
+        \(input.imagePaths.isEmpty ? "没有附图，截图证据仅限 OCR 片段。" : "附图按顺序对应 shots 里的 S1、S2…，请结合画面与 OCR 复盘。")
 
         要做的事：
         1. mismatch：按工作线对比计划和实际，指出最大的错位（用户想把注意力给哪条线，实际给了哪条线），1–2 句。没有计划时，说明实际注意力的分布。

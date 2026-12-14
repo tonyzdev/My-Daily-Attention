@@ -1,7 +1,7 @@
 import Foundation
 
 /// DeepSeek over its OpenAI-compatible Chat Completions API (https://api-docs.deepseek.com).
-/// - Text only: no image input here, no web search. The runner never routes such tasks to it.
+/// - Flash accepts inline JPEGs. Links are still read locally.
 /// - JSON: `response_format: json_object` guarantees valid JSON, not the shape, so the task's JSON Schema goes
 ///   into the system prompt and the runner validates the output (and retries once) — `enforcesSchema` is false.
 /// - Thinking: on by default at DeepSeek; the request's reasoning effort decides ("none" turns it off, used for
@@ -9,12 +9,15 @@ import Foundation
 /// - Non-streaming requests get blank keep-alive lines while queued; the server closes after 10 min without
 ///   starting, so the overall timeout is the request's.
 public struct DeepSeekBackend: LLMBackend {
-    public static let defaultModel = "deepseek-chat"
+    public static let defaultModel = "deepseek-flash"
     public static let endpoint = URL(string: "https://api.deepseek.com/chat/completions")!
 
     public let name = "deepseek"
     public var enforcesSchema: Bool { false }
-    public var supportsImages: Bool { false }
+    public func supportsImages(model: String) -> Bool {
+        Self.visionModels.contains(model)
+    }
+    static let visionModels: Set<String> = [defaultModel, "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]
     public var supportsWebSearch: Bool { false }
 
     let apiKey: @Sendable () -> String?
@@ -45,23 +48,38 @@ public struct DeepSeekBackend: LLMBackend {
         """
     }
 
-    /// Request body. Pure, unit-tested.
+    /// All three image producers supply downscaled JPEG copies in prompt order.
     static func body(_ r: LLMRequest) throws -> Data {
         let schema = String(decoding: r.schemaJSON, as: UTF8.self)
         let thinking = r.model.reasoningEffort != "none"
+        guard !r.webSearch else { throw LLMError.backendUnavailable("DeepSeek: web search disabled") }
+        var content: Any = r.prompt
+        if !r.images.isEmpty {
+            guard visionModels.contains(r.model.model) else { throw LLMError.backendUnavailable("此 DeepSeek 模型不支持图片") }
+            var parts: [[String: Any]] = [["type": "text", "text": r.prompt]]
+            for url in r.images {
+                guard url.isFileURL else { throw LLMError.backendUnavailable("需要本地图片") }
+                let data = try Data(contentsOf: url)
+                guard data.starts(with: [0xff, 0xd8, 0xff]) else { throw LLMError.backendUnavailable("需要 JPEG 图片") }
+                let uri = "data:image/jpeg;base64," + data.base64EncodedString()
+                parts.append(["type": "image_url", "image_url": ["url": uri]])
+            }
+            content = parts
+        }
         let body: [String: Any] = [
             "model": r.model.model,
-            "messages": [["role": "system", "content": systemPrompt(schema: schema)], ["role": "user", "content": r.prompt]],
+            "messages": [["role": "system", "content": systemPrompt(schema: schema)], ["role": "user", "content": content]],
             "response_format": ["type": "json_object"],
             "reasoning_effort": r.model.reasoningEffort,
             "max_tokens": thinking ? 65_536 : 16_384,
             "stream": false,
         ]
-        return try JSONSerialization.data(withJSONObject: body)
+        let encoded = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
+        guard encoded.count <= 48 * 1024 * 1024 else { throw LLMError.backendUnavailable("DeepSeek 请求超过 48 MiB") }
+        return encoded
     }
 
     public func run(_ request: LLMRequest) async throws -> LLMResponse {
-        guard request.images.isEmpty, !request.webSearch else { throw LLMError.backendUnavailable("deepseek: text only") }
         guard let key = apiKey(), !key.isEmpty else { throw LLMError.backendUnavailable("没有 DeepSeek API key") }
         var req = URLRequest(url: endpoint, timeoutInterval: request.timeout)
         req.httpMethod = "POST"

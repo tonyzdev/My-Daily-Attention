@@ -66,7 +66,7 @@ public protocol LLMBackend: Sendable {
     /// runner validates the output and retries once with the validation error.
     var enforcesSchema: Bool { get }
     /// Can take image inputs / search the web.
-    var supportsImages: Bool { get }
+    func supportsImages(model: String) -> Bool
     var supportsWebSearch: Bool { get }
     var isConfigured: Bool { get }
     func run(_ request: LLMRequest) async throws -> LLMResponse
@@ -76,7 +76,7 @@ public extension LLMBackend {
     /// Has what it needs to run (e.g. an API key).
     var isConfigured: Bool { true }
     var enforcesSchema: Bool { true }
-    var supportsImages: Bool { true }
+    func supportsImages(model: String) -> Bool { true }
     var supportsWebSearch: Bool { true }
 }
 

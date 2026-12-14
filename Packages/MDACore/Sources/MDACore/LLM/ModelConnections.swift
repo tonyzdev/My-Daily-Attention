@@ -82,7 +82,7 @@ public struct CompatibleBackend: LLMBackend {
     public typealias Secret = @Sendable (UUID, String) -> String?
     public var name: String { "compatible/" + connection.id }
     public var enforcesSchema: Bool { false }
-    public var supportsImages: Bool { connection.shareImages && connection.visionModels.contains(model) }
+    public func supportsImages(model: String) -> Bool { connection.shareImages && connection.visionModels.contains(model) }
     public var supportsWebSearch: Bool { false }
     public var isConfigured: Bool { !model.isEmpty && (connection.credential == nil || key?.isEmpty == false) }
     let connection: ModelConnection
@@ -148,7 +148,7 @@ public struct CompatibleBackend: LLMBackend {
         return LLMResponse(rawOutput:content,stderrTail:"",backendName:name,model:obj["model"] as? String)
     }
     public func run(_ request: LLMRequest) async throws -> LLMResponse {
-        guard !request.webSearch, request.images.isEmpty || supportsImages else {throw ConnectionError.response}
+        guard !request.webSearch, request.images.isEmpty || supportsImages(model:model) else {throw ConnectionError.response}
         let images = try request.images.map { url -> String in
             let data = try Data(contentsOf:url)
             let type = data.starts(with:[0x89,0x50,0x4e,0x47]) ? "png" : "jpeg"

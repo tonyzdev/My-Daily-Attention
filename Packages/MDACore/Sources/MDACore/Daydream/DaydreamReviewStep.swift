@@ -137,7 +137,7 @@ extension DaydreamStepJob {
     func review(run: Run, jobID: Int64) async throws -> String {
         let recon = try await stepOutput(Reconciliation.self, run: run, step: DaydreamStep.reconcile.rawValue)
         let g = try await gatherReview(run: run, recon: recon)
-        let shots = try Self.prepareShots(g.shots, textOnly: !runner.capabilities(DaydreamReview.self).images)
+        let shots = try Self.prepareShots(g.shots, textOnly: !runner.supportsImages(for: DaydreamReview.tier, task: DaydreamReview.name))
         let input = DaydreamReview.Input(day: run.day, spheres: g.spheres, reconciliation: recon, keyframes: g.keyframes, pasted: g.pasted,
                                          facts: g.facts, history: g.history, answers: g.answers, shots: shots.refs,
                                          imagePaths: shots.paths,

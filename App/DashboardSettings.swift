@@ -169,7 +169,7 @@ struct DashboardSettings: View {
             Row("快速档", help: "归线、整理粘贴、认领检查；不开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsFastModel) }
             Row("日梦档", help: "夜里的日梦；开思考") { ModelField(placeholder: DeepSeekBackend.defaultModel, text: $model.dsDeepModel) }
             CredentialLink(navigation: navigation, credential: model.deepseekKey)
-            Text("用 DeepSeek 时，窗口标题、网址、截图的 OCR 文字和本机抓取的网页正文会发给 DeepSeek。图片先在本机识别成文字再发。")
+            Text("用 DeepSeek 时，窗口标题、网址、截图的 OCR 文字和本机抓取的网页正文会发给 DeepSeek。快速档用 Flash 时还会发送选中的关键帧和收集箱图片，日梦档用 Flash 时会发送代表性截图。图片均压缩后发送。Pro 只接收文字。")
                 .font(Theme.font(.caption)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
         }
     }

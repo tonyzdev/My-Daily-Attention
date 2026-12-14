@@ -8,7 +8,7 @@ public struct LLMRunner: Sendable {
     public let db: AppDatabase
     /// Codex.
     public let backend: any LLMBackend
-    /// DeepSeek (text only). Used only when it is the selected backend; never as a fallback.
+    /// DeepSeek. Used only when it is the selected backend; never as a fallback.
     public let secondary: (any LLMBackend)?
     let secret: CompatibleBackend.Secret
     public let archiveRoot: URL?
@@ -33,12 +33,19 @@ public struct LLMRunner: Sendable {
     public func secondaryConfig(for tier: LLMTier) -> ModelConfig {
         ModelConfig(model: gate.deepseekModel(for: tier), reasoningEffort: tier == .fast ? "none" : "high")
     }
-    public var textOnly: Bool { !capabilities(QuickTidy.self).images }
-    func capabilities<T: LLMTask>(_ task: T.Type) -> (images: Bool, web: Bool) {
-        switch route(tier: T.tier,task:T.name) {
-        case .run(let client,_): return (client.supportsImages,client.supportsWebSearch)
-        case .wait(let name,_): return (name == backend.name && backend.supportsImages, name == backend.name && backend.supportsWebSearch)
+    public func supportsImages(for tier: LLMTier, task: String = "") -> Bool {
+        switch route(tier: tier, task: task) {
+        case .run(let client, let model): return client.supportsImages(model: model.model)
+        case .wait(let name, _):
+            if name == backend.name { return backend.supportsImages(model: modelConfig(for:tier).model) }
+            if name == Self.deepseekName { return secondary?.supportsImages(model:secondaryConfig(for:tier).model) ?? false }
+            return false
         }
+    }
+
+    func usesLocalPages<T: LLMTask>(_ task: T.Type) -> Bool {
+        if case .run(let client, _) = route(tier: T.tier, task: T.name) { return !client.supportsWebSearch }
+        return true
     }
 
     public enum Route: Sendable {
@@ -96,7 +103,7 @@ public struct LLMRunner: Sendable {
             case .run(let b, let m): (be, model) = (b, m)
             }
             // Jobs turn images / links into local text for a text-only backend; anything left is a bug, not a call.
-            if (!images.isEmpty && !be.supportsImages) || (search && !be.supportsWebSearch) {
+            if (!images.isEmpty && !be.supportsImages(model: model.model)) || (search && !be.supportsWebSearch) {
                 throw LLMError.backendUnavailable("\(be.name) can't take images or read links (\(T.name))")
             }
             if let lastBackend, lastBackend != be.name { throw LLMError.backendUnavailable("模型配置已切换，请重试") }
