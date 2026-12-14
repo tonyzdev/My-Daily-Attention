@@ -33,27 +33,35 @@ struct StatTile: View {
 
 /// 改时间: say when in your own words ("下午出门前", "等回复后"); the secretary re-plans with it.
 struct RetimeButton: View {
+    let todo: TodoItem
     let submit: (String) -> Void
     @State private var open = false
     @State private var text = ""
     var body: some View {
-        Button("改时间") { open = true }.buttonStyle(MiniButton(color: Theme.dim))
+        Button(todo.timing == .clarify ? "补充" : "改时间") { open = true }.buttonStyle(MiniButton(color: Theme.dim))
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    TextField("例如：今天下午三点", text: $text)
+                    if let detail = todo.timingDetail {
+                        Text(detail).widgetContent().lineLimit(5).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let raw = todo.originalRequest {
+                        Text("上次说「\(raw)」").widgetContent().lineLimit(3)
+                    }
+                    if let review = todo.reviewAt {
+                        Text("最早复核 " + BeijingTime.iso(review)).foregroundStyle(Theme.dim)
+                    }
+                    TextField("说说想怎么安排，或补充条件", text: $text)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { send() }
-                    Text(TodoTiming.deferred(text)
-                         ? "保留在待办中，改时间后再安排。"
-                         : "交给 AI 结合今天的空档安排，排不下时保留待办。")
+                    Text("AI 会结合之前的要求和当前安排理解这句话。")
                         .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        if !TodoTiming.deferred(text) {
-                            Button("暂不安排") { text = "暂不安排"; send() }.buttonStyle(.plain)
+                        if todo.timing == .failed, let raw = todo.originalRequest {
+                            Button("重试上次请求") { submit(raw); open = false }
                         }
                         Spacer()
-                        Button(TodoTiming.deferred(text) ? "确认暂缓" : "交给 AI 排程", action: send)
+                        Button("交给 AI", action: send)
                             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }

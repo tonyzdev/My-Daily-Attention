@@ -104,6 +104,7 @@ public struct LLMRunner: Sendable {
                 else {
                     do { decoded = try JSONDecoder().decode(T.Output.self, from: Data(resp.rawOutput.utf8)) }
                     catch { failure = LLMError.decodeFailed("\(error)") }
+                    if let decoded { try task.validate(decoded, for: input) }
                 }
             } catch { failure = error }
             try await record(T.self, callID: callID, backend: be.name, model: served ?? model.model, effort: model.reasoningEffort,

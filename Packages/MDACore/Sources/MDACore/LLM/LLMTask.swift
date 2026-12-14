@@ -16,12 +16,14 @@ public protocol LLMTask: Sendable {
     /// JSON Schema text (strict: every object has `additionalProperties: false` and all keys required).
     static var outputSchema: String { get }
 
+    func validate(_ output: Output, for input: Input) throws
     func prompt(for input: Input) -> String
     func images(for input: Input) -> [URL]
     func needsWebSearch(for input: Input) -> Bool
 }
 
 public extension LLMTask {
+    func validate(_ output: Output, for input: Input) throws {}
     func images(for input: Input) -> [URL] { [] }
     func needsWebSearch(for input: Input) -> Bool { false }
 }

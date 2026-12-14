@@ -86,18 +86,16 @@ public enum AttentionRules {
     }
 }
 
-/// Only explicit commands typed in today's widget can initiate a correction.
-/// Pasted content and model output have no write authority here.
-public struct RecentCorrection: Sendable {
-    let minutes: Int
+/// A model proposal has no write authority until the user confirms the displayed interval and target.
+public struct RecentCorrection: Codable, Sendable, Equatable {
+    public let minutes: Int
     public let target: String
-
-    public init?(_ text: String) {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let m = value.wholeMatch(of: /(?:刚才|过去|最近)\s*([0-9]+)\s*分钟\s*(?:算作|算|归到|归入)\s*(.+?)[。]?/),
-              let n = Int(m.1) else { return nil }
-        minutes = n
-        target = String(m.2).trimmingCharacters(in: .whitespaces)
+    public var label: String {
+        switch target {
+        case "leisure": Leisure.name
+        case "unassigned": "未归线"
+        default: target
+        }
     }
 
     public struct Receipt: Sendable {
@@ -112,7 +110,7 @@ public struct RecentCorrection: Sendable {
         case unknown, empty, range
         var errorDescription: String? {
             switch self {
-            case .unknown: "请写完整的活跃工作线名，或用「休息」「未归线」。"
+            case .unknown: "没有唯一匹配的活跃工作线，请补充说明。"
             case .empty: "这段时间还没有在电脑前的记录。"
             case .range: "支持最近 1 到 180 分钟。更早的记录可在字幕中修正。"
             }
@@ -123,8 +121,8 @@ public struct RecentCorrection: Sendable {
         guard (1...180).contains(minutes) else { throw Failure.range }
         let id: String?
         switch target {
-        case Leisure.name, "娱乐", "休息": id = Leisure.id
-        case "未归线": id = nil
+        case "leisure": id = Leisure.id
+        case "unassigned": id = nil
         default:
             let ids = try String.fetchAll(db, sql: "SELECT id FROM spheres WHERE status='active' AND name=? COLLATE NOCASE", arguments: [target])
             guard ids.count == 1 else { throw Failure.unknown }

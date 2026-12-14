@@ -283,6 +283,11 @@ struct CaptureArea: View {
             .lineLimit(detailed ? nil : 1)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            if isToday, let c = r.correction {
+                Button("确认前\(c.minutes)分钟归入\(c.label)") {
+                    do { try model.applyCorrection(r) } catch { model.inboxError = error.localizedDescription }
+                }.buttonStyle(MiniButton(color: Theme.dim)).widgetContent()
+            }
             if isToday, r.completed.count == 1, let step = r.completed.first {
                 Button("撤销") { model.reopenStep(step.id) }.buttonStyle(MiniButton(color: Theme.dim))
             }
@@ -383,11 +388,8 @@ struct CaptureArea: View {
     private func submit() {
         let t = draft
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        do {
-            let corrected = isToday ? try model.applyCorrection(t) : false
-            if !corrected { Task { await model.ingest([.text(t)], source: "typed") } }
-            draft = ""
-        } catch { model.inboxError = error.localizedDescription }
+        Task { await model.ingest([.text(t)], source: "typed") }
+        draft = ""
     }
 }
 

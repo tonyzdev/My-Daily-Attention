@@ -73,7 +73,11 @@ public struct TodoItem: Sendable, Equatable, Identifiable {
     /// Rough "when" kept for the next re-plan (AI's guess or what the user said).
     public var whenHint: String?
     public var hintByUser: Bool = false
-    public var isDeferred: Bool { hintByUser && TodoTiming.deferred(whenHint) }
+    public var timing: TodoTiming.State? = nil
+    public var timingDetail: String? = nil
+    public var reviewAt: Date? = nil
+    public var originalRequest: String? = nil
+    public var isDeferred: Bool { timing != nil && timing != .schedule }
     public var awaitingReplan: Bool = false
 }
 
@@ -126,6 +130,7 @@ public struct ProposedSphere: Sendable, Equatable, Identifiable {
 }
 
 public struct TidiedItem: Sendable, Equatable, Identifiable {
+    public var correction: RecentCorrection? = nil
     public var id: String          // entry id
     public var at: Date
     public var title: String
@@ -444,7 +449,8 @@ public enum TodayReader {
               -- Supersede only outstanding AI suggestions for this task. Keep
               -- earlier history and all user-confirmed time boxes.
               AND (p.source='user' OR c.accepted=1 OR s.hint_by IS NOT 'user' OR s.hint_at IS NULL
-                   OR origin.created_at >= s.hint_at OR p.end_at <= s.hint_at)
+                   OR p.end_at <= s.hint_at OR (origin.created_at >= s.hint_at AND NOT EXISTS (
+                      SELECT 1 FROM todo_intents i WHERE i.step=s.id AND i.state!='schedule')))
               AND (p.source='user' OR (
                 (brief.waiting IS NULL OR brief.waiting='' OR p.end_at <= brief.updated_at OR c.accepted=1) AND
                 (line.status IS NOT 'archived' OR p.end_at <= line.completed_at)

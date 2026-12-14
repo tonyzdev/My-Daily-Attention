@@ -14,13 +14,18 @@ struct DecisionBar: View {
         HStack(spacing: Space.s2) {
             if let b = blocks.first {
                 PlanChoice(model: model, block: b, now: snap.now)
+            } else if let todo = snap.todos.first(where: { $0.timing == .clarify }), let question = todo.timingDetail {
+                Text("待补充").foregroundStyle(Theme.dim).fixedSize()
+                Text(todo.text + " · " + question).widgetContent().lineLimit(1).widgetHelp(question)
+                Spacer(minLength: 0)
+                RetimeButton(todo: todo) { model.retimeTodo(todo.id, when: $0) }
             } else if let todo = snap.todos.first(where: { !$0.isDeferred && snap.briefs[$0.sphereId ?? ""]?.waiting.isEmpty != false }) {
                 Text(todo.awaitingReplan ? (model.aiPaused ? "AI 已暂停" : "待 AI 排程") : todo.hintByUser ? "暂未排入" : "待办")
                     .foregroundStyle(Theme.dim).fixedSize()
                 Text(todo.text).widgetContent().lineLimit(1).widgetHelp(todo.text)
                 Spacer(minLength: 0)
                 Button("完成") { model.completeStep(todo.id, text: todo.text) }.buttonStyle(MiniButton(color: Theme.ink))
-                RetimeButton { model.retimeTodo(todo.id, when: $0) }
+                RetimeButton(todo: todo) { model.retimeTodo(todo.id, when: $0) }
             } else {
                 Text("暂无安排").foregroundStyle(Theme.dim)
                 Spacer()

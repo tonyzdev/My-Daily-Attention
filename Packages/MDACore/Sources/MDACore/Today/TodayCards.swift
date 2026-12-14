@@ -22,7 +22,8 @@ extension TodayReader {
             """)
         var nextStep: [String: String] = [:]
         var nextStepID: [String: String] = [:]
-        for r in steps where (r["hint_by"] as String?) != "user" || !TodoTiming.deferred(r["when_hint"]) { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
+        let held = try TodoTiming.deferredIDs(db)
+        for r in steps where !held.contains(r["id"]) { nextStep[r["sphere_id"]] = r["text"]; nextStepID[r["sphere_id"]] = r["id"] }
 
         // Steps ticked off on this day.
         var doneBySphere: [String: [DoneStep]] = [:]
@@ -82,16 +83,18 @@ extension TodayReader {
         let running = try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='replan' AND status IN ('queued','running'))") == true
         let blockFor = Dictionary(plan.filter { $0.nextStepID != nil && $0.end.unix > nowU }.map { ($0.nextStepID!, $0) }, uniquingKeysWith: { a, _ in a })
         return try Row.fetchAll(db, sql: """
-            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by, n.hint_at FROM next_steps n LEFT JOIN spheres s ON s.id = n.sphere_id
+            SELECT n.id, n.text, n.sphere_id, n.created_at, n.when_hint, n.hint_by, n.hint_at, i.state, i.explanation, i.review, i.raw FROM next_steps n LEFT JOIN todo_intents i ON i.step=n.id LEFT JOIN spheres s ON s.id = n.sphere_id
             WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status IN ('active','shelved','proposed'))
             ORDER BY n.created_at
             """).map { r in
             let sid: String? = r["sphere_id"]
             let b = blockFor[r["id"]]
+            let timing = (r["state"] as String?).flatMap(TodoTiming.State.init)
             return TodoItem(id: r["id"], text: r["text"], sphereId: sid, sphereName: sid.flatMap { names[$0] }, colorToken: sid.flatMap { color[$0] },
                             createdAt: Date(timeIntervalSince1970: r["created_at"]), scheduledStart: b?.start, scheduledEnd: b?.end,
                             suggested: b?.suggested ?? false, reason: b?.reason, whenHint: r["when_hint"], hintByUser: (r["hint_by"] as String?) == "user",
-                            awaitingReplan: (r["hint_by"] as String?) == "user" && !TodoTiming.deferred(r["when_hint"]) &&
+                            timing: timing, timingDetail: r["explanation"], reviewAt: (r["review"] as Double?).map(Date.init(timeIntervalSince1970:)),
+                            originalRequest: r["raw"], awaitingReplan: (r["hint_by"] as String?) == "user" && (timing == nil || timing == .schedule) &&
                                 (r["hint_at"] as Double?).map { $0 > lastAttempt || (running && $0 >= lastAttempt-300) } == true)
         }
     }

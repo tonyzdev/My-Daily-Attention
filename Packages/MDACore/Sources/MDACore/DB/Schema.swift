@@ -548,6 +548,21 @@ public enum Schema {
             // The latest end and recent presence lookups cannot seek by start_at.
             try db.execute(sql: "CREATE INDEX activity_segments_end ON activity_segments(end_at)")
         }
+        m.registerMigration("v20_todo_intents") { db in
+            try db.execute(sql: """
+                ALTER TABLE entry_tidies ADD COLUMN correction TEXT;
+                CREATE TABLE todo_intents (
+                    step TEXT PRIMARY KEY REFERENCES next_steps(id) ON DELETE CASCADE,
+                    revision TEXT NOT NULL, raw TEXT NOT NULL, said REAL NOT NULL,
+                    history TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'pending',
+                    explanation TEXT, review REAL, dependency TEXT
+                );
+                INSERT INTO todo_intents(step,revision,raw,said)
+                  SELECT id,lower(hex(randomblob(16))),when_hint,hint_at FROM next_steps
+                  WHERE hint_by='user' AND hint_at IS NOT NULL AND when_hint IS NOT NULL
+                  AND done_at IS NULL AND dropped_at IS NULL;
+                """)
+        }
         return m
     }
 }

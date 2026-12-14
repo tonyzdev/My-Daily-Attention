@@ -33,7 +33,7 @@ extension TodayReader {
             let sid: String? = r["sphere_id"]
             let tags = (try? JSON.decode([String].self, r["tags"] as String? ?? "[]")) ?? []
             let eid: String = r["entry_id"]
-            return TidiedItem(id: eid, at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
+            return TidiedItem(correction: (r["correction"] as String?).flatMap { try? JSON.decode(RecentCorrection.self, $0) }, id: eid, at: Date(timeIntervalSince1970: r["e_at"]), title: r["title"] ?? "",
                               materialType: r["material_type"] ?? "other", sphereName: sid.flatMap { byID[$0]?.name },
                               sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"),
                               completed: doneByEntry[eid] ?? [],

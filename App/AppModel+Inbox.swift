@@ -10,13 +10,17 @@ extension AppModel {
         await ingest(items, source: "paste")
     }
 
-    func applyCorrection(_ text: String) throws -> Bool {
-        guard let core, let request = RecentCorrection(text) else { return false }
-        let time = now()
-        let receipt = try core.db.writer.write { try request.apply($0, now: time) }
+    func applyCorrection(_ item: TidiedItem) throws {
+        guard let core, let request = item.correction else { return }
+        let receipt = try core.db.writer.write { db -> RecentCorrection.Receipt? in
+            try db.execute(sql: "UPDATE entry_tidies SET correction=NULL WHERE entry_id=? AND correction IS NOT NULL", arguments: [item.id])
+            guard db.changesCount > 0 else { return nil }
+            return try request.apply(db, now: item.at)
+        }
+        guard let receipt else { return }
         countUsage(.editTyped)
         inboxError = nil
-        offerUndo("已修正 " + Fmt.minutes(receipt.seconds) + " · " + request.target, at: .card(index: 0, color: "s3")) { [weak self] in
+        offerUndo("已修正 " + Fmt.minutes(receipt.seconds) + " · " + request.label, at: .card(index: 0, color: "s3")) { [weak self] in
             guard let self else { return }
             do {
                 try core.db.writer.write { try receipt.undo($0) }
@@ -25,7 +29,6 @@ extension AppModel {
             } catch { self.inboxError = error.localizedDescription }
         }
         Task { await refresh() }
-        return true
     }
 
     func ingest(_ items: [InboxItem], source: String) async {
@@ -57,7 +60,7 @@ extension AppModel {
         }
         Task { await refresh() }
     }
-    /// Explicit timing requests go through the planner. A deferral is local.
+    /// Persist first so a paused backend can resume without losing the request.
     func retimeTodo(_ id: String, when: String) {
         guard let core else { return }
         let time = now()
@@ -65,8 +68,8 @@ extension AppModel {
             try InboxStore(core.db).retimeTodo(id, when: when, now: time)
         } catch { lastError = error.localizedDescription; return }
         Task {
-            if !isDemo && !aiPaused && !TodoTiming.deferred(when) {
-                do { _ = try await Replan.enqueueIfDue(db: core.db, queue: core.queue, now: time) }
+            if !isDemo && !aiPaused {
+                do { try await TodoTiming.enqueueDue(db: core.db, queue: core.queue, now: time) }
                 catch { lastError = "已保存时间要求，排程暂未启动：" + error.localizedDescription }
             }
             await refresh()

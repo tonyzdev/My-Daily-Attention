@@ -57,7 +57,7 @@ public struct InboxStore: Sendable {
         let w = when.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !w.isEmpty else { return }
         try db.writer.write {
-            try $0.execute(sql: "UPDATE next_steps SET when_hint = ?, hint_by = 'user', hint_at = ? WHERE id = ?", arguments: [w, now.unix, id])
+            try TodoTiming.request($0, id: id, text: w, now: now)
         }
     }
 
