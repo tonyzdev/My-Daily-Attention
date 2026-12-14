@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v13"
+    public static let promptVersion = "quick_tidy.v14"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -16,7 +16,7 @@ public struct QuickTidy: LLMTask {
         public var url: String?
         /// 1-based position among the attached images, nil when the entry has no image.
         public var imageIndex: Int?
-        /// Text-only backend: what the Mac read itself in place of the image / page, and how
+        /// Local extraction: what the Mac read itself in place of the image / page, and how
         /// ("ocr" = Vision OCR of the screenshot, "page_text" = page fetched here, "url_only" = couldn't fetch).
         /// Stored in llm_calls.input_json, so a call's input says it wasn't the original.
         public var localText: String? = nil
@@ -53,7 +53,7 @@ public struct QuickTidy: LLMTask {
         /// What the user wrote in the last 24 h before this batch ("08:40 我一会要去睡觉了…"): their own account of
         /// where they are and what's next, so times like "睡醒后" or an unstated one can be placed sensibly.
         public var recentSaid: [String] = []
-        /// Text-only backend: no images attached, no web reading; items carry `localText` instead.
+        /// Links are read locally. Images may also have local OCR.
         public var localInputs: Bool? = nil
         /// SecretaryState.promptBlock(.full): where the user is, the day, the plan, every open to-do.
         public var secretary: String? = nil
@@ -243,10 +243,10 @@ public struct QuickTidy: LLMTask {
            content_read：真的读到了链接内容或看到了图才填 true；读不到时如实填 false，并只根据已有信息整理，不要编造内容。
         """
     static let localNote = """
-        这次没有附图，你也不能上网。条目里的 localText 是本机替你读出的内容：
+        不能上网。有 imageIndex 的条目请看对应序号的附图（从 1 开始），以画面为准。条目里的 localText 是本机替你读出的内容：
            source=ocr 表示这是一张截图，localText 是本机 OCR 识别出的文字（可能有错字、顺序乱）；
            source=page_text 表示 localText 是本机抓取的网页标题和正文节选；source=url_only 表示网页抓不到，只有网址。
-           content_read：有 localText（ocr 或 page_text）就填 true；url_only 填 false，并只根据网址和已有信息整理，不要编造内容。
+           content_read：看到附图或有 localText（ocr 或 page_text）就填 true；url_only 填 false，并只根据网址和已有信息整理，不要编造内容。
         """
 
     /// Already downscaled upload copies, in imageIndex order.
@@ -281,10 +281,10 @@ public struct QuickTidyJob: JobHandler {
         }
         guard !pending.isEmpty else { return "nothing to tidy" }
         let entries = pending
-        let textOnly = runner.textOnly
-        // Text-only backend (DeepSeek): images → local OCR, links → page fetched here (title + text). Nothing is uploaded.
+        let attachImages = runner.supportsImages(for: QuickTidy.tier)
+        let localInputs = runner.gate.choice == .deepseek
         var local: [String: (String?, String)] = [:]
-        if textOnly {
+        if localInputs {
             for e in entries {
                 if let p = e.imagePath {
                     local[e.id] = (LocalText.ocr(URL(fileURLWithPath: p)).map { "【截图，本机 OCR 识别的文字】\n" + $0 } ?? "【截图，OCR 没识别出文字】", "ocr")
@@ -298,7 +298,7 @@ public struct QuickTidyJob: JobHandler {
         // Upload copies: long edge ≤ 1280 px, JPEG, next to the original (original never leaves the Mac).
         var uploads: [String] = []
         var index: [String: Int] = [:]
-        for e in entries where !textOnly {
+        for e in entries where attachImages {
             guard let p = e.imagePath else { continue }
             let src = URL(fileURLWithPath: p)
             let dst = src.deletingLastPathComponent().appendingPathComponent("upload", isDirectory: true)
@@ -317,7 +317,7 @@ public struct QuickTidyJob: JobHandler {
             imagePaths: uploads,
             recentTime: recent,
             recentSaid: said,
-            localInputs: textOnly ? true : nil,
+            localInputs: localInputs ? true : nil,
             secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
         let result = try await runner.run(QuickTidy(), input, jobID: job.id)
         try await QuickTidyJob.apply(result.output, callID: result.callID, entries: entries, spheres: spheres, db: db, openIDs: Set(steps.map(\.id)))

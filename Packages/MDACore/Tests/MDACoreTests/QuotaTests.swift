@@ -20,7 +20,7 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         self.name = name; self.reset = reset; self.enforces = enforces; self.images = images; self.respond = respond
     }
     var enforcesSchema: Bool { enforces }
-    var supportsImages: Bool { images }
+    func supportsImages(model: String) -> Bool { images }
     var supportsWebSearch: Bool { images }
     func run(_ r: LLMRequest) async throws -> LLMResponse {
         calls += 1
@@ -135,15 +135,14 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         return out as Data
     }
 
-    /// DeepSeek selected: text, a screenshot and a link all go to DeepSeek — the screenshot as local OCR text,
-    /// the link as page text fetched here. Codex is never called; the call's input says where the text came from.
-    @Test func deepseekGetsOCRAndPageTextNeverCodex() async throws {
+    /// Both DeepSeek modes keep local OCR and page text. Only a vision model gets JPEGs.
+    @Test(arguments: [false, true]) func deepseekGetsOCRAndPageTextNeverCodex(vision: Bool) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mda-quota-\(UUID())")
         defer { try? FileManager.default.removeItem(at: dir) }
         let db = try AppDatabase.inMemory()
         let codex = QuotaFake(reset: Date()) { r, _ in try tidyEcho(r) }
         codex.back = true
-        let ds = QuotaFake(name: "deepseek", reset: Date(), enforces: false, images: false) { r, _ in try Self.fullTidy(r) }
+        let ds = QuotaFake(name: "deepseek", reset: Date(), enforces: false, images: vision) { r, _ in try Self.fullTidy(r) }
         ds.back = true
         let core = await AppCore(db: db, backend: codex, secondary: ds, archiveRoot: nil)
         try await core.setBackend(.deepseek)
@@ -159,15 +158,17 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         #expect(codex.calls == 0 && ds.calls == 1)
         #expect(try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM entry_tidies") } == 4)
         let call = try #require(try await db.writer.read { try String.fetchOne($0, sql: "SELECT backend || '|' || image_count || '|' || web_search || '|' || input_json FROM llm_calls") })
-        #expect(call.hasPrefix("deepseek|0|0|"))
+        #expect(call.hasPrefix(vision ? "deepseek|1|0|" : "deepseek|0|0|"))
         let input = try JSON.decode(QuickTidy.Input.self, String(call.split(separator: "|", maxSplits: 3)[3]))
-        #expect(input.localInputs == true && input.imagePaths.isEmpty)
+        #expect(input.localInputs == true && input.imagePaths.count == (vision ? 1 : 0))
         let img = try #require(input.items.first { $0.kind == "image" })
         #expect(img.source == "ocr" && (img.localText ?? "").contains("4821"), "OCR read the screenshot: \(img.localText ?? "nil")")
         #expect(input.items.first { $0.url == "https://example.com/x" }.map { $0.source == "page_text" && ($0.localText ?? "").contains("投放复盘模板") } == true)
         #expect(input.items.first { $0.url == "https://unreachable.test/y" }?.source == "url_only")
         #expect(input.items.first { $0.text == "想法 A" }?.source == nil)
-        // Keyframes are skipped on DeepSeek (no codex call either).
+        #expect(img.imageIndex == (vision ? 1 : nil))
+        if vision { return }
+        // A queued keyframe job also checks the current model before running.
         let k = try await KeyframeJob(db: db, runner: core.runner).handle(Job(id: 1, kind: KeyframeJob.kind, priority: 15, payload: #"{"picks":[]}"#, attempts: 0))
         #expect(k?.hasPrefix("skipped") == true && codex.calls == 0)
     }
@@ -268,12 +269,12 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         func name(_ tier: LLMTier) -> String {
             switch runner.route(tier: tier) { case .run(let b, _): b.name; case .wait(let b, _): "wait:\(b)" }
         }
-        #expect(name(.fast) == "fake" && name(.deep) == "fake" && !runner.textOnly)
+        #expect(name(.fast) == "fake" && name(.deep) == "fake" && runner.supportsImages(for: .fast))
         try runner.gate.pause("fake", until: Date().addingTimeInterval(60))
         #expect(name(.fast) == "wait:fake" && name(.deep) == "wait:fake")
         try runner.gate.setChoice(.deepseek)
-        #expect(name(.fast) == "deepseek" && name(.deep) == "deepseek" && runner.textOnly)
-        if case .run(_, let m) = runner.route(tier: .fast) { #expect(m.reasoningEffort == "none" && m.model == "deepseek-chat") }
+        #expect(name(.fast) == "deepseek" && name(.deep) == "deepseek" && !runner.supportsImages(for: .fast))
+        if case .run(_, let m) = runner.route(tier: .fast) { #expect(m.reasoningEffort == "none" && m.model == "deepseek-flash") }
         if case .run(_, let m) = runner.route(tier: .deep) { #expect(m.reasoningEffort == "high") }
         let nokey = LLMRunner(db: db, backend: FakeBackend { _ in "" }, secondary: DeepSeekBackend(apiKey: { nil }), archiveRoot: nil)
         if case .wait(let b, _) = nokey.route(tier: .fast) { #expect(b == "deepseek") } else { Issue.record("no key must wait") }

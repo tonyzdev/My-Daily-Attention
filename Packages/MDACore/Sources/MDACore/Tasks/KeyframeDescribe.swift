@@ -5,7 +5,7 @@ import GRDB
 ///  - a switch to another line that lasted ≥ 1 min → first frame after the switch;
 ///  - a stretch the text couldn't attribute (unclear, ≥ 2 min) → one frame from its middle
 ///    (charts, video, design files: OCR/title say little).
-/// One codex call per batch (all frames attached with -i, each ≤ 1280 px).
+/// One call per batch (each frame ≤ 1280 px).
 public enum KeyframePicker {
     public struct Pick: Codable, Sendable, Equatable {
         public var screenshotID: String
@@ -119,7 +119,7 @@ public struct KeyframeJob: JobHandler {
 
     public func handle(_ job: Job) async throws -> String? {
         // Text-only backend: keyframes are images only; attribution keeps what titles, URLs and OCR gave it.
-        if runner.textOnly { return "skipped: \(runner.gate.choice.rawValue) takes no images" }
+        if !runner.supportsImages(for: KeyframeDescribe.tier) { return "skipped: \(runner.gate.choice.rawValue) takes no images" }
         let picks = try JSON.decode(Payload.self, job.payload).picks
         let (shots, spheres) = try await db.writer.read { db in
             (try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.id IN (\(databaseQuestionMarks(count: picks.count)))",

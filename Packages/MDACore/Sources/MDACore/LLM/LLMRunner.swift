@@ -8,7 +8,7 @@ public struct LLMRunner: Sendable {
     public let db: AppDatabase
     /// Codex.
     public let backend: any LLMBackend
-    /// DeepSeek (text only). Used only when it is the selected backend; never as a fallback.
+    /// DeepSeek. Used only when it is the selected backend; never as a fallback.
     public let secondary: (any LLMBackend)?
     public let archiveRoot: URL?
     public let settings: SettingsStore
@@ -31,9 +31,12 @@ public struct LLMRunner: Sendable {
     public func secondaryConfig(for tier: LLMTier) -> ModelConfig {
         ModelConfig(model: gate.deepseekModel(for: tier), reasoningEffort: tier == .fast ? "none" : "high")
     }
-    /// The selected backend takes text only (DeepSeek): jobs send OCR text instead of images, fetched page text
-    /// instead of links, and skip what only images can answer (keyframes).
-    public var textOnly: Bool { gate.choice == .deepseek }
+    public func supportsImages(for tier: LLMTier) -> Bool {
+        switch gate.choice {
+        case .codex: backend.supportsImages(model: modelConfig(for: tier).model)
+        case .deepseek: secondary?.supportsImages(model: secondaryConfig(for: tier).model) ?? false
+        }
+    }
 
     public enum Route: Sendable {
         case run(any LLMBackend, ModelConfig)
@@ -80,7 +83,7 @@ public struct LLMRunner: Sendable {
             case .run(let b, let m): (be, model) = (b, m)
             }
             // Jobs turn images / links into local text for a text-only backend; anything left is a bug, not a call.
-            if (!images.isEmpty && !be.supportsImages) || (search && !be.supportsWebSearch) {
+            if (!images.isEmpty && !be.supportsImages(model: model.model)) || (search && !be.supportsWebSearch) {
                 throw LLMError.backendUnavailable("\(be.name) can't take images or read links (\(T.name))")
             }
             if lastBackend != be.name { feedback = nil }

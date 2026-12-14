@@ -26,6 +26,8 @@ public struct BackendGate: Sendable {
     public var choice: BackendChoice { BackendChoice(rawValue: settings.get(SettingKey.backend, default: "codex")) ?? .codex }
     public func setChoice(_ c: BackendChoice) throws { try settings.set(SettingKey.backend, c.rawValue) }
     public func deepseekModel(for tier: LLMTier) -> String {
-        settings.get(tier == .fast ? SettingKey.deepseekFastModel : SettingKey.deepseekDeepModel, default: DeepSeekBackend.defaultModel)
+        let model = settings.get(tier == .fast ? SettingKey.deepseekFastModel : SettingKey.deepseekDeepModel, default: DeepSeekBackend.defaultModel)
+        // Earlier releases saved the old default even when the user never edited it.
+        return model == "deepseek-chat" ? DeepSeekBackend.defaultModel : model
     }
 }
