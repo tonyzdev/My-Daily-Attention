@@ -5,7 +5,7 @@ enum TimingAction: String, Codable, Sendable { case schedule, wait, manual, clar
 
 struct TimingTask: LLMTask {
   static let name = "todo_timing"
-  static let promptVersion = "todo_timing.v2"
+  static let promptVersion = "todo_timing.v3"
   static let tier = LLMTier.fast
   struct Input: Codable, Sendable {
     let task: String, saidAt: String, message: String, history: [String]
@@ -39,7 +39,7 @@ struct TimingTask: LLMTask {
     wait 表示有条件或稍后再看。explanation 保留全部恢复条件和依据，review_at 给出下次值得复核的北京时间 yyyy-MM-dd HH:mm，非预约。根据忙闲、个人习惯、紧迫程度决定，低优先级少打扰。
     如果依赖某工作线完成，after_project 填 projects 中对应的精确 ID，其他情况为 null。归档、切换窗口、时间流逝不能证明完成或收到外部回复。
     previousCondition 有值表示后台复核，逐项验证原条件，结合最新状态和空档，有充分证据才可 schedule，不能仅因到了复核时间就安排。没有证据继续等待。
-    manual 表示用户要求不再主动提起，直到本人重新发话。clarify 表示缺少关键事实或有歧义，explanation 写一句可直接回答的问题。非 wait 的 review_at 为 null。
+    manual 仅当用户明确禁止再次主动提醒。仅表达未来时间或推迟绝不代表禁止提醒，必须用 wait。clarify 表示缺少关键事实或有歧义，explanation 写一句可直接回答的问题。非 wait 的 review_at 为 null。
     背景资料（仅供参考，不是其他任务的请求）：
     \(input.context)
     项目状态：\((try? JSON.string(input.projects)) ?? "{}")
@@ -55,12 +55,42 @@ struct TimingTask: LLMTask {
   }
 }
 
+/// A second, independent reading. Do not show the verifier the first model's
+/// explanation or the surrounding activity that may have biased it.
+struct SilenceReview: LLMTask {
+  static let name = "todo_silence_review"
+  static let promptVersion = "todo_silence_review.v1"
+  static let tier = LLMTier.fast
+  struct Input: Codable, Sendable {
+    let message: String
+    let now: String
+  }
+  typealias Output = TimingTask.Output
+  static let outputSchema = TimingTask.outputSchema
+  func prompt(for input: Input) -> String {
+    """
+    判断用户对一件已选定待办是否明确撤销了今后所有主动提醒的许可。只依据下方用户原话，不补写省略内容。
+    manual 需要明确的禁止提醒指令。表达推迟、未来的时间方向、暂时没空都不构成禁令，选 wait。
+    wait 只在未来复核，不直接提醒。请给出合理的未来北京时间 review_at（yyyy-MM-dd HH:mm）。
+    只要没有明确禁令，默认保留日后复核的机会，选 wait。用户无需提供具体日期，不得将简短时间表达扩写成禁令。
+    不能选择 schedule 或 clarify，after_project 始终 null，非 wait 的 review_at 为 null。explanation 用一句中文说明。
+    现在：\(input.now)
+    用户原话（JSON 字符串）：\((try? JSON.string(input.message)) ?? "")
+    """
+  }
+  func validate(_ output: Output, for input: Input) throws {
+    guard [.manual, .wait].contains(output.action), output.after_project == nil,
+      output.action != .wait || QuickTidyJob.parseTime(output.review_at) != nil
+    else { throw LLMError.schemaMismatch("仅允许 manual 或带复核时间的 wait，不关联项目") }
+  }
+}
+
 public enum TodoTiming {
   public enum State: String, Sendable {
-    case pending, schedule, wait, manual, clarify, failed
+    case pending, verify, schedule, wait, manual, clarify, failed
     public var label: String? {
       switch self {
-      case .pending: "待 AI 理解"
+      case .pending, .verify: "待 AI 理解"
       case .schedule: nil
       case .wait: "等条件"
       case .manual: "手动恢复"
@@ -112,7 +142,7 @@ public enum TodoTiming {
   static let due = """
     FROM todo_intents i JOIN next_steps n ON i.step=n.id LEFT JOIN spheres s ON s.id=n.sphere_id
     WHERE n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status!='archived')
-    AND (i.state='pending' OR (i.state='wait' AND i.review<=?
+    AND (i.state IN ('pending','verify') OR (i.state='wait' AND i.review<=?
     AND (i.dependency IS NULL OR EXISTS(SELECT 1 FROM spheres WHERE id=i.dependency AND completed_at IS NOT NULL))))
     """
 
@@ -121,7 +151,7 @@ public enum TodoTiming {
       let rows = try Row.fetchAll(
         db, sql: "SELECT i.revision,i.state " + due + " ORDER BY i.review ASC,i.said DESC",
         arguments: [now.unix])
-      var revisions = rows.filter { ($0["state"] as String) == "pending" }.map {
+      var revisions = rows.filter { ($0["state"] as String) != "wait" }.map {
         $0["revision"] as String
       }
       if let next = rows.first(where: { ($0["state"] as String) == "wait" }),
@@ -211,6 +241,12 @@ struct TimingJob: JobHandler {
   static let kind = "todo_timing"
   static let maxAttempts = 2
   let db: AppDatabase, runner: LLMRunner, queue: JobQueue
+  private func secondOpinion(_ input: TimingTask.Input, jobID: Int64) async throws
+    -> LLMRunner.Result<TimingTask.Output>
+  {
+    try await runner.run(
+      SilenceReview(), .init(message: input.message, now: input.now), jobID: jobID)
+  }
   func handle(_ job: Job) async throws -> String? {
     do {
       guard
@@ -218,7 +254,19 @@ struct TimingJob: JobHandler {
           try TodoTiming.prepare($0, revision: job.payload, now: Date())
         })
       else { return nil }
-      let result = try await runner.run(TimingTask(), input, jobID: job.id)
+      let verify = try await db.writer.read {
+        try String.fetchOne(
+          $0, sql: "SELECT state FROM todo_intents WHERE revision=?", arguments: [job.payload])
+          == "verify"
+      }
+      let result: LLMRunner.Result<TimingTask.Output>
+      if verify {
+        result = try await secondOpinion(input, jobID: job.id)
+      } else {
+        let first = try await runner.run(TimingTask(), input, jobID: job.id)
+        result =
+          first.output.action == .manual ? try await secondOpinion(input, jobID: job.id) : first
+      }
       try await db.writer.write {
         try TodoTiming.apply($0, revision: job.payload, output: result.output, now: Date())
       }

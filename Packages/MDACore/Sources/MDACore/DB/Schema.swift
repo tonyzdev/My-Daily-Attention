@@ -563,6 +563,14 @@ public enum Schema {
                   AND done_at IS NULL AND dropped_at IS NULL;
                 """)
         }
+        m.registerMigration("v21_verify_manual_timing") { db in
+            // Old manual decisions never had a second opinion. Keep them blocked during review.
+            try db.execute(sql: """
+                UPDATE todo_intents SET state='verify',revision=lower(hex(randomblob(16)))
+                WHERE state='manual' AND step IN (
+                    SELECT id FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL)
+                """)
+        }
         return m
     }
 }
