@@ -207,14 +207,43 @@ extension TodoTimingTests {
         return #"{"action":"wait","explanation":"待复核","review_at":null,"after_project":null}"#
       }
       #expect(request.prompt.contains("wait 必须给出下一次复核"))
-      return #"{"action":"wait","explanation":"待复核","review_at":"2026-12-15 10:00","after_project":null}"#
+      return
+        #"{"action":"wait","explanation":"待复核","review_at":"2026-12-15 10:00","after_project":null}"#
     }
     backend.back = true
-    let input = TimingTask.Input(task: "读资料", saidAt: "2026-12-14 10:00", message: "稍后再议",
+    let input = TimingTask.Input(
+      task: "读资料", saidAt: "2026-12-14 10:00", message: "稍后再议",
       history: [], previousCondition: nil, now: "2026-12-14 10:00", context: "", projects: [:])
     let runner = LLMRunner(db: store, backend: backend, archiveRoot: nil)
     let result = try await runner.run(TimingTask(), input)
     #expect(backend.calls == 2)
     #expect(result.output.review_at == "2026-12-15 10:00")
+  }
+}
+
+extension TodoTimingTests {
+  @Test func silenceRequiresIndependentAgreement() async throws {
+    let (store, _) = try ReplanTests().fixture()
+    let backend = FakeBackend { request in
+      if request.prompt.contains("撤销了今后所有主动提醒") {
+        #expect(!request.prompt.contains("第一轮的猜测"))
+        return
+          #"{"action":"wait","explanation":"仅推迟","review_at":"2027-01-01 10:00","after_project":null}"#
+      }
+      return #"{"action":"manual","explanation":"第一轮的猜测","review_at":null,"after_project":null}"#
+    }
+    let core = await AppCore(db: store, backend: backend, archiveRoot: nil)
+    try InboxStore(store).retimeTodo("t1", when: "以后")
+    let rev = try await store.writer.read {
+      try #require(try String.fetchOne($0, sql: "SELECT revision FROM todo_intents"))
+    }
+    let job = TimingJob(db: store, runner: core.runner, queue: core.queue)
+    _ = try await job.handle(
+      .init(id: 1, kind: TimingJob.kind, priority: 30, payload: rev, attempts: 0))
+    #expect(backend.requests.count == 2)
+    let state = try await store.writer.read {
+      try String.fetchOne($0, sql: "SELECT state FROM todo_intents WHERE review IS NOT NULL")
+    }
+    #expect(state == "wait")
   }
 }
