@@ -44,4 +44,24 @@ import Testing
     #expect(view.byLine["x"] == 23)
     #expect(view.byKind[.upkeep] == 4)
   }
+
+  @Test func solidSpansFollowCardStreaksWithoutChangingTotals() {
+    let rows = [block(0, 240, "x", .project), block(240, 300, nil, .unknown),
+                block(300, 600, "x", .project, source: "user"), block(600, 2400, "y", .project),
+                block(2400, 2460, "x", .project)]
+    let streaks = TodayReader.streaks(rows.map {
+      TodayReader.RunRow(id: $0.id, derivationId: "demo", start: $0.start.timeIntervalSince1970,
+                         end: $0.end.timeIntervalSince1970, sphereId: $0.sphereId, isSwitch: false, label: nil)
+    })
+    let view = ActivityOverview(actual: rows, cardIDs: ["x", "y"], streaks: streaks)
+    #expect(view.spans.count == 5)
+    #expect(view.spans[0].opacity == ActivityOverview.runOpacity(600))
+    #expect(view.spans[0].opacity == view.spans[2].opacity)
+    #expect(view.spans[1].opacity == 0.25)
+    #expect(view.spans[3].opacity == 1)
+    #expect(view.spans[4].opacity < view.spans[0].opacity)
+    #expect(ActivityOverview.runOpacity(3600) == 1)
+    #expect(view.byLine["x"] == 600)
+    #expect(view.unlinked == 60)
+  }
 }
