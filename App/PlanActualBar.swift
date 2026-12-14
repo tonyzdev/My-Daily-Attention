@@ -8,9 +8,6 @@ import SwiftUI
 /// the bar, so its corner is concentric with the bar's (4 + 2 = 6).
 struct PlanActualBar: View {
     let planned: Double, actual: Double, runs: [Double], scale: Double, color: Color
-    /// A stretch this long (or longer) is drawn fully opaque.
-    static let solidRunMinutes: Double = 30
-    static func opacity(_ seconds: Double) -> Double { 0.34 + 0.66 * min(1, seconds / 60 / solidRunMinutes) }
     static let height: CGFloat = 8
 
     var body: some View {
@@ -39,12 +36,12 @@ struct PlanActualBar: View {
     private var stops: [Gradient.Stop] {
         let total = runs.reduce(0, +)
         guard total > 0, runs.count > 1 else {
-            let c = color.opacity(Self.opacity(runs.first ?? actual))
+            let c = color.opacity(ActivityOverview.runOpacity(runs.first ?? actual))
             return [.init(color: c, location: 0), .init(color: c, location: 1)]
         }
         var x = 0.0, out: [Gradient.Stop] = []
         for r in runs {
-            let c = color.opacity(Self.opacity(r))
+            let c = color.opacity(ActivityOverview.runOpacity(r))
             out.append(.init(color: c, location: (x + r * 0.3) / total))
             out.append(.init(color: c, location: (x + r * 0.7) / total))
             x += r

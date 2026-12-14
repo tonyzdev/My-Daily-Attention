@@ -17,7 +17,7 @@ struct DayTimeline: View {
     var body: some View {
         let snap = model.timelineSnapshot(today: today)
         let isToday = model.viewOffset == 0
-        let overview = ActivityOverview(actual: snap.actual, cardIDs: Set(cards.map(\.id)))
+        let overview = ActivityOverview(actual: snap.actual, cardIDs: Set(cards.map(\.id)), streaks: snap.streaks)
         let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(TimelineCanvas.origin(today)) / 3600)
         VStack(spacing: 0) {
             ZStack(alignment: .leading) {
