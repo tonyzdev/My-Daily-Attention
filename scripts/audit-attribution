@@ -1,0 +1,10 @@
+#!/bin/bash
+# Build the local maintenance tool against the same Debug modules as the app.
+# Run xcodegen and a Debug build with -derivedDataPath build/DerivedData first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+products=build/DerivedData/Build/Products/Debug
+swiftc -swift-version 6 -parse-as-library -target arm64-apple-macosx27.0 \
+    -I "$products" -I build/DerivedData/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite \
+    scripts/AttributionAudit.swift "$products/MDACore.o" "$products/GRDB.o" -lsqlite3 -o build/audit-attribution
+exec build/audit-attribution "$@"

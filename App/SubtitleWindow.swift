@@ -38,6 +38,7 @@ struct SubtitleView: View {
     @State private var filter = ""
     @State private var editError: String?
     @State private var hideAway = false
+    @State private var showDifferences = false
     @State private var loading = false
 
     @State private var period: DayPeriod?
@@ -45,7 +46,7 @@ struct SubtitleView: View {
     var dayStart: Date { period.flatMap { WakingPeriods.noon(of: $0.day) } ?? model.now() }
     var shown: [SubtitleLogRow] {
         rows.filter { r in
-            (!hideAway || !r.isAway) &&
+            (!hideAway || !r.isAway) && (!showDifferences || r.earlierEstimate != nil) &&
             (filter.isEmpty || (r.activityKind?.label.localizedCaseInsensitiveContains(filter) == true) || r.text.localizedCaseInsensitiveContains(filter) || (r.sphereName ?? "").localizedCaseInsensitiveContains(filter))
         }
     }
@@ -58,6 +59,8 @@ struct SubtitleView: View {
                 Button { dayOffset += 1 } label: { Image(systemName: "chevron.right") }.disabled(dayOffset >= 0)
                 TextField("搜索 App、标题、工作线", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220).font(Theme.font(.body))
                 Toggle("隐藏离开", isOn: $hideAway).toggleStyle(.checkbox).font(Theme.font(.body))
+                Toggle("归属有分歧",isOn:$showDifferences).toggleStyle(.checkbox).font(Theme.font(.body))
+                    .help("只看即时归类与日梦在字幕中点的工作线不同的记录")
                 Spacer()
                 Text("\(shown.count) 行").font(Theme.num(.caption)).foregroundStyle(Theme.dim)
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.disabled(loading)
@@ -76,6 +79,10 @@ struct SubtitleView: View {
                             Text(Self.dur(r.end.timeIntervalSince(r.start))).font(Theme.num(.caption)).foregroundStyle(Theme.faint).frame(width: Self.durW, alignment: .trailing)
                             RoundedRectangle(cornerRadius: 2).fill(r.isAway ? Color.clear : r.sphereName != nil ? Theme.sphere(r.colorToken) : TimelineStyle().activity(r.activityKind ?? .unknown)).frame(width: 4)
                             VStack(alignment: .leading, spacing: Space.s1) {
+                                if let prior=r.earlierEstimate {
+                                    Text("即时估计为「\(prior)」 · 日梦判断不同，右键可修正")
+                                        .font(Theme.font(.caption)).foregroundStyle(Theme.warning)
+                                }
                                 Text(r.text).font(Theme.font(.body)).foregroundStyle(r.isAway ? Theme.dim : Theme.ink).textSelection(.enabled)
                                 if let n = r.sphereName {
                                     Text(n + sourceLabel(r.source))
@@ -125,6 +132,13 @@ struct SubtitleView: View {
 
     func sourceLabel(_ source: String?) -> String {
         switch source {
+        case "chat_channel": "（沟通渠道）"
+        case "chat_correction": "（历史纠正）"
+        case "wechat_chat": "（微信同名会话）"
+        case "unverified_window": "（会话未确认）"
+        case "tool_window": "（工具维护）"
+        case "codex_topic": "（已识别工作区的正文线索）"
+        case "codex_continuity": "（工作区连续证据）"
         case "lark_chat": "（飞书同名会话）"
         case "codex_semantic": "（会话内容推测）"
         case "codex_workspace": "（Codex 工作区）"

@@ -127,9 +127,12 @@ public actor ScreenshotPipeline {
     public func process(_ img: CGImage, at: Date, bundleID: String?, appName: String? = nil, windowTitle: String? = nil,
                         ocrRect: CGRect? = nil, quality: Double = 0.5) async throws -> Outcome {
         var windowTitle = PrivacyRules.isSensitive(bundleID) ? nil : windowTitle
-        if LarkNavigation.isLark(bundleID), LarkNavigation.needsHeader(windowTitle ?? ""), let ocrRect,
+        let weChat = bundleID == ForegroundEvidence.wechat
+        let needsChat = weChat ? WeChatHeader.generic(windowTitle ?? "") :
+            LarkNavigation.isLark(bundleID) && LarkNavigation.needsHeader(windowTitle ?? "")
+        if needsChat, let ocrRect,
            let projects = try? await db.writer.read({ db -> [String:String] in
-               guard try !AttentionRules.privateApps(db).contains(appName ?? "") else { return [:] }
+               guard let appName, try !AttentionRules.privateApps(db).contains(appName) else { return [:] }
                return ActivityKinds.chatMap(try Sphere.fetchAll(db))
            }), !projects.isEmpty {
             let request = VNRecognizeTextRequest()
@@ -141,7 +144,7 @@ public actor ScreenshotPipeline {
                 let r = result.boundingBox
                 return .init(text,x:0.25 + r.minX * 0.75,y:(1-r.maxY)*0.25,w:r.width*0.75,h:r.height*0.25)
             }
-            windowTitle = LarkNavigation.header(boxes,projects:projects) ?? windowTitle
+            windowTitle = (weChat ? WeChatHeader.header(boxes,projects:projects) : LarkNavigation.header(boxes,projects:projects)) ?? windowTitle
         }
         // Only inspect the project header of an already permitted foreground capture.
         // Recheck even near-duplicates: a workspace change may leave the dHash unchanged.

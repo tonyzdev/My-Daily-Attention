@@ -136,6 +136,13 @@ struct AgentLog {
                 case "turn_aborted", "task_cancelled": phase = .interrupted
                 case "task_complete":
                     text = p.last_agent_message ?? detail
+                    if let final=p.last_agent_message,final.count>=36 {
+                        let evidence=ReplyEvidence(at:at,text:final)
+                        if replies.last?.hashes != evidence.hashes {
+                            replies.append(evidence)
+                            if replies.count>10 {replies.removeFirst()}
+                        }
+                    }
                     phase = AgentPhase.conclusion(text)
                 case "user_input_requested", "request_user_input": phase = .decision
                 case "item_completed":

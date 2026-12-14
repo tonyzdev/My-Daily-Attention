@@ -162,6 +162,7 @@ final class ActivityRecorder {
             locked: locked, fullScreen: window.map { w in NSScreen.screens.contains { $0.frame.size == w.frame.size } } ?? false,
             mouse: [mouse.x, mouse.y],
             mediaPlaying: !locked && (front.map { MediaPlayback.frontAppIsPlayingVideo($0) } ?? false))
+        sample.windowID = window?.id
         if locked || PrivacyRules.isSensitive(bundle) {
             sample.windowTitle = nil
             reading = nil
