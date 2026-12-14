@@ -130,7 +130,7 @@ struct TopBar: View {
                     Chip(text: r.day == DayKey.string(for:snap.now) ? "今日日梦 ›" : WakingPeriods.nextDay(r.day) == DayKey.string(for:snap.now) ? "昨日日梦 ›" : "查看晨报 ›", color: r.shownAt == nil ? Theme.ink : Theme.dim)
                 }.buttonStyle(.plain)
             }
-            if model.backend == .codex && !model.codexOK { Chip(text: "Codex 异常", color: Theme.error).help(model.codexStatus) }
+            if model.usingCodex && !model.codexOK { Chip(text: "Codex 异常", color: Theme.error).help(model.codexStatus) }
         }
         .padding(.horizontal, Space.margin)
         .frame(height: WidgetGrid.topBar)

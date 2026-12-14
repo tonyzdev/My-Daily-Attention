@@ -186,7 +186,7 @@ public struct QuickTidy: LLMTask {
            proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的线时才提议，否则 null。杂务/邮件归到杂务类的线。
            用户说"我要做 X""开始搞 X""接下来做 X"这类话、X 是一件要持续一段时间的事、又没有合适的已有线时，提议新线，名字用 X 的简短说法（不超过 12 字）。
            一次性、很快能做完的小事不提议新线。
-        3. 读内容：\(input.localInputs == true ? Self.localNote : Self.mediaNote)
+        3. 读内容：\(input.localInputs == true ? Self.localNote : Self.mediaNote)\(input.localInputs == true && !input.imagePaths.isEmpty ? "附图按 imageIndex 顺序读取，链接只使用本机正文。" : "")
         4. title 不超过 20 字，summary 一两句话，只写客观内容，不给建议。
         5. next_step：intents 含 todo 时，写这件要做的事（用用户的原话，简短）；其余情况为 null。不要替用户编下一步。
         6. 提醒（remind_trigger / remind_at / remind_text / remind_delay_min）：用户要求提醒、或说了要在某个时刻做某事时填，否则全为 null。
@@ -281,14 +281,15 @@ public struct QuickTidyJob: JobHandler {
         }
         guard !pending.isEmpty else { return "nothing to tidy" }
         let entries = pending
-        let textOnly = runner.textOnly
+        let caps = runner.capabilities(QuickTidy.self)
+        let textOnly = !caps.images
         // Text-only backend (DeepSeek): images → local OCR, links → page fetched here (title + text). Nothing is uploaded.
         var local: [String: (String?, String)] = [:]
-        if textOnly {
+        if textOnly || !caps.web {
             for e in entries {
-                if let p = e.imagePath {
+                if textOnly, let p = e.imagePath {
                     local[e.id] = (LocalText.ocr(URL(fileURLWithPath: p)).map { "【截图，本机 OCR 识别的文字】\n" + $0 } ?? "【截图，OCR 没识别出文字】", "ocr")
-                } else if let u = e.url.flatMap(URL.init(string:)) {
+                } else if !caps.web, let u = e.url.flatMap(URL.init(string:)) {
                     if let pg = await pageText(u) {
                         local[e.id] = ([pg.title.map { "标题：\($0)" }, pg.text.isEmpty ? nil : "正文节选：\n\(pg.text)"].compactMap { $0 }.joined(separator: "\n"), "page_text")
                     } else { local[e.id] = (nil, "url_only") }
@@ -317,7 +318,7 @@ public struct QuickTidyJob: JobHandler {
             imagePaths: uploads,
             recentTime: recent,
             recentSaid: said,
-            localInputs: textOnly ? true : nil,
+            localInputs: !caps.web ? true : nil,
             secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date()).promptBlock(.full) })
         let result = try await runner.run(QuickTidy(), input, jobID: job.id)
         try await QuickTidyJob.apply(result.output, callID: result.callID, entries: entries, spheres: spheres, db: db, openIDs: Set(steps.map(\.id)))

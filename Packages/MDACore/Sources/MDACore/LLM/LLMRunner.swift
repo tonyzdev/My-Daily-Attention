@@ -10,11 +10,13 @@ public struct LLMRunner: Sendable {
     public let backend: any LLMBackend
     /// DeepSeek (text only). Used only when it is the selected backend; never as a fallback.
     public let secondary: (any LLMBackend)?
+    let secret: CompatibleBackend.Secret
     public let archiveRoot: URL?
     public let settings: SettingsStore
     public var gate: BackendGate { BackendGate(settings) }
 
-    public init(db: AppDatabase, backend: any LLMBackend, secondary: (any LLMBackend)? = nil, archiveRoot: URL? = AppPaths.llmArchiveDir) {
+    public init(db: AppDatabase, backend: any LLMBackend, secondary: (any LLMBackend)? = nil, archiveRoot: URL? = AppPaths.llmArchiveDir, secret: @escaping CompatibleBackend.Secret = {_,_ in nil}) {
+        self.secret = secret
         self.db = db; self.backend = backend; self.secondary = secondary; self.archiveRoot = archiveRoot
         self.settings = SettingsStore(db)
     }
@@ -31,9 +33,13 @@ public struct LLMRunner: Sendable {
     public func secondaryConfig(for tier: LLMTier) -> ModelConfig {
         ModelConfig(model: gate.deepseekModel(for: tier), reasoningEffort: tier == .fast ? "none" : "high")
     }
-    /// The selected backend takes text only (DeepSeek): jobs send OCR text instead of images, fetched page text
-    /// instead of links, and skip what only images can answer (keyframes).
-    public var textOnly: Bool { gate.choice == .deepseek }
+    public var textOnly: Bool { !capabilities(QuickTidy.self).images }
+    func capabilities<T: LLMTask>(_ task: T.Type) -> (images: Bool, web: Bool) {
+        switch route(tier: T.tier,task:T.name) {
+        case .run(let client,_): return (client.supportsImages,client.supportsWebSearch)
+        case .wait(let name,_): return (name == backend.name && backend.supportsImages, name == backend.name && backend.supportsWebSearch)
+        }
+    }
 
     public enum Route: Sendable {
         case run(any LLMBackend, ModelConfig)
@@ -44,9 +50,19 @@ public struct LLMRunner: Sendable {
 
     /// Where a call goes now: always the selected backend, never the other one. Codex paused for quota → wait
     /// (until the reset, or until the user switches). DeepSeek without a key → wait (until a key is saved).
-    public func route(tier: LLMTier, now: Date = Date(), forcePrimary: Bool = false) -> Route {
+    public func route(tier: LLMTier, task: String = "", now: Date = Date(), forcePrimary: Bool = false) -> Route {
         if forcePrimary { return .run(backend, modelConfig(for: tier)) }
-        switch gate.choice {
+        let wait = Route.wait(backend: "compatible", until: now.addingTimeInterval(3600))
+        guard let routes = try? ModelRoutes.load(settings) else { return wait }
+        let id = routes.selected(task, fallback: gate.choice)
+        guard let builtin = BackendChoice(rawValue:id) else {
+            guard let profile = routes.connections.first(where: { $0.id == id }) else { return wait }
+            let model = profile.model(tier)
+            let client = CompatibleBackend(profile,model:model,key:profile.credential.flatMap { secret($0,profile.baseURL) })
+            guard client.isConfigured else { return wait }
+            return .run(client,ModelConfig(model:model,reasoningEffort:"none"))
+        }
+        switch builtin {
         case .deepseek:
             guard let s = secondary, s.isConfigured else { return .wait(backend: Self.deepseekName, until: now.addingTimeInterval(3600)) }
             return .run(s, secondaryConfig(for: tier))
@@ -56,8 +72,8 @@ public struct LLMRunner: Sendable {
         }
     }
 
-    public func canRun(tier: LLMTier, now: Date = Date()) -> Bool {
-        if case .run = route(tier: tier, now: now) { return true }
+    public func canRun(tier: LLMTier, task: String = "", now: Date = Date()) -> Bool {
+        if case .run = route(tier: tier, task: task, now: now) { return true }
         return false
     }
 
@@ -75,7 +91,7 @@ public struct LLMRunner: Sendable {
         var lastBackend: String?
         for _ in 0..<4 {
             let (be, model): (any LLMBackend, ModelConfig)
-            switch route(tier: T.tier, forcePrimary: forcePrimary) {
+            switch route(tier: T.tier, task: T.name, forcePrimary: forcePrimary) {
             case .wait(let b, let until): throw LLMError.waiting(backend: b, until: until)
             case .run(let b, let m): (be, model) = (b, m)
             }
@@ -83,7 +99,7 @@ public struct LLMRunner: Sendable {
             if (!images.isEmpty && !be.supportsImages) || (search && !be.supportsWebSearch) {
                 throw LLMError.backendUnavailable("\(be.name) can't take images or read links (\(T.name))")
             }
-            if lastBackend != be.name { feedback = nil }
+            if let lastBackend, lastBackend != be.name { throw LLMError.backendUnavailable("模型配置已切换，请重试") }
             lastBackend = be.name
             let callID = IDs.new()
             let fullPrompt = feedback.map { prompt + "\n\n【上一次输出不符合要求】\n\($0)\n请重新输出完整的 JSON，严格符合 schema。" } ?? prompt

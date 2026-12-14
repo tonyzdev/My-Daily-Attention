@@ -315,7 +315,9 @@ final class AppModel {
         didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); browser.resetBoundary(); Task { await refresh() } } }
     }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
-    /// The one AI backend for every task (takes effect for the next job).
+    var modelRoutes = ModelRoutes()
+    var customDefault: ModelConnection? { modelRoutes.connections.first { $0.id == modelRoutes.primary } }
+    var usingCodex: Bool { modelRoutes.primary == nil && backend == .codex }
     var backend = BackendChoice.codex {
         didSet {
             guard oldValue != backend, let core else { return }
@@ -329,7 +331,7 @@ final class AppModel {
     func refreshCodexHealth() {
         healthTask?.cancel()
         healthTask = nil
-        guard backend == .codex, !isDemo else {
+        guard usingCodex, !isDemo else {
             codexOK = true
             codexStatus = "Codex 未启用"
             return
@@ -344,7 +346,7 @@ final class AppModel {
 
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
-    private static var credentialDirectory: URL {
+    nonisolated static var credentialDirectory: URL {
         if ProcessInfo.processInfo.environment["MDA_SUPPORT_DIR"]?.isEmpty == false {
             return AppPaths.supportDir.appendingPathComponent("TestAccount")
         }
@@ -616,6 +618,7 @@ final class AppModel {
         fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
         deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
         let g = BackendGate(st)
+        do { modelRoutes = try ModelRoutes.load(st) } catch { lastError = "模型连接读取失败，AI 请求已暂停" }
         self.backend = g.choice
         dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
     }

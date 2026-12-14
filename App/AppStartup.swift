@@ -11,7 +11,9 @@ enum AppStartup {
         }
         let db = try AppDatabase.onDisk()
         try await db.writer.write { try WakingPeriods.installDefault($0) }
-        let core = await AppCore(db: db, backend: primary, secondary: secondary)
+        let core = await AppCore(db: db, backend: primary, secondary: secondary, secret: { id, address in
+            try? LocalCredential.connection(id, address).read()
+        })
         try await core.start()
         return core
     }

@@ -3,7 +3,17 @@ import Foundation
 
 /// Only sealed records cross the filesystem boundary. No version or signing identity in the path.
 struct LocalCredential: Sendable {
-    enum Slot: String { case deepseek, relay }
+    enum Slot: Sendable {
+        case deepseek, relay, connection(UUID, String)
+        var rawValue: String {
+            switch self {
+            case .deepseek: "deepseek"
+            case .relay: "relay"
+            case let .connection(id, address):
+                id.uuidString + "-" + SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
+            }
+        }
+    }
     let root: URL
     let slot: Slot
 

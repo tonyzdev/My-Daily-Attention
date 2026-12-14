@@ -14,6 +14,7 @@ extension AppModel {
     }
 
     var aiIssue: String? {
+        if let customDefault { return customDefault.credential.flatMap { try? LocalCredential.connection($0,customDefault.baseURL).read() } == nil && customDefault.credential != nil ? "请检查自定义连接密钥" : nil }
         if backend == .deepseek {
             if deepseekKey.status == .failed { return "DeepSeek 密钥读取失败" }
             return deepseekHasKey ? nil : "未设置 DeepSeek 密钥"
@@ -170,6 +171,7 @@ struct DashboardOverview: View {
     }
 
     private var aiDetail: String {
+        if let c = model.customDefault { return c.title + " · " + c.fast }
         if model.backend == .deepseek { return "DeepSeek · " + model.dsFastModel }
         return model.isDemo ? "Codex · 示例模式" : model.codexStatus
     }
