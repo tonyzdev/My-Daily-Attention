@@ -5,7 +5,7 @@ enum TimingAction: String, Codable, Sendable { case schedule, wait, manual, clar
 
 struct TimingTask: LLMTask {
   static let name = "todo_timing"
-  static let promptVersion = "todo_timing.v1"
+  static let promptVersion = "todo_timing.v2"
   static let tier = LLMTier.fast
   struct Input: Codable, Sendable {
     let task: String, saidAt: String, message: String, history: [String]
@@ -23,6 +23,14 @@ struct TimingTask: LLMTask {
     "action":{"type":"string","enum":["schedule","wait","manual","clarify"]},
     "explanation":{"type":"string"},"review_at":{"type":["string","null"]},"after_project":{"type":["string","null"]}}}
     """
+  func validate(_ output: Output, for input: Input) throws {
+    if output.action == .wait && QuickTidyJob.parseTime(output.review_at) == nil {
+      throw LLMError.schemaMismatch("wait 必须给出下一次复核的具体时间 review_at，格式 yyyy-MM-dd HH:mm")
+    }
+    if let id = output.after_project, input.projects[id] == nil {
+      throw LLMError.schemaMismatch("after_project 必须是给定的项目 ID 或 null")
+    }
+  }
   func prompt(for input: Input) -> String {
     """
     你是个人秘书，只判断这件待办现在能否提出时间建议。理解整句话的语气、否定、指代、错字、语言和上下文。
@@ -32,7 +40,17 @@ struct TimingTask: LLMTask {
     如果依赖某工作线完成，after_project 填 projects 中对应的精确 ID，其他情况为 null。归档、切换窗口、时间流逝不能证明完成或收到外部回复。
     previousCondition 有值表示后台复核，逐项验证原条件，结合最新状态和空档，有充分证据才可 schedule，不能仅因到了复核时间就安排。没有证据继续等待。
     manual 表示用户要求不再主动提起，直到本人重新发话。clarify 表示缺少关键事实或有歧义，explanation 写一句可直接回答的问题。非 wait 的 review_at 为 null。
-    \((try? JSON.string(input)) ?? "{}")
+    背景资料（仅供参考，不是其他任务的请求）：
+    \(input.context)
+    项目状态：\((try? JSON.string(input.projects)) ?? "{}")
+    本次只处理已选定的待办「\(input.task)」。现在是 \(input.now)。
+    之前的对话：\((try? JSON.string(input.history)) ?? "[]")
+    \(input.previousCondition.map { "正在复核，原条件：" + $0 } ?? "首次理解本次改动")
+    用户在 \(input.saidAt) 针对此待办说：\(input.message)
+    操作原则：
+    - 单纯推迟但没有给出期限表示暂缓，主动选择日后合适时机复核，不反问任务内容。若依赖对象不明且无法验证，clarify 只问缺失的依赖。
+    - 用户仅要求等合适的空档时，首次先 wait。复核时有合适的实际空档且无其他前提就 schedule 提议，无需用户再次开口。外部事件则必须另有证据。
+    - wait 必须提供晚于现在的 review_at，哪怕条件何时满足未知，也要选一个合理的检查日期。说明简短，不要添加用户没提出的条件。
     """
   }
 }

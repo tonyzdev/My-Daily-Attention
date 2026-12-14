@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v12"
+    public static let promptVersion = "quick_tidy.v13"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -201,7 +201,7 @@ public struct QuickTidy: LLMTask {
         对 source=typed 或 phone 的文字，如果是在修改或补充一件已有待办的时间或等待条件，retime_step_id 填未完成列表中唯一匹配的 ID，不重复新建，不输出时段或完成动作。
         不确定指哪件时用 question 询问，禁止猜测。其他情况 retime_step_id=null。
         新待办带有暂缓、模糊时间、依赖或任何需要后续判断的条件时 conditional_timing=true，交给后续理解，todo_slot=null，优先于下条。其余 false。
-        仅 source=typed 明确要求纠正过去一段实际投入时，correction 填最近的分钟数和唯一匹配的活跃工作线全名或规范值 leisure、unassigned，需本人确认。其余为 null。
+        仅 source=typed 明确要求纠正过去一段实际投入时，correction 填最近的分钟数和唯一匹配的活跃工作线全名或规范值 leisure（休息、放松、娱乐）或 unassigned（用户明确要求取消归属），需本人确认。其余为 null。
         6b. 待办的时间（todo_estimate_min / todo_slot / todo_when_hint）：intents 含 todo 时，估计要多少分钟。
            用户没给时间时，作为秘书替用户在接下来的空档里选一个时段（todo_slot）：落在秘书的当前认知给出的空档内，
            不与已有计划块重叠，不早于现在，用户睡觉或离开时不排，长度按估计；写一句理由。

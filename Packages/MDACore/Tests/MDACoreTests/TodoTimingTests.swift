@@ -198,3 +198,23 @@ extension TodoTimingTests {
     }
   }
 }
+
+extension TodoTimingTests {
+  @Test func missingReviewTimeIsReturnedToModelForRepair() async throws {
+    let store = try AppDatabase.inMemory()
+    let backend = QuotaFake(reset: Date(), enforces: false) { request, attempt in
+      if attempt == 1 {
+        return #"{"action":"wait","explanation":"待复核","review_at":null,"after_project":null}"#
+      }
+      #expect(request.prompt.contains("wait 必须给出下一次复核"))
+      return #"{"action":"wait","explanation":"待复核","review_at":"2026-12-15 10:00","after_project":null}"#
+    }
+    backend.back = true
+    let input = TimingTask.Input(task: "读资料", saidAt: "2026-12-14 10:00", message: "稍后再议",
+      history: [], previousCondition: nil, now: "2026-12-14 10:00", context: "", projects: [:])
+    let runner = LLMRunner(db: store, backend: backend, archiveRoot: nil)
+    let result = try await runner.run(TimingTask(), input)
+    #expect(backend.calls == 2)
+    #expect(result.output.review_at == "2026-12-15 10:00")
+  }
+}
