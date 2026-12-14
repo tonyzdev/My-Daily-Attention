@@ -25,18 +25,22 @@ public final class AppCore: Sendable {
         self.queue = JobQueue(db: db)
         self.scheduler = Scheduler(db: db)
 
-        await queue.register(QuickTidyJob.kind, QuickTidyJob(db: db, runner: runner))
+        await queue.register(QuickTidyJob.kind, QuickTidyJob(db: db, runner: runner, queue: queue))
 
         await queue.register(SubtitleAttributionJob.kind, SubtitleAttributionJob(db: db, runner: runner, queue: queue))
         await queue.register(KeyframeJob.kind, KeyframeJob(db: db, runner: runner))
         await queue.register(ScreenshotCleanupJob.kind, ScreenshotCleanupJob(db: db))
         await queue.register(LineClaimJob.kind, LineClaimJob(db: db, runner: runner))
         await queue.register(DaydreamStepJob.kind, DaydreamStepJob(db: db, runner: runner, queue: queue))
+        await queue.register(TimingJob.kind, TimingJob(db: db, runner: runner, queue: queue))
         await queue.register(ReplanJob.kind, ReplanJob(db: db, runner: runner))
         await queue.register(DeadlineBackfillJob.kind, DeadlineBackfillJob(db: db, runner: runner))
         self.screenshots = ScreenshotPipeline(db: db, agents: agents)
 
         let queue = self.queue
+        await scheduler.register(.init(id: TimingJob.kind, rule: .interval(every: 60)) { now in
+            try await TodoTiming.enqueueDue(db: db, queue: queue, now: now)
+        })
         await scheduler.register(.init(id: TriggerID.subtitleBatch, rule: .interval(every: Self.subtitleEvery)) { now in
             try await AppCore.cutSubtitleBatch(db: db, queue: queue, until: now)
         })

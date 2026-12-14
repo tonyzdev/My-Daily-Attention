@@ -97,6 +97,7 @@ import Testing
                            arguments: [a.id, bj("2026-12-09 08:06").unix])
         }
         try InboxStore(db).retimeTodo("t2", when: "下午 3 点后", now: bj("2026-12-09 08:10"))
+        try modelSchedules(db, id: "t2", now: bj("2026-12-09 08:10"))
         let p = try await db.writer.read { try Replan.prepare($0, now: bj("2026-12-09 08:30"), reason: "r") }
         let step = try #require(p.input.lines.first?.open_steps.first { $0.id == "t2" })
         #expect(step.estimate_min == 50 && step.when_hint == "下午 3 点后" && step.user_said)
@@ -148,6 +149,7 @@ import Testing
         #expect(try why("2026-12-09 10:05") == nil)                    // 6 min after it
         // The user moved a to-do: re-plan now, without waiting out the 30 min.
         try InboxStore(db).retimeTodo("t1", when: "下午出门前", now: bj("2026-12-09 10:06"))
+        try modelSchedules(db, id: "t1", now: bj("2026-12-09 10:06"))
         #expect(try why("2026-12-09 10:07") == "用户改了待办的时间")
         // Away: never.
         #expect(try why("2026-12-09 11:00") == nil)
@@ -173,6 +175,7 @@ import Testing
                            arguments: [ReplanJob.kind])
         }
         try InboxStore(db).retimeTodo("t1", when: "中午", now: bj("2026-12-09 08:55"))
+        try modelSchedules(db, id: "t1", now: bj("2026-12-09 08:55"))
         #expect(try await why("2026-12-09 08:56") == "用户改了待办的时间")
         #expect(try await !Replan.enqueueIfDue(db: db, queue: queue, now: bj("2026-12-09 08:56")))
         let jobs = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM jobs WHERE kind = ?", arguments: [ReplanJob.kind]) }
@@ -182,6 +185,7 @@ import Testing
             await #expect(throws: (any Error).self) { _ = try await Replan.run(db: db, runner: runner, now: bj(t), reason: "x") }
         }
         try InboxStore(db).retimeTodo("t1", when: "晚上", now: bj("2026-12-09 11:00"))
+        try modelSchedules(db, id: "t1", now: bj("2026-12-09 11:00"))
         #expect(try await why("2026-12-09 11:01") == nil)
     }
 

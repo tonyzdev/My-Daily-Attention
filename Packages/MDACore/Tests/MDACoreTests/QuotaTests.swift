@@ -43,8 +43,8 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         let obj = try JSONSerialization.jsonObject(with: Data(try tidyEcho(r).utf8)) as! [String: Any]
         let items = (obj["items"] as! [[String: Any]]).map { i -> [String: Any] in
             var i = i
-            for k in ["completes_sphere_id", "remind_at", "remind_text", "due_at", "preference", "answer", "status", "remind_trigger", "remind_delay_min", "todo_estimate_min", "todo_slot", "todo_when_hint"] { i[k] = NSNull() }
-            i["intents"] = ["note"]; i["completed_step_ids"] = [String]()
+            for k in ["completes_sphere_id", "remind_at", "remind_text", "due_at", "preference", "answer", "status", "remind_trigger", "remind_delay_min", "todo_estimate_min", "todo_slot", "todo_when_hint", "correction", "retime_step_id"] { i[k] = NSNull() }
+            i["conditional_timing"] = false; i["intents"] = ["note"]; i["completed_step_ids"] = [String]()
             return i
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: ["items": items]), as: UTF8.self)

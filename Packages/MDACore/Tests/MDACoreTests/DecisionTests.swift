@@ -97,8 +97,7 @@ extension DecisionTests {
         try ReplanTests().present(store, "2026-12-09 08:15", "2026-12-09 08:22")
         try ReplanTests().present(store, "2026-12-09 08:28", "2026-12-09 08:30")
         try store.writer.write { db in
-            #expect(RecentCorrection("记得刚才 10 分钟算休息") == nil)
-            let request = try #require(RecentCorrection("刚才 10 分钟算休息。"))
+            let request = RecentCorrection(minutes: 10, target: "leisure")
             let receipt = try request.apply(db, now: now)
             #expect(receipt.seconds == 240)
             let period = DayPeriod(day: "2026-12-09", start: now.addingTimeInterval(-900), end: now)
@@ -109,7 +108,7 @@ extension DecisionTests {
             let restored = try TodayReader.snapshot(db, now: now, period: period)
             #expect(restored.perSphere[Leisure.id] == nil)
             #expect(restored.stats.atComputerSeconds == 540)
-            let ambiguous = try #require(RecentCorrection("过去5分钟归到不存在的项目"))
+            let ambiguous = RecentCorrection(minutes: 5, target: "不存在的项目")
             #expect(throws: RecentCorrection.Failure.self) { try ambiguous.apply(db, now: now) }
         }
     }
@@ -127,6 +126,7 @@ extension DecisionTests {
             #expect(try !Replan.prepare(db, now: now, reason: "测试").steps.contains("t1"))
         }
         try InboxStore(store).retimeTodo("t1", when: "下午", now: now.addingTimeInterval(1))
+        try modelSchedules(store, id: "t1", now: now.addingTimeInterval(1))
         #expect(try store.writer.read { try Replan.prepare($0, now: now.addingTimeInterval(2), reason: "测试").steps.contains("t1") })
     }
 }
