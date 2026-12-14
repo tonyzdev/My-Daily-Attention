@@ -281,8 +281,8 @@ public struct QuickTidyJob: JobHandler {
         }
         guard !pending.isEmpty else { return "nothing to tidy" }
         let entries = pending
-        let attachImages = runner.supportsImages(for: QuickTidy.tier)
-        let localInputs = runner.gate.choice == .deepseek
+        let attachImages = runner.supportsImages(for: QuickTidy.tier, task: QuickTidy.name)
+        let localInputs = runner.usesLocalPages(QuickTidy.self)
         var local: [String: (String?, String)] = [:]
         if localInputs {
             for e in entries {

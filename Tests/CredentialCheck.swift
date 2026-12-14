@@ -17,6 +17,15 @@ struct CredentialCheck {
         let key = Credential("Test", variable: "TEST", item: item, legacyRead: { fatalError("Implicit keychain read") }, environment: [:])
         try check(await key.perform(.refresh))
         try check(key.status == .missing)
+        let id = UUID()
+        let profile = LocalCredential(root: root, slot: .connection(id,"https://a.invalid/v1"), accountDirectory: account)
+        let changed = LocalCredential(root: root, slot: .connection(id,"https://b.invalid/v1"), accountDirectory: account)
+        let synthetic = UUID().uuidString
+        try profile.save(synthetic)
+        try check(try profile.read() == synthetic)
+        try check(try changed.read() == nil)
+        try check(try item.read() == nil)
+        try profile.delete()
         let first = UUID().uuidString, next = UUID().uuidString
         try check(await key.perform(.save(" \(first)\n")))
         try check(key.status == .saved && key.value == first)

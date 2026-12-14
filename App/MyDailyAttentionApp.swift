@@ -315,21 +315,25 @@ final class AppModel {
         didSet { if oldValue != dayBoundary { try? core?.settings.set(DayKeys.boundary, dayBoundary); browser.resetBoundary(); Task { await refresh() } } }
     }
     var fastModel = "" { didSet { if oldValue != fastModel, !fastModel.isEmpty { try? core?.settings.set(SettingKey.fastModel, fastModel) } } }
-    /// The one AI backend for every task (takes effect for the next job).
-    var backend = BackendChoice.codex {
-        didSet {
-            guard oldValue != backend, let core else { return }
-            let c = backend
-            refreshCodexHealth()
-            Task { try? await core.setBackend(c); await refreshCounts() }
+    var connectionIssue: String?
+    func checkConnectionKeys() {
+        let inUse = Set(modelRoutes.overrides.values).union([modelRoutes.primary].compactMap { $0 })
+        let missing = modelRoutes.connections.first { profile in
+            guard inUse.contains(profile.id), let id = profile.credential else { return false }
+            return (try? LocalCredential.connection(id, profile.baseURL).read()) == nil
         }
+        connectionIssue = missing.map { "请检查「\($0.title)」的密钥" }
     }
+    var modelRoutes = ModelRoutes()
+    var customDefault: ModelConnection? { modelRoutes.connections.first { $0.id == modelRoutes.primary } }
+    var usingCodex: Bool { modelRoutes.primary == nil && backend == .codex }
+    var backend = BackendChoice.codex
     @ObservationIgnored private var healthTask: Task<Void, Never>?
 
     func refreshCodexHealth() {
         healthTask?.cancel()
         healthTask = nil
-        guard backend == .codex, !isDemo else {
+        guard usingCodex, !isDemo else {
             codexOK = true
             codexStatus = "Codex 未启用"
             return
@@ -344,7 +348,7 @@ final class AppModel {
 
     var dsFastModel = "" { didSet { if oldValue != dsFastModel, !dsFastModel.isEmpty { try? core?.settings.set(SettingKey.deepseekFastModel, dsFastModel) } } }
     var dsDeepModel = "" { didSet { if oldValue != dsDeepModel, !dsDeepModel.isEmpty { try? core?.settings.set(SettingKey.deepseekDeepModel, dsDeepModel) } } }
-    private static var credentialDirectory: URL {
+    nonisolated static var credentialDirectory: URL {
         if ProcessInfo.processInfo.environment["MDA_SUPPORT_DIR"]?.isEmpty == false {
             return AppPaths.supportDir.appendingPathComponent("TestAccount")
         }
@@ -616,6 +620,8 @@ final class AppModel {
         fastModel = st.get(SettingKey.fastModel, default: ModelConfig.defaultFast.model)
         deepModel = st.get(SettingKey.deepModel, default: ModelConfig.defaultDeep.model)
         let g = BackendGate(st)
+        do { modelRoutes = try ModelRoutes.load(st) } catch { lastError = "模型连接读取失败，AI 请求已暂停" }
+        checkConnectionKeys()
         self.backend = g.choice
         dsFastModel = g.deepseekModel(for: .fast); dsDeepModel = g.deepseekModel(for: .deep)
     }

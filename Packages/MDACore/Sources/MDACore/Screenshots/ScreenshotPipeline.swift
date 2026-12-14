@@ -76,12 +76,26 @@ public struct Fingerprint: Sendable, Equatable {
 public enum OCR {
     /// Vision text recognition (zh-Hans + en), grouped into regions (OCRLayout's stored form).
     public static func text(_ img: CGImage) -> String {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.recognitionLanguages = ["zh-Hans", "en-US"]
-        req.usesLanguageCorrection = true
-        try? VNImageRequestHandler(cgImage: img, options: [:]).perform([req])
-        let boxes = (req.results ?? []).compactMap { o -> OCRLayout.Box? in
+        func recognize(_ level: VNRequestTextRecognitionLevel) throws -> [VNRecognizedTextObservation] {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = level
+            let languages = ["zh-Hans", "en-US"]
+            if level == .accurate {
+                request.recognitionLanguages = languages
+            } else {
+                let supported = try request.supportedRecognitionLanguages()
+                request.recognitionLanguages = languages.filter(supported.contains)
+            }
+            request.usesLanguageCorrection = true
+            try VNImageRequestHandler(cgImage: img, options: [:]).perform([request])
+            return request.results ?? []
+        }
+        // The accurate Vision engine can throw during model initialization.
+        // Retry locally only on failure, never when recognition simply finds no text.
+        let observations: [VNRecognizedTextObservation]
+        do { observations = try recognize(.accurate) }
+        catch { observations = (try? recognize(.fast)) ?? [] }
+        let boxes = observations.compactMap { o -> OCRLayout.Box? in
             guard let s = o.topCandidates(1).first?.string else { return nil }
             let r = o.boundingBox   // Vision: normalised, origin bottom-left
             return OCRLayout.Box(s, x: r.minX, y: 1 - r.maxY, w: r.width, h: r.height)

@@ -14,6 +14,8 @@ extension AppModel {
     }
 
     var aiIssue: String? {
+        if let connectionIssue { return connectionIssue }
+        if customDefault != nil { return nil }
         if backend == .deepseek {
             if deepseekKey.status == .failed { return "DeepSeek 密钥读取失败" }
             return deepseekHasKey ? nil : "未设置 DeepSeek 密钥"
@@ -170,6 +172,7 @@ struct DashboardOverview: View {
     }
 
     private var aiDetail: String {
+        if let c = model.customDefault { return c.title + " · " + c.fast }
         if model.backend == .deepseek { return "DeepSeek · " + model.dsFastModel }
         return model.isDemo ? "Codex · 示例模式" : model.codexStatus
     }

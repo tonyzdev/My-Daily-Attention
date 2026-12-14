@@ -31,11 +31,12 @@ struct DashboardSettings: View {
                     if let error = model.inboxError { Note(text: error, color: Theme.error) }
                 }
             case .ai:
-                Section("模型与服务") { aiSettings }
+                ConnectionSettings(model:model)
+                if model.customDefault == nil { Section("内置模型") { aiSettings } }
                 Section("任务") {
                     if let issue = model.aiIssue { Note(text: issue, color: Theme.error) }
-                    else if model.backend == .codex { Text(model.codexStatus).foregroundStyle(Theme.dim) }
-                    if model.backend == .codex, let until = model.codexPausedUntil {
+                    else if model.usingCodex { Text(model.codexStatus).foregroundStyle(Theme.dim) }
+                    if model.usingCodex, let until = model.codexPausedUntil {
                         QuotaLine(model: model, until: until)
                     }
                     Row("归线") { Button("立即归线") { Task { await model.attributeNow() } } }
@@ -161,11 +162,7 @@ struct DashboardSettings: View {
     }
 
     @ViewBuilder private var aiSettings: some View {
-        Row("模型提供方", help: "所有 AI 任务都用这一个；切换后从下一个任务开始生效") {
-            Picker("模型提供方", selection: $model.backend) { Text("Codex").tag(BackendChoice.codex); Text("DeepSeek").tag(BackendChoice.deepseek) }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
-        }
-        if model.backend == .codex {
+        if model.usingCodex {
             Row("快速档", help: "归线、整理粘贴、认领检查") { ModelField(placeholder: ModelConfig.defaultFast.model, text: $model.fastModel) }
             Row("日梦档", help: "夜里的日梦") { ModelField(placeholder: ModelConfig.defaultDeep.model, text: $model.deepModel) }
         } else {

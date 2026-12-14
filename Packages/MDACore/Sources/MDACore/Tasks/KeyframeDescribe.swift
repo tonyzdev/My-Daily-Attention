@@ -119,7 +119,7 @@ public struct KeyframeJob: JobHandler {
 
     public func handle(_ job: Job) async throws -> String? {
         // Text-only backend: keyframes are images only; attribution keeps what titles, URLs and OCR gave it.
-        if !runner.supportsImages(for: KeyframeDescribe.tier) { return "skipped: \(runner.gate.choice.rawValue) takes no images" }
+        if !runner.supportsImages(for: KeyframeDescribe.tier, task: KeyframeDescribe.name) { return "skipped: selected model takes no images" }
         let picks = try JSON.decode(Payload.self, job.payload).picks
         let (shots, spheres) = try await db.writer.read { db in
             (try ShotRow.fetchAll(db, sql: ShotRow.select + " AND s.id IN (\(databaseQuestionMarks(count: picks.count)))",
