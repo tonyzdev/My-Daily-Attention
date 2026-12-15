@@ -94,6 +94,11 @@ struct WidgetLineList: View {
     @State private var cardsH: CGFloat = 0
     @State private var viewportHeight: CGFloat = 0
     @State private var expanded = Set<String>()
+    @State private var priorDay: Date?
+    @State private var priorActivity: [ProjectProgress] = []
+    private var recoveryDay: Date? {
+        off == 0 && !model.isDemo && !model.recordingPaused ? day.dayStart : nil
+    }
 
     private func expansion(_ card: SphereCard) -> Binding<Bool> {
         Binding(get: { expanded.contains(card.id) }, set: { open in
@@ -107,7 +112,8 @@ struct WidgetLineList: View {
     }
 
     var body: some View {
-        let candidates = ProjectCardProgress.candidates(model: model, day: day, isToday: off == 0)
+        let previous = priorDay != nil && recoveryDay == priorDay ? priorActivity : []
+        let candidates = ProjectCardProgress.candidates(model: model, day: day, isToday: off == 0) + previous
         let rows = cards.flatMap { [$0] + (expanded.contains($0.id) ? $0.children : []) }
         let current = off == 0 ? cards.first(where: { $0.isCurrent }) : nil
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
@@ -255,6 +261,19 @@ struct WidgetLineList: View {
             #else
             if CommandLine.arguments.contains("--demo-hierarchy") { expanded = Set(cards.map(\.id)) }
             #endif
+        }
+        .task(id: recoveryDay) {
+            priorDay = nil
+            priorActivity = []
+            guard let start = recoveryDay, let db = model.core?.db else { return }
+            let now = day.now
+            // Load on entering today, not on every live snapshot or disclosure change.
+            let previous = try? await db.writer.read {
+                try ProjectProgress.previousActivity($0, now: now, dayStart: start)
+            }
+            guard !Task.isCancelled, let previous else { return }
+            priorActivity = previous
+            priorDay = start
         }
         .onChange(of: rows.map(\.id)) { _, ids in
             if let selected, !ids.contains(selected) { self.selected = nil }

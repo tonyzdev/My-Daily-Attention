@@ -64,19 +64,8 @@ extension ProjectCardProgress {
             time: .distantPast, detail: step, destination: .nextStep(id)))
       }
     }
-    var seen = Set<String>()
     let names = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.name) })
-    for block in day.actual.reversed()
-    where block.source == "ai_quick" || block.source == "daydream" {
-      guard let id = block.sphereId, let name = names[id], let text = block.title,
-        !text.isEmpty, text != name, !block.isAway, block.activityKind == .project,
-        seen.insert(id).inserted
-      else { continue }
-      result.append(
-        .init(
-          line: id, id: "activity:" + block.id, source: "活动归纳", phase: .observed, actor: .unknown,
-          time: block.end, detail: text, destination: .project))
-    }
+    result += ProjectProgress.observations(day.actual, names: names)
     guard isToday else { return result }
     if model.skydive.enabled {
       result += model.skydive.tasks.compactMap {
@@ -138,7 +127,7 @@ private struct StatusLine: View {
   @State private var show = false
   @State private var issue: String?
   private func permitted(_ fact: ProjectProgress) -> Bool {
-    if fact.id.hasPrefix("agent:") { return false }
+    if fact.id.hasPrefix("agent:") || fact.priority == .recovery { return false }
     if fact.destination == .delegation { return model.skydive.useAI }
     return true
   }

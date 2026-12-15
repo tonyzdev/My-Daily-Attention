@@ -20,6 +20,10 @@ import Testing
     let tree = SphereHierarchy([])
     let decision = fact(.decision, "选择版本", ago: 2)
     let run = fact(.running, "测试互动效果")
+    let future = fact(.decision, "尚未出现", ago: -1)
+    #expect(
+      ProjectProgress.select([run, future], card: "p", expanded: true, hierarchy: tree, now: now)
+        == run)
     #expect(decision.needsUser)
     #expect(!run.needsUser)
     #expect(
@@ -123,5 +127,65 @@ import Testing
       SchemaCheck.strictProblems(
         try JSONSerialization.jsonObject(with: Data(ProjectDigest.outputSchema.utf8))
       ).isEmpty)
+  }
+
+  @Test func previousObservationHasNoLiveTurn() throws {
+    let boundary = TodayReader.dayStart(for: now)
+    var b = TimelineBlock(
+      id: "last", lane: .actual, start: boundary.addingTimeInterval(-120),
+      end: boundary, sphereId: "p", colorToken: nil, title: "核对样本", isAway: false,
+      activityKind: .project, source: "ai_quick", isFocus: false)
+    let original = b
+    func read(_ rows: [TimelineBlock]) -> [ProjectProgress] {
+      ProjectProgress.observations(rows, names: ["p": "项目"], before: boundary)
+    }
+    let priorRows = read([b, b])
+    #expect(priorRows.count == 1)
+    let prior = try #require(priorRows.first)
+    #expect(!prior.needsUser && prior.priority == .recovery)
+    #expect(prior.rendered(subject: nil, child: nil) == "12-14 · 即时归纳 · 核对样本")
+    b.isAway = true
+    #expect(read([b]).isEmpty)
+    b = original
+    b.source = "rule_live"
+    #expect(read([b]).isEmpty)
+    b = original
+    b.end = boundary.addingTimeInterval(1)
+    #expect(read([b]).isEmpty)
+    let live = fact(.running, "核验")
+    #expect(
+      ProjectProgress.select(
+        [prior, live], card: "p", expanded: true, hierarchy: SphereHierarchy([]), now: now) == live)
+  }
+
+  @Test func onlyStructuredHandoffPromptsUser() throws {
+    func read(_ payload: String) throws -> ProjectProgress? {
+      let raw = #"{"type":"event_msg","timestamp":"2026-12-15T08:07:00Z","payload":\#(payload)}"#
+      let event = try #require(
+        AgentLog.parse(Data(raw.utf8), client: "Codex", session: "s", folder: "p"))
+      return ProjectProgress.agent(
+        event, line: "p", now: now, dayStart: TodayReader.dayStart(for: now))
+    }
+    #expect(
+      try read(#"{"type":"task_complete","last_agent_message":"不需要你批准，已经取消。"}"#)?.needsUser != true)
+    #expect(try read(#"{"type":"request_user_input"}"#)?.needsUser == true)
+  }
+
+  @Test func executionAcrossBoundaryNeedsFreshEvidence() {
+    let start = TodayReader.dayStart(for: now)
+    let event = AgentActivity(
+      client: "Codex", session: "s", folder: "p", phase: .running,
+      time: start.addingTimeInterval(-10), detail: "测试")
+    func read(_ offset: Double) -> ProjectProgress? {
+      ProjectProgress.agent(
+        event, line: "p", now: start.addingTimeInterval(offset), dayStart: start)
+    }
+    #expect(read(20)?.phase == .running)
+    #expect(read(601) == nil)
+    #expect(read(-30) == nil)
+    let old = Delegation(
+      id: "x", number: 1, title: "核验", created: start.unix - 150, changed: start.unix - 100,
+      phase: .queued, line: "p")
+    #expect(ProjectProgress.delegation(old, now: now, dayStart: start) == nil)
   }
 }

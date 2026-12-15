@@ -38,6 +38,8 @@ public struct AgentActivity: Identifiable, Equatable, Sendable {
     public let time: Date
     var submissions: [Date] = []
     var replies: [ReplyEvidence] = []
+    // Free-form conclusions are hints, not structured requests for a handoff.
+    var inferredFromReply = false
     public var title: String = ""
     public let detail: String
     public init(client: String, session: String, folder: String, phase: AgentPhase, time: Date, detail: String) {
@@ -129,6 +131,7 @@ struct AgentLog {
                   let at = date(raw), line.isMeta != true else { continue }
             let phase: AgentPhase
             var text = ""
+            var inferred = false
             if client == "Codex" {
                 guard line.type == "event_msg", let p = line.payload else { continue }
                 switch p.type {
@@ -143,8 +146,10 @@ struct AgentLog {
                             if replies.count>10 {replies.removeFirst()}
                         }
                     }
+                    inferred = true
                     phase = AgentPhase.conclusion(text)
-                case "user_input_requested", "request_user_input": phase = .decision
+                case "user_input_requested", "request_user_input":
+                    phase = .decision; detail = "请在 Codex 中查看待确认事项"
                 case "item_completed":
                     guard let item = p.item else { continue }
                     switch item.type {
@@ -177,7 +182,7 @@ struct AgentLog {
                     else if blocks.contains(where: { $0.type == "tool_use" && ["AskUserQuestion","ExitPlanMode"].contains($0.name ?? "") }) {
                         phase = .decision
                         detail = "请在 Claude 中查看待确认事项"
-                    } else if m.stop_reason == "end_turn" { phase = AgentPhase.conclusion(text) }
+                    } else if m.stop_reason == "end_turn" { inferred = true; phase = AgentPhase.conclusion(text) }
                     else if blocks.contains(where: { $0.type == "tool_use" || $0.type == "text" }) { phase = .running }
                     else { continue }
                 } else { continue }
@@ -185,6 +190,7 @@ struct AgentLog {
             if !text.isEmpty { detail = excerpt(text) }
             else if phase == .running && last?.phase != .running || phase == .interrupted { detail = "" }
             last = AgentActivity(client: client, session: session, folder: folder, phase: phase, time: at, detail: detail)
+            last?.inferredFromReply = inferred
         }
         last?.replies = replies
         last?.submissions = Array(submissions.suffix(32))
