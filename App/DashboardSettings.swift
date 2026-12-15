@@ -64,6 +64,24 @@ struct DashboardSettings: View {
                 Section("日梦与作息") { daydreamSettings }
             case .widget:
                 Section("显示与行为") { widgetSettings }
+                Section("小组件使用指南") {
+                    LabeledContent("工作线时间条") {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1).frame(width: 24, height: 8)
+                            Text("计划")
+                            RoundedRectangle(cornerRadius: 2).frame(width: 24, height: 5).padding(.leading, 10)
+                            Text("实际")
+                        }
+                    }
+                    DisclosureGroup("时间轴与工作线") {
+                        Text("点击「估计」查看时间去向。彩色条与工作线卡片同色，斜纹表示离开电脑。点击卡片可单独查看这条工作线，点「恢复全览」返回。")
+                    }
+                    DisclosureGroup("设置跟进和提醒") {
+                        Text("右键工作线新建跟进，或从已有待办点「跟进」。在待办中核对条件和来源，确认后才开始跟进。复核时间只决定何时检查条件。")
+                        Text("如果原工具已经提醒，可关闭本条系统提醒，进展仍会显示在卡片上。采纳空档建议后可以撤销。")
+                        Text("跟进实验时，保存批次后复制本轮回执说明，交给运行程序。未接入回执时可选择由自己确认。")
+                    }
+                }
             case .phone:
                 if let relay = model.phone {
                     Section("手机连接") {

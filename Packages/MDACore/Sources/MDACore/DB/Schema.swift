@@ -612,6 +612,33 @@ public enum Schema {
                 BEGIN DELETE FROM project_recall WHERE sky=OLD.id AND payload IS NOT NULL; END;
                 """)
         }
+        m.registerMigration("v26_follow_ups") { db in
+            try db.execute(sql: """
+                CREATE TABLE follow_ups(
+                    step TEXT PRIMARY KEY REFERENCES next_steps(id) ON DELETE CASCADE,
+                    payload TEXT NOT NULL, reminder TEXT REFERENCES reminders(id)
+                );
+                CREATE TRIGGER follow_closed AFTER UPDATE OF done_at,dropped_at ON next_steps
+                WHEN NEW.done_at IS NOT NULL OR NEW.dropped_at IS NOT NULL
+                BEGIN
+                  UPDATE reminders SET cancelled_at=coalesce(NEW.done_at,NEW.dropped_at)
+                  WHERE id=(SELECT reminder FROM follow_ups WHERE step=NEW.id) AND cancelled_at IS NULL;
+                END;
+                CREATE TRIGGER follow_archived AFTER UPDATE OF status ON spheres
+                WHEN NEW.status='archived'
+                BEGIN
+                  UPDATE reminders SET cancelled_at=coalesce(NEW.completed_at,unixepoch())
+                  WHERE cancelled_at IS NULL AND id IN (
+                    SELECT f.reminder FROM follow_ups f JOIN next_steps n ON n.id=f.step WHERE n.sphere_id=NEW.id
+                  );
+                END;
+                CREATE TRIGGER follow_removed BEFORE DELETE ON follow_ups
+                WHEN OLD.reminder IS NOT NULL
+                BEGIN
+                  UPDATE reminders SET cancelled_at=unixepoch() WHERE id=OLD.reminder AND cancelled_at IS NULL;
+                END;
+                """)
+        }
         return m
     }
 }

@@ -83,7 +83,11 @@ extension DaydreamStepJob {
                                        evidence_count: ((try? JSON.decode([[String: String]].self, $0["evidence"] as String)) ?? []).count,
                                        source: $0["source"], evidence_days: $0["evidence_days"])
             }
-            let history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names) + ProjectBrief.context(db)
+            var history = try Self.history(db, before: run.day, waking: try WakingPeriods.mode(db) == .waking, names: names) + ProjectBrief.context(db)
+            for item in try FollowUp.active(db) where item.deferrals >= 2 && item.state != .released {
+                guard let title=try String.fetchOne(db,sql:"SELECT text FROM next_steps WHERE id=?",arguments:[item.step]) else {continue}
+                history.append("跟进已推迟 \(item.deferrals) 次，\(item.state.label) · \(title)。回顾时建议核实是否继续、改期或搁置，不能推断条件已经满足。")
+            }
             let todos = try String.fetchAll(db, sql: "SELECT text FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL AND sphere_id IS NULL ORDER BY created_at LIMIT 30")
             let answers = try Row.fetchAll(db, sql: """
                 SELECT a.question, a.answer, coalesce(date(d.scope_start,'unixepoch','+8 hours'),r.day) AS day

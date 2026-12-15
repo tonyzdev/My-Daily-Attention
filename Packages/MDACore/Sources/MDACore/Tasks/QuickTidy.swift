@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v15"
+    public static let promptVersion = "quick_tidy.v16"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -205,6 +205,7 @@ public struct QuickTidy: LLMTask {
         不确定指哪件时用 question 询问，禁止猜测。其他情况 retime_step_id=null。
         新待办带有暂缓、模糊时间、依赖或任何需要后续判断的条件时 conditional_timing=true，交给后续理解，todo_slot=null，优先于下条。其余 false。
         仅 source=typed 明确要求纠正过去一段实际投入时，correction 填最近的分钟数和唯一匹配的活跃工作线全名或规范值 leisure（休息、放松、娱乐）或 unassigned（用户明确要求取消归属），需本人确认。其余为 null。
+        依赖某个外部结果、他人回复、前置事项完成或人工验收后再提醒时，填写 todo、next_step 和 conditional_timing=true，保留等待条件，不能另造一个定时提醒。只有明确的时钟或回到电脑、睡醒、当前计划结束等内置提醒才使用 remind_trigger。
         6b. 待办的时间（todo_estimate_min / todo_slot / todo_when_hint）：intents 含 todo 时，估计要多少分钟。
            用户没给时间时，作为秘书替用户在接下来的空档里选一个时段（todo_slot）：落在秘书的当前认知给出的空档内，
            不与已有计划块重叠，不早于现在，用户睡觉或离开时不排，长度按估计；写一句理由。
@@ -449,12 +450,13 @@ public struct QuickTidyJob: JobHandler {
                 let remindText = item.remind_text?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? item.title
                 let trigger = item.remind_trigger.flatMap(ReminderTrigger.init(rawValue:)) ?? .at
                 let delay = item.remind_delay_min.map { min(max($0, 0), 24 * 60) }
-                if trigger == .at, let at = parseTime(item.remind_at), at.timeIntervalSince(now) > -60 {
+                let conditional = item.conditional_timing == true && (intents.contains(.todo) || intents.contains(.remind) || item.next_step?.nilIfEmpty != nil)
+                if !conditional, trigger == .at, let at = parseTime(item.remind_at), at.timeIntervalSince(now) > -60 {
                     try db.execute(sql: """
                         INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at, trigger, delay_min)
                         VALUES (?, ?, 'remind', ?, ?, ?, ?, 'at', NULL)
                         """, arguments: [IDs.new(), item.entry_id, remindText, at.unix, sphereID, now.unix])
-                } else if trigger != .at {
+                } else if !conditional && trigger != .at {
                     // after_block: the block running now, else the next one. No block at all: it waits for one (ReminderPolicy).
                     // A remind_at given with a condition is a "not before".
                     // after_block keeps the block's end as its clock fallback (the plan may be replaced later).
@@ -509,7 +511,7 @@ public struct QuickTidyJob: JobHandler {
                         """, arguments: [IDs.new(), item.entry_id, d.id, kind.rawValue, st.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? item.title,
                                          sphereID, said.unix, until?.unix, StatedStatus.expiry(kind: kind, saidAt: said, until: until).unix])
                 }
-                if let step = item.next_step?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
+                if let step = item.next_step?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? (conditional ? remindText : nil), !step.isEmpty {
                     let stepID = IDs.new()
                     let est = item.todo_estimate_min.map { min(max($0, 5), 8 * 60) }
                     try db.execute(sql: "INSERT INTO next_steps (id, sphere_id, text, created_at, source_entry_id, estimate_min) VALUES (?, ?, ?, ?, ?, ?)",

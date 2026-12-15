@@ -91,4 +91,18 @@ public struct InboxStore: Sendable {
             for id in ids { try db.execute(sql: "UPDATE reminders SET notified_at = ? WHERE id = ? AND notified_at IS NULL", arguments: [at.unix, id]) }
         }
     }
+
+    // Reserve delivery before crossing the macOS boundary. A crash cannot
+    // re-alert the same event. The outstanding card remains independently visible.
+    public func reserveDelivery(_ id:String,at date:Date)throws -> Bool {
+        try db.writer.write { db in
+            try db.execute(sql:"UPDATE reminders SET notified_at=? WHERE id=? AND notified_at IS NULL AND cancelled_at IS NULL AND due_at<=?",arguments:[date.unix,id,date.unix])
+            return db.changesCount==1
+        }
+    }
+    public func releaseDelivery(_ id:String,at date:Date)throws {
+        try db.writer.write {db in
+            try db.execute(sql:"UPDATE reminders SET notified_at=NULL WHERE id=? AND notified_at=? AND cancelled_at IS NULL",arguments:[id,date.unix])
+        }
+    }
 }

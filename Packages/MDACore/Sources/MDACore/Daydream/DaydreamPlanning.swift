@@ -104,7 +104,9 @@ extension DaydreamStepJob {
             let d = Derivation(kind: "plan", producer: .daydream, promptVersion: DaydreamPlan.promptVersion, llmCallId: callID,
                                scopeStart: rules.windowStart, scopeEnd: rules.windowEnd, note: "daydream:\(run.id)")
             try d.insert(db)
+            let held=try TodoTiming.deferredIDs(db)
             for b in final {
+                if let step=b.next_step_id,held.contains(step) {continue}
                 try db.execute(sql: """
                     INSERT INTO plan_blocks (id, derivation_id, day, start_at, end_at, sphere_id, source, title, is_focus, next_step_id)
                     VALUES (?,?,?,?,?,?,'daydream',?,?,?)

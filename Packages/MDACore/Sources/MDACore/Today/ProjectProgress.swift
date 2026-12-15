@@ -10,6 +10,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   public enum Destination: Equatable, Sendable {
     case project, delegation
     case dailyActivity(Chores.Breakdown)
+    case followUp(String)
     case nextStep(String)
     case doneStep(String)
     case brief

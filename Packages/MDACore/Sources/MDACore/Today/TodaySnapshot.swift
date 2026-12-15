@@ -74,6 +74,8 @@ public struct TodoItem: Sendable, Equatable, Identifiable {
     /// Rough "when" kept for the next re-plan (AI's guess or what the user said).
     public var whenHint: String?
     public var hintByUser: Bool = false
+    public var followUp: FollowUp? = nil
+    public var estimateMinutes: Int? = nil
     public var timing: TodoTiming.State? = nil
     public var timingDetail: String? = nil
     public var reviewAt: Date? = nil

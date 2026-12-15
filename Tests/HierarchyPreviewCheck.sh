@@ -2,7 +2,7 @@
 # Run from the repository root. Build and inspect only. Never launch or install.
 set -euo pipefail
 derived=build/HierarchyChecks
-name='MDA · 现状预览 02'
+name='MDA · 跟进预览 03'
 app="$derived/Build/Products/HierarchyPreview/$name.app"
 xcodegen generate
 xcodebuild -scheme MyDailyAttention -configuration HierarchyPreview \
@@ -11,6 +11,6 @@ plist="$app/Contents/Info.plist"
 for key in CFBundleDisplayName CFBundleName CFBundleExecutable; do
   test "$(plutil -extract "$key" raw "$plist")" = "$name"
 done
-test "$(plutil -extract CFBundleIdentifier raw "$plist")" = dev.tonglin.MyDailyAttention.ProjectStatusPreview02
+test "$(plutil -extract CFBundleIdentifier raw "$plist")" = dev.tonglin.MyDailyAttention.FollowUpPreview03
 codesign --verify --strict --deep "$app"
 echo "Preview identity and signature verified: $app"

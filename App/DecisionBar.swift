@@ -10,9 +10,19 @@ struct DecisionBar: View {
         snap.plan.filter { $0.end > snap.now && !$0.stepDone }
     }
 
+    private var follow: TodoItem? {
+        guard snap.focus == nil else {return nil}
+        return snap.todos.filter { $0.followUp?.requiresAttention == true }
+          .sorted { ($0.followUp?.updated ?? .distantPast) < ($1.followUp?.updated ?? .distantPast) }.first
+    }
     var body: some View {
         HStack(spacing: Space.s2) {
-            if let b = blocks.first {
+            if let todo=follow,let watch=todo.followUp {
+                Text(watch.proposedChange != nil ? "待更改" : watch.state == .ready ? "待处理" : watch.state.label).foregroundStyle(Theme.warning).fixedSize()
+                Text(todo.text).widgetContent().lineLimit(1).widgetHelp(watch.evidence ?? watch.condition)
+                Spacer(minLength:0)
+                FollowUpButton(model:model,todo:todo,label:watch.state == .proposed ? "核对":"处理")
+            } else if let b = blocks.first {
                 PlanChoice(model: model, block: b, now: snap.now)
             } else if let todo = snap.todos.first(where: { $0.timing == .clarify }), let question = todo.timingDetail {
                 Text("待补充").foregroundStyle(Theme.dim).fixedSize()
@@ -30,7 +40,7 @@ struct DecisionBar: View {
                 Text("暂无安排").foregroundStyle(Theme.dim)
                 Spacer()
             }
-            if blocks.count > 1 {
+            if blocks.count > 1 || (follow != nil && !blocks.isEmpty) {
                 Button("全部 \(blocks.count)") { expanded.toggle(); if expanded { model.countUsage(.expandPlan) } }
                     .buttonStyle(MiniButton(color: Theme.dim))
                     .popover(isPresented: $expanded) {
