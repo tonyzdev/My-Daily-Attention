@@ -571,6 +571,16 @@ public enum Schema {
                     SELECT id FROM next_steps WHERE done_at IS NULL AND dropped_at IS NULL)
                 """)
         }
+        m.registerMigration("v22_delegations") { db in
+            try db.execute(sql: """
+              CREATE TABLE sky_links(
+                id TEXT PRIMARY KEY, source TEXT NOT NULL, revision TEXT NOT NULL, born REAL NOT NULL,
+                line TEXT REFERENCES spheres(id), temporary TEXT, manual INTEGER NOT NULL DEFAULT 0,
+                reviewed INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 1
+              );
+              CREATE TABLE sky_events(source TEXT NOT NULL, at REAL NOT NULL, task TEXT, PRIMARY KEY(source,at));
+              """)
+        }
         return m
     }
 }

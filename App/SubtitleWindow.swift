@@ -132,6 +132,7 @@ struct SubtitleView: View {
 
     func sourceLabel(_ source: String?) -> String {
         switch source {
+        case "skydive": "（Skydive 协助）"
         case "chat_channel": "（沟通渠道）"
         case "chat_correction": "（历史纠正）"
         case "wechat_chat": "（微信同名会话）"

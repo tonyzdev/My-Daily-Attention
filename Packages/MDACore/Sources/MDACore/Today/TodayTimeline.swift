@@ -73,6 +73,8 @@ extension TodayReader {
                                             claims: confirmedClaims, spheres: allSpheres)
         resolved = try ActivityKinds.apply(db,runs:resolved,from:d0.unix,to:min(nowU,d1.unix),
                                            claims:confirmedClaims,spheres:allSpheres,excluded:AttentionRules.privateApps(db))
+        resolved = try SkydiveStore.overlay(db, runs: resolved, from: d0.unix, to: min(nowU,d1.unix),
+                                             claims: confirmedClaims, spheres: allSpheres)
         return (resolved, confirmedClaims)
     }
 

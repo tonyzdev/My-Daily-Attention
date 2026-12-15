@@ -141,6 +141,7 @@ final class AppModel {
 
     let usage = UsageReview()
     let projects = ProjectDesk()
+    let skydive = SkydiveBoard()
     var snapshot: TodaySnapshot?
     private static let orderKey = "widget.workLineOrder.v1"
     var lineOrder = WorkLineOrder() {
@@ -168,7 +169,7 @@ final class AppModel {
     private var recorder: ActivityRecorder?
     /// User switch "暂停记录" (persisted).
     var recordingPaused = ud.object(forKey: "record.paused") as? Bool ?? false {
-        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); if recordingPaused { projects.pause(); usage.resetSession() } }
+        didSet { Self.ud.set(recordingPaused, forKey: "record.paused"); applyRecording(); skydive.restart(); if recordingPaused { projects.pause(); usage.resetSession() } }
     }
     var permAccessibility = false
     var permAutomation: PermissionStatus = .unchecked
@@ -241,6 +242,7 @@ final class AppModel {
     }
 
     func stopServicesForQuit() {
+        skydive.stop()
         refreshCoordinator.stopPolling()
         healthTask?.cancel()
         phone?.stop()
@@ -537,7 +539,7 @@ final class AppModel {
     var collapseOnFocus = ud.object(forKey: "widget.collapseOnFocus") as? Bool ?? true { didSet { Self.ud.set(collapseOnFocus, forKey: "widget.collapseOnFocus") } }
     var showBand = ud.object(forKey: "curve.band") as? Bool ?? true { didSet { Self.ud.set(showBand, forKey: "curve.band"); Task { await refresh() } } }
     var showWhiteLine = ud.object(forKey: "curve.white") as? Bool ?? true { didSet { Self.ud.set(showWhiteLine, forKey: "curve.white") } }
-    var aiPaused = false { didSet { if oldValue != aiPaused { try? core?.settings.set(SettingKey.aiPaused, aiPaused) } } }
+    var aiPaused = false { didSet { if oldValue != aiPaused { try? core?.settings.set(SettingKey.aiPaused, aiPaused); skydive.retry() } } }
 
     func now() -> Date { Date().addingTimeInterval(clockOffset) }
 
@@ -627,6 +629,7 @@ final class AppModel {
     }
 
     private func startServices() async {
+        skydive.start(self)
         startRefreshLoop()
         refreshPermissions()
         applyRecording()

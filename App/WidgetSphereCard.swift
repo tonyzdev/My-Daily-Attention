@@ -73,6 +73,9 @@ struct SphereCardView: View {
                             .foregroundStyle(phase == .blocked ? Theme.error : Theme.warning).fixedSize()
                     }
                 }
+                if isToday && model.skydive.enabled {
+                    DelegationBadge(board:model.skydive,card:card)
+                }
                 if current, let snap = model.snapshot {
                     let related = RelatedNotes.matches(snap, card: card)
                     if !related.isEmpty { RelatedNotesButton(model: model, card: card, items: related) }
@@ -99,6 +102,17 @@ struct SphereCardView: View {
                 } else if let d = undoneStep, let offer = model.undo {
                     // Just ticked: the step stays on its row with 撤销 until the offer lapses.
                     DoneStepRow(step: d, color: c, offer: offer) { model.performUndo(offer.id) }.transition(.opacity)
+                } else if isToday, model.skydive.enabled, let delegated = model.skydive.primary(for:card.id),
+                          (delegated.phase == .active || card.nextStep == nil) {
+                    Button {
+                        model.skydive.filter=card.id
+                        model.skydive.showing=true
+                    } label: {
+                        HStack(spacing:Space.s1){
+                            Text(delegated.status(at:Date()).label).fixedSize()
+                            Text(delegated.displayTitle).lineLimit(1).widgetContent()
+                        }.font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+                    }.buttonStyle(.plain).widgetHelp(delegated.displayTitle)
                 } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
                     StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))

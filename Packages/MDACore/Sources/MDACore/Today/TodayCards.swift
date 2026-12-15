@@ -46,7 +46,8 @@ extension TodayReader {
                        longestRunSeconds: stats?.longestRunSeconds ?? 0,
                        switchAways: stats?.switchAways ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [],
                        runSeconds: t.streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) },
-                       claimedSeconds: work.filter { $0.sphereId == s.id && t.confirmedClaims.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start })
+                       claimedSeconds: work.filter { $0.sphereId == s.id && t.confirmedClaims.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start },
+                       assistedSeconds: work.filter { $0.sphereId == s.id && $0.delegationID != nil }.reduce(0) { $0 + $1.end - $1.start })
         }
         let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
         let dayLines = allSpheres.filter { $0.status != .active }.map(card)
