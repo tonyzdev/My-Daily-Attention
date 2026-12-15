@@ -88,9 +88,7 @@ final class CardDigests {
       attempts = attempts.filter { now.timeIntervalSince($0.value) < 3600 }
       guard attempts[key] == nil, attempts.count < 12 else { return }
       attempts[key] = now
-      let output = try await core.runner.run(
-        ProjectDigest(), request.input, timeout: 30, privatePayload: request.input.context != nil
-      ).output
+      let output = try await request.refine(using: core.runner)
       try Task.checkCancellation()
       guard enabled, !model.aiPaused, !model.recordingPaused else { return }
       if cache.count >= 96 { cache.removeAll() }
@@ -192,10 +190,7 @@ private struct StatusLine: View {
   @State private var show = false
   @State private var issue: String?
   private func permitted(_ fact: ProjectProgress) -> Bool {
-    if fact.id.hasPrefix("agent:") {
-      return model.digests.contextual && fact.id == selected.id && fact.phase == .running
-        && model.projects.events.contains { "agent:" + $0.id == fact.id && $0.title == fact.detail }
-    }
+    if fact.id.hasPrefix("agent:") { return false }
     if fact.priority == .recovery && !(model.digests.contextual && fact.phase == .observed) {
       return false
     }
@@ -209,8 +204,7 @@ private struct StatusLine: View {
     let others = facts.filter { permitted($0) && ProjectContext.safe($0.detail) }
     let contextual =
       model.digests.contextual
-      && (selected.phase == .observed || selected.destination == .delegation
-        || selected.id.hasPrefix("agent:"))
+      && (selected.phase == .observed || selected.destination == .delegation)
     if contextual && model.digests.context == nil { return nil }
     guard contextual || selected.detail.count > 16 || others.count > 1 else { return nil }
     return ProjectDigest.Request(
@@ -242,7 +236,16 @@ private struct StatusLine: View {
         if !masked {
           VStack(alignment: .leading, spacing: 10) {
             Text(name).font(.headline)
-            Text(selected.text).fixedSize(horizontal: false, vertical: true)
+            if selected.id.hasPrefix("agent:") {
+              Text(title).fixedSize(horizontal: false, vertical: true)
+              if let session = model.projects.events.first(where: {
+                "agent:" + $0.id == selected.id
+              }), !session.title.isEmpty {
+                Text("会话 · " + session.title).font(.caption).foregroundStyle(.secondary)
+              }
+            } else {
+              Text(selected.text).fixedSize(horizontal: false, vertical: true)
+            }
             Text(
               selected.source
                 + (selected.time == .distantPast ? "" : " · " + BeijingTime.iso(selected.time))

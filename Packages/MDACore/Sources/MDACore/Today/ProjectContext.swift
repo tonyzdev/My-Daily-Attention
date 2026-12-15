@@ -66,6 +66,8 @@ public struct ProjectContext: Sendable {
           let kind = ProjectMemory.Kind(rawValue: row["kind"]),
           let text = row["body"] as String?, ProjectContext.safe(text)
         else { continue }
+        // An old completed errand is rarely relevant to the next task on a broad line.
+        if kind == .step && at.unix - (row["at"] as Double) > 48 * 3600 { continue }
         items[line, default: []].append(
           .init(
             at: Date(timeIntervalSince1970: row["at"]),

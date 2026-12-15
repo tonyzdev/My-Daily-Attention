@@ -49,18 +49,27 @@ import Testing
     let input = try #require(req.input.context).joined()
     for good in ["等待验收", "圆形图标", "布局间距"] { #expect(input.contains(good)) }
     for bad in ["未来", "已撤回", "未经确认", "无关", "/a", "alpha"] { #expect(!input.contains(bad)) }
-    let output = ProjectDigest.Output(subject: "布局间距", evidence: "讨论原型的布局间距", related: [])
+    let output = ProjectDigest.Output(subject: "原型的布局间距", evidence: "讨论原型的布局间距", related: [])
     try ProjectDigest().validate(output, for: req.input)
-    #expect(req.title(output, child: nil) == "AI 已暂停 · 看原型 · 布局间距")
+
     #expect(throws: LLMError.self) {
       try ProjectDigest().validate(
         .init(subject: "已经发布", evidence: "讨论原型的布局间距", related: []), for: req.input)
     }
-    let runner = LLMRunner(
-      db: db,
-      backend: FakeBackend { _ in #"{"subject":"布局间距","evidence":"讨论原型的布局间距","related":[]}"# },
-      archiveRoot: nil)
-    _ = try await runner.run(ProjectDigest(), req.input, privatePayload: true)
+    for approved in [true, false] {
+      let backend = FakeBackend { r in
+        if r.prompt.contains("sameTurn") {
+          return approved
+            ? #"{"faithful":true,"sameTurn":true}"# : #"{"faithful":true,"sameTurn":false}"#
+        }
+        if r.prompt.contains("verb") { return #"{"kind":"action","verb":"看","object":"原型"}"# }
+        return #"{"subject":"原型的布局间距","evidence":"讨论原型的布局间距","related":[]}"#
+      }
+      let runner = LLMRunner(db: db, backend: backend, archiveRoot: nil)
+      let summary = try await req.refine(using: runner)
+      #expect(req.title(summary, child: nil) == (approved ? "AI 暂停前在看原型的布局间距" : "AI 暂停前在看原型"))
+      #expect(backend.requests.count == 3)
+    }
     let hidden = try await db.writer.read {
       try Int.fetchOne(
         $0,
@@ -68,7 +77,7 @@ import Testing
           "SELECT COUNT(*) FROM llm_calls WHERE input_json='{}' AND prompt_text='' AND output_json IS NULL AND archive_dir IS NULL"
       )
     }
-    #expect(hidden == 1)
+    #expect(hidden == 6)
   }
   @Test func attributionRequiresSpecificEvidence() throws {
     let task = DelegationMatch.Review()

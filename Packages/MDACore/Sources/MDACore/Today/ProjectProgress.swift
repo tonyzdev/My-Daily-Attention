@@ -15,13 +15,14 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   }
   public enum Actor: String, Sendable { case user, agent, external, unknown }
   public enum Phase: String, Sendable {
-    case decision, running, queued, blocked, paused, reported, completed, next, waiting, observed,
+    case reply, answered, decision, running, queued, blocked, paused, reported, completed, next,
+      waiting, observed,
       progress, resolved
     var priority: Priority {
       switch self {
-      case .decision: .decision
+      case .decision, .reply: .decision
       case .running: .running
-      case .blocked, .waiting: .waiting
+      case .answered, .blocked, .waiting: .waiting
       case .next: .next
       case .queued, .paused, .reported, .completed, .progress, .resolved: .recent
       case .observed: .activity
@@ -29,6 +30,8 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
     }
     var prefix: String {
       switch self {
+      case .answered: "你已回复"
+      case .reply: "等你回复"
       case .decision: "等你决定"
       case .running: "AI 正在处理"
       case .queued: "已排队，等 AI 开始"
@@ -56,7 +59,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   public let text: String
   public let destination: Destination
   public let expires: Date?
-  public var needsUser: Bool { nextActor == .user && phase == .decision }
+  public var needsUser: Bool { nextActor == .user && (phase == .decision || phase == .reply) }
   public init(
     line: String, id: String, source: String, phase: Phase, actor: Actor, next: Actor = .unknown,
     time: Date, detail: String, destination: Destination, expires: Date? = nil,
@@ -83,6 +86,19 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
     let action = subject ?? detail
     let scope = child.map { " · " + $0 } ?? ""
     let when = priority == .recovery ? String(DayKey.string(for: time).suffix(5)) + " · " : ""
+    if phase == .answered { return "你已回复，等 AI 继续" + scope }
+    if phase == .reply && needsUser {
+      return "等你在 " + source + " 里回复" + scope
+    }
+    // A session name describes its origin, not necessarily this turn.
+    if id.hasPrefix("agent:") {
+      if phase == .running { return "AI 正在 " + source + " 里处理这项工作" + scope }
+      if phase == .paused { return source + " 的工作已中断" + scope }
+      if phase == .decision && needsUser { return "等你在 " + source + " 里确认" + scope }
+    }
+    if phase == .decision && needsUser {
+      return "等你决定，" + action + scope
+    }
     if phase == .running {
       let current = (actor == .user ? "你正在" : "AI 正在") + action
       if let previous = preceding, previous.line == line, previous.phase == .completed,
@@ -93,7 +109,14 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
       }
       return current + scope
     }
-    if priority == .recovery && phase == .observed { return when + source + " · " + action + scope }
+    switch phase {
+    case .paused: return "AI 已暂停「" + action + "」" + scope
+    case .reported: return "AI 反馈「" + action + "」" + scope
+    case .queued: return "等 AI 开始「" + action + "」" + scope
+    case .blocked: return "AI 暂时卡住了，" + action + scope
+    case .observed: return (priority == .recovery ? when : "上次记录到") + action + scope
+    default: break
+    }
     if priority == .recovery && phase == .progress { return when + action + scope }
     return when + phase.prefix + " · " + action + scope
   }
@@ -143,6 +166,19 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   public static func agent(_ event: AgentActivity, line: String, now: Date, dayStart: Date) -> Self?
   {
     guard event.time <= now else { return nil }
+    if let asked = event.pendingQuestion, asked <= now, now.timeIntervalSince(asked) < 86400 {
+      return .init(
+        line: line, id: "agent:" + event.id, source: event.client, phase: .reply, actor: .agent,
+        next: .user, time: asked, detail: event.title.isEmpty ? event.client : event.title,
+        destination: .project, expires: asked.addingTimeInterval(86400))
+    }
+    if let answered = event.answeredAt {
+      guard answered <= now, now.timeIntervalSince(answered) < 120 else { return nil }
+      return .init(
+        line: line, id: "agent:" + event.id, source: event.client, phase: .answered, actor: .user,
+        next: .agent, time: answered, detail: event.title.isEmpty ? event.client : event.title,
+        destination: .project, expires: answered.addingTimeInterval(120))
+    }
     // Never turn a phrase in a recap (including a quotation or negation) into a live alert.
     // The original response remains available in the project detail.
     if event.inferredFromReply { return nil }
@@ -159,11 +195,13 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
     else { return nil }
     let title =
       phase == .decision || phase == .blocked || event.title.isEmpty ? event.detail : event.title
+    let action = title.isEmpty ? event.title : title
+    let detail = phase == .running && action.isEmpty ? "通过 " + event.client + " 处理任务" : action
     let expiration: TimeInterval = phase == .running ? 600 : 86400
     return .init(
       line: line, id: "agent:" + event.id, source: event.client, phase: phase, actor: .agent,
       next: phase == .decision ? .user : phase == .running ? .agent : .unknown, time: event.time,
-      detail: title.isEmpty ? event.title : title, destination: .project,
+      detail: detail, destination: .project,
       expires: event.time.addingTimeInterval(expiration))
   }
   /// Reuse the resolved timeline, including privacy exclusions, corrections and claims.

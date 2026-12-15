@@ -143,7 +143,7 @@ import Testing
     #expect(priorRows.count == 1)
     let prior = try #require(priorRows.first)
     #expect(!prior.needsUser && prior.priority == .recovery)
-    #expect(prior.rendered(subject: nil, child: nil) == "12-14 · 即时归纳 · 核对样本")
+    #expect(prior.rendered(subject: nil, child: nil) == "12-14 · 核对样本")
     b.isAway = true
     #expect(read([b]).isEmpty)
     b = original
@@ -181,11 +181,80 @@ import Testing
         event, line: "p", now: start.addingTimeInterval(offset), dayStart: start)
     }
     #expect(read(20)?.phase == .running)
+    var titled = event
+    titled.title = "旧任务"
+    let live = ProjectProgress.agent(titled, line: "p", now: start, dayStart: start)
+    #expect(live?.rendered(subject: nil, child: nil) == "AI 正在 Codex 里处理这项工作")
     #expect(read(601) == nil)
     #expect(read(-30) == nil)
     let old = Delegation(
       id: "x", number: 1, title: "核验", created: start.unix - 150, changed: start.unix - 100,
       phase: .queued, line: "p")
     #expect(ProjectProgress.delegation(old, now: now, dayStart: start) == nil)
+  }
+
+  @Test func asyncQuestionRequiresItsOwnReply() throws {
+    let ask =
+      #"{"type":"response_item","timestamp":"2026-12-15T08:07:00Z","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_9","arguments":"private"}}"#
+    let ack =
+      #"{"type":"response_item","timestamp":"2026-12-15T08:07:01Z","payload":{"type":"function_call_output","call_id":"call_9"}}"#
+    let step =
+      #"{"type":"event_msg","timestamp":"2026-12-15T08:07:03Z","payload":{"type":"item_completed","item":{"type":"CommandExecution"}}}"#
+    let reply =
+      #"{"type":"response_item","timestamp":"2026-12-15T08:07:05Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<send_user_message_question_reply>\"call_9\"</send_user_message_question_reply>"}]}}"#
+    let result =
+      #"{"type":"event_msg","timestamp":"2026-12-15T08:07:05Z","payload":{"type":"item_completed","item":{"type":"UserMessage"}}}"#
+    let resume = step.replacingOccurrences(of: "07:03", with: "07:07")
+    let cancel =
+      #"{"type":"event_msg","timestamp":"2026-12-15T08:07:09Z","payload":{"type":"turn_aborted"}}"#
+    func read(_ lines: [String]) throws -> ProjectProgress? {
+      let event = try #require(
+        AgentLog.parse(
+          Data(lines.joined(separator: "\n").utf8), client: "Codex", session: "s", folder: "p"))
+      return ProjectProgress.agent(
+        event, line: "p", now: now, dayStart: TodayReader.dayStart(for: now))
+    }
+    let pending = [ask, ack, step]
+    #expect(try read(pending)?.needsUser == true)
+    #expect(
+      try read(pending + [reply.replacingOccurrences(of: "call_9", with: "call_90")])?.needsUser
+        == true)
+    let after = pending + [reply, result]
+    #expect(try read(after)?.phase == .answered)
+    #expect(try read(after)?.needsUser == false)
+    #expect(try read(after + [resume])?.phase == .running)
+    #expect(try read(pending + [cancel])?.needsUser != true)
+  }
+
+  @Test func noInventedHandoff() async throws {
+    let db = try AppDatabase.inMemory()
+    let snap = try await db.todaySnapshot(now: now)
+    let context = ProjectContext(day: snap, events: [], bindings: [:])
+    let paused = fact(.paused, "核对样本")
+    let req = ProjectDigest.Request(project: "项目", selected: paused, others: [], context: context)
+    let backend = FakeBackend { _ in
+      #"{"kind":"action","verb":"核对","object":"样本"}"#
+    }
+    let runner = LLMRunner(db: db, backend: backend, archiveRoot: nil)
+    let output = try await req.refine(using: runner)
+    #expect(backend.requests.count == 1)
+    #expect(req.title(output, child: nil) == "AI 暂停前在核对样本")
+    #expect(throws: LLMError.self) {
+      try CardAction().validate(.init(kind: .action, verb: "发布", object: "样本"), for: req.input)
+    }
+    #expect(
+      try SchemaCheck.strictProblems(
+        JSONSerialization.jsonObject(with: Data(CardAction.outputSchema.utf8))
+      ).isEmpty)
+    #expect(
+      CardAction.Output(kind: .action, verb: "查看", object: " BTC行情").phrase(for: .observed)
+        == "查看了 BTC 行情")
+    #expect(CardAction.Output(kind: .wait, verb: "等", object: "下一轮").phrase(for: .paused) == "等下一轮")
+    #expect(
+      try SchemaCheck.strictProblems(
+        JSONSerialization.jsonObject(with: Data(SentenceCheck.outputSchema.utf8))
+      ).isEmpty)
+    #expect(fact(.decision, "是否重跑").rendered(subject: nil, child: nil) == "等你决定，是否重跑")
+    #expect(fact(.queued, "核对样本").rendered(subject: nil, child: nil) == "等 AI 开始「核对样本」")
   }
 }
