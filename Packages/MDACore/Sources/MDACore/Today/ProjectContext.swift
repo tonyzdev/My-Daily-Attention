@@ -7,6 +7,7 @@ public struct ProjectContext: Sendable {
   struct Turn: Sendable, Equatable {
     let at: Date
     let text: String
+    var recordID: String? = nil
   }
   struct Thread: Sendable {
     let line: String
@@ -14,6 +15,7 @@ public struct ProjectContext: Sendable {
     let turns: [Turn]
   }
   private let threads: [Thread]
+  private let sourceIndex: [String: [String: [Origin]]]
   private let records: [String: [Turn]]
   private let names: [String: String]
   private let now: Date
@@ -51,10 +53,10 @@ public struct ProjectContext: Sendable {
         db,
         sql: """
           WITH facts AS (
-            SELECT sphere_id,kind,body,at FROM project_history
+            SELECT id,sphere_id,kind,body,at FROM project_history
               WHERE kind IN ('progress','decision','blocker') AND retired_at IS NULL
-            UNION ALL SELECT sphere_id,'step',text,done_at FROM next_steps WHERE done_at IS NOT NULL
-            UNION ALL SELECT sphere_id,'goal',goal,updated_at FROM project_briefs
+            UNION ALL SELECT id,sphere_id,'step',text,done_at FROM next_steps WHERE done_at IS NOT NULL
+            UNION ALL SELECT NULL,sphere_id,'goal',goal,updated_at FROM project_briefs
           ), ranked AS (
             SELECT *,row_number() OVER(PARTITION BY sphere_id,kind ORDER BY at DESC, body) AS n
             FROM facts WHERE at <= ? AND length(trim(body)) > 0
@@ -71,7 +73,7 @@ public struct ProjectContext: Sendable {
         items[line, default: []].append(
           .init(
             at: Date(timeIntervalSince1970: row["at"]),
-            text: kind.label + " · " + String(text.prefix(120))))
+            text: kind.label + " · " + String(text.prefix(120)), recordID: row["id"]))
       }
       return .init(items: items)
     }
@@ -103,6 +105,38 @@ public struct ProjectContext: Sendable {
         $0.at <= cutoff && cutoff.timeIntervalSince($0.at) <= 48 * 3600
       }
       return turns.isEmpty ? nil : Thread(line: line, id: event.id, turns: turns)
+    }
+    // Compute once per context refresh, outside per-card body updates.
+    var index = [String: [String: [Origin]]]()
+    func insert(_ turn: Turn, line: String, source: String, note: String?) {
+      let fingerprint = ProjectRecall.hash(
+        (try? JSON.string([source, String(turn.at.unix.bitPattern), turn.text])) ?? turn.text)
+      index[line, default: [:]][turn.text, default: []].append(
+        Origin(hash: fingerprint, noteID: note, time: turn.at))
+    }
+    for thread in threads {
+      for turn in thread.turns { insert(turn, line: thread.line, source: thread.id, note: nil) }
+    }
+    for (line, list) in records {
+      for turn in list {
+        insert(turn, line: line, source: turn.recordID ?? "note", note: turn.recordID)
+      }
+    }
+    sourceIndex = index
+  }
+
+  // Source identity stays local. Identical wording in another session cannot
+  // revive a removed citation. The lookup also works when retrieval order changes.
+  struct Origin: Sendable {
+    let hash: String
+    let noteID: String?
+    let time: Date
+  }
+  func origins(for item: ProjectProgress) -> [String: Origin] {
+    sourceIndex[item.line, default: [:]].compactMapValues { candidates in
+      let matching = candidates.filter { $0.time <= item.time }
+      // A repeated sentence is not a unique citation.
+      return matching.count == 1 ? matching.first : nil
     }
   }
 

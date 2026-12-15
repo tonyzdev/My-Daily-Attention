@@ -6,6 +6,26 @@ final class CardDigests {
   private(set) var enabled = UserDefaults.standard.bool(forKey: "card.digest.enabled")
   private(set) var includeContext = UserDefaults.standard.bool(forKey: "card.context.enabled")
   private(set) var context: ProjectContext?
+  private(set) var saved = [String: ProjectRecall]()
+  @ObservationIgnored private var generation = 0
+  func forget(_ recall: ProjectRecall, model: AppModel) {
+    guard let core = model.core else { return }
+    do {
+      try core.db.writer.write { try recall.forget($0) }
+      resetContext()
+      model.projects.reload += 1
+      Task { await model.refresh() }
+    } catch { model.projects.problem = "未能忘记此条细节，请重试。" }
+  }
+  func restored(_ request: ProjectDigest.Request) -> ProjectDigest.Output? {
+    guard let entry = saved[request.recallKey], !entry.forgotten else { return nil }
+    return entry.restore(request)
+  }
+  func display(_ request: ProjectDigest.Request) -> ProjectDigest.Output? {
+    if saved[request.recallKey]?.forgotten == true { return nil }
+    return cache[request.revision] ?? restored(request)
+      ?? request.pending(details[request.detailKey])
+  }
   @ObservationIgnored private var refreshed = Date.distantPast
   @ObservationIgnored private var folders = [String: String]()
   @ObservationIgnored private var notes = [ProjectProgress]()
@@ -13,6 +33,8 @@ final class CardDigests {
   @ObservationIgnored private var load: Task<Void, Never>?
   var contextual: Bool { enabled && includeContext }
   func resetContext() {
+    generation += 1
+    saved.removeAll()
     load?.cancel()
     load = nil
     context = nil
@@ -28,7 +50,7 @@ final class CardDigests {
     Task { await model.refresh() }
   }
   func updateContext(_ model: AppModel, day: TodaySnapshot, bindings: [String: String]) {
-    guard contextual, !model.isDemo, !model.recordingPaused, !model.aiPaused,
+    guard contextual, !model.isDemo, !model.recordingPaused,
       !model.blurWidgetContent, let core = model.core
     else {
       if context != nil || load != nil { resetContext() }
@@ -58,10 +80,17 @@ final class CardDigests {
         ).actual
       }
       guard !Task.isCancelled else { return }
+      let history = try? await core.db.writer.read { try ProjectRecall.read($0) }
+      guard !Task.isCancelled else { return }
       load = nil
-      guard contextual, !model.recordingPaused, !model.aiPaused, !model.blurWidgetContent,
+      guard contextual, !model.recordingPaused, !model.blurWidgetContent,
         bindings == model.projects.bindings
       else { return }
+      guard let history else {
+        problem = "无法读取本机记忆，暂时保留原记录。"
+        return
+      }
+      saved = Dictionary(uniqueKeysWithValues: history.map { ($0.id, $0) })
       context = ProjectContext(
         day: day, events: events, bindings: bindings, previous: prior ?? [], memory: memory)
       if model.skydive.useAI { model.skydive.retry() }
@@ -81,11 +110,15 @@ final class CardDigests {
   }
   func refine(_ request: ProjectDigest.Request, model: AppModel) async {
     let key = request.revision
-    guard request.needsModel, enabled, !model.isDemo, cache[key] == nil, let core = model.core
+    let ticket = generation
+    guard request.needsModel, enabled, !model.isDemo, !model.aiPaused, cache[key] == nil,
+      saved[request.recallKey]?.forgotten != true, restored(request) == nil, let core = model.core
     else { return }
     do {
       try await Task.sleep(for: .seconds(3))
-      guard enabled, !model.aiPaused, !model.recordingPaused, !Task.isCancelled else { return }
+      guard ticket == generation, enabled, !model.aiPaused, !model.recordingPaused,
+        !model.blurWidgetContent, !Task.isCancelled
+      else { return }
       let now = Date()
       attempts = attempts.filter { now.timeIntervalSince($0.value) < 3600 }
       guard attempts[key] == nil, attempts.count < 12 else { return }
@@ -93,12 +126,32 @@ final class CardDigests {
       let output = try await request.refine(
         using: core.runner, retaining: details[request.detailKey])
       try Task.checkCancellation()
-      guard enabled, !model.aiPaused, !model.recordingPaused else { return }
+      guard ticket == generation, enabled, !model.aiPaused, !model.recordingPaused,
+        !model.blurWidgetContent
+      else { return }
+      problem = nil
+      if let record = ProjectRecall(request, output: output) {
+        do {
+          let written = try await core.db.writer.write { db in
+            try Task.checkCancellation()
+            return try record.save(db)
+          }
+          guard !Task.isCancelled, ticket == generation else { return }
+          if written {
+            saved[record.id] = record
+            if record.focus != nil { model.projects.reload += 1 }
+          } else {
+            return
+          }
+        } catch {
+          guard !Task.isCancelled, ticket == generation else { return }
+          problem = "本次现状未能保存到本机，重启后可能需要重新提取。"
+        }
+      }
       if cache.count >= 96 { cache.removeAll() }
       if details.count >= 96 { details.removeAll() }
       details[request.detailKey] = output.detail
       cache[key] = output
-      problem = nil
     } catch {
       if !Task.isCancelled { problem = "现状提炼暂不可用，已显示原始依据。" }
     }
@@ -203,7 +256,7 @@ private struct StatusLine: View {
     return true
   }
   private var request: ProjectDigest.Request? {
-    guard model.digests.enabled, !model.isDemo, !model.aiPaused, !model.recordingPaused, !masked,
+    guard model.digests.enabled, !model.isDemo, !model.recordingPaused, !masked,
       permitted(selected), ProjectContext.safe(name), ProjectContext.safe(selected.detail)
     else { return nil }
     let others = facts.filter { permitted($0) && ProjectContext.safe($0.detail) }
@@ -218,10 +271,7 @@ private struct StatusLine: View {
   }
   var body: some View {
     let batch = request
-    let output = batch.flatMap { request in
-      model.digests.cache[request.revision]
-        ?? request.pending(model.digests.details[request.detailKey])
-    }
+    let output = batch.flatMap { model.digests.display($0) }
     let related = facts.filter { fact in
       fact.id != selected.id && links[selected.id] != nil && links[fact.id] == links[selected.id]
     }
@@ -238,7 +288,7 @@ private struct StatusLine: View {
       .foregroundStyle(selected.needsUser ? Theme.warning : Theme.dim)
     }.buttonStyle(.plain).widgetHelp(title).disabled(masked)
       .accessibilityHidden(masked)
-      .task(id: batch?.revision) {
+      .task(id: model.aiPaused ? nil : batch?.revision) {
         if let batch { await model.digests.refine(batch, model: model) }
       }
       .onChange(of: masked) { _, value in if value { show = false } }

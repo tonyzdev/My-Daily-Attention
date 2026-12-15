@@ -23,7 +23,8 @@ public struct ProjectDigest: LLMTask {
     public let evidence: String
     public let related: [Int]
     // Local only. Never deserialize a previous model result as accepted evidence.
-    public fileprivate(set) var detail: Detail?
+    public internal(set) var detail: Detail?
+    var frame: CardAction.Output?
     enum CodingKeys: String, CodingKey { case subject, evidence, related }
   }
   public static let outputSchema = """
@@ -146,6 +147,7 @@ public struct ProjectDigest: LLMTask {
     public let input: Input
     public let revision: String
     public let evidence: [ProjectProgress]
+    let origins: [String: ProjectContext.Origin]
     private let repeatedInference: Bool
     private var uncertain: Bool {
       evidence[0].phase == .observed && input.context?.isEmpty == true && repeatedInference
@@ -238,13 +240,15 @@ public struct ProjectDigest: LLMTask {
         return Output(subject: first.content, evidence: "", related: [], detail: previous)
       }
       guard let direct = frame.phrase(for: phase) else {
-        return Output(subject: first.content, evidence: "", related: [], detail: previous)
+        return Output(
+          subject: first.content, evidence: "", related: [], detail: previous, frame: frame)
       }
-      let literal = Output(subject: direct, evidence: first.content, related: [])
+      let literal = Output(subject: direct, evidence: first.content, related: [], frame: frame)
       func compose(_ detail: Detail, related: [Int]) -> Output {
         let target = detail.target(for: frame.object)
         let phrase = frame.phrase(for: phase, focus: target) ?? direct
-        return Output(subject: phrase, evidence: detail.quote, related: related, detail: detail)
+        return Output(
+          subject: phrase, evidence: detail.quote, related: related, detail: detail, frame: frame)
       }
       if let previous { return compose(previous, related: []) }
       guard !context.isEmpty else { return literal }
@@ -320,6 +324,7 @@ public struct ProjectDigest: LLMTask {
       project: String, selected: ProjectProgress, others: [ProjectProgress],
       context: ProjectContext? = nil
     ) {
+      origins = context?.origins(for: selected) ?? [:]
       repeatedInference = context?.repeatedInference(selected) ?? false
       let rest = others.filter {
         $0.line == selected.line && $0.id != selected.id

@@ -595,6 +595,23 @@ public enum Schema {
                 );
                 """)
         }
+        m.registerMigration("v25_project_recall") { db in
+            try db.execute(sql: """
+                CREATE TABLE project_recall(
+                    key TEXT PRIMARY KEY, line TEXT NOT NULL REFERENCES spheres(id) ON DELETE CASCADE,
+                    sky TEXT REFERENCES sky_links(id) ON DELETE CASCADE,
+                    at REAL NOT NULL, focus TEXT, payload TEXT, note_id TEXT,
+                    CHECK(focus IS NULL OR (length(focus) BETWEEN 1 AND 32 AND payload IS NOT NULL))
+                );
+                CREATE INDEX recall_by_line ON project_recall(line, at DESC);
+                CREATE TRIGGER recall_note_retired AFTER UPDATE OF retired_at ON project_history
+                WHEN NEW.retired_at IS NOT NULL
+                BEGIN DELETE FROM project_recall WHERE note_id=OLD.id AND payload IS NOT NULL; END;
+                CREATE TRIGGER recall_sky_changed AFTER UPDATE OF line,revision,visible ON sky_links
+                WHEN OLD.line IS NOT NEW.line OR OLD.revision != NEW.revision OR NEW.visible=0
+                BEGIN DELETE FROM project_recall WHERE sky=OLD.id AND payload IS NOT NULL; END;
+                """)
+        }
         return m
     }
 }

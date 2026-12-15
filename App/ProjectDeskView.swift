@@ -61,6 +61,7 @@ private struct ProjectDetail: View {
     let desk: ProjectDesk
     let card: SphereCard
     @State private var history: [ProjectMemory.Note] = []
+    @State private var recalls: [ProjectRecall] = []
     @Binding var note: ProjectDraft
     @State private var editing = false
     @State private var foldersOpen = false
@@ -116,6 +117,29 @@ private struct ProjectDetail: View {
                     }
                     Divider()
                     composer.id("compose")
+                    if !recalls.isEmpty && !model.blurWidgetContent && !model.recordingPaused {
+                        DisclosureGroup("本机记住的细节 · \(recalls.count)") {
+                            VStack(alignment:.leading,spacing:8) {
+                                Text("这是之前提取的线索，不代表当前进展。可填入上方编辑，点「记下」后才会用于排程。").font(.caption).foregroundStyle(Theme.dim)
+                                ForEach(recalls) { recall in
+                                    if let focus=recall.focus {
+                                        HStack {
+                                            Text(recall.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(Theme.dim)
+                                            Text(focus).textSelection(.enabled)
+                                            Spacer()
+                                            Button("填入") {
+                                                note=ProjectDraft()
+                                                note.draft=focus
+                                                note.origin="本机记忆"
+                                                typing=true
+                                            }.disabled(!note.draft.isEmpty)
+                                            Button("忘记") { model.digests.forget(recall,model:model) }
+                                        }.controlSize(.small)
+                                    }
+                                }
+                            }.padding(.top,6)
+                        }
+                    }
                     timeline
                 }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -256,7 +280,8 @@ private struct ProjectDetail: View {
         let id = card.id, include = includeChildren
         do {
             let entries = try await core.db.writer.read { try ProjectMemory.history($0, sphere: id, includeChildren: include) }
-            if !Task.isCancelled { history = entries }
+            let saved = try await core.db.writer.read {try ProjectRecall.read($0,line:id)}
+            if !Task.isCancelled { history = entries; recalls=saved }
         }
         catch { desk.problem = error.localizedDescription }
     }
