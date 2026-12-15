@@ -16,7 +16,8 @@ public enum Leisure {
 /// "not project work" tier: moving among the three is not a switch between lines and doesn't take "现在" from a
 /// project the user was just on. Found by name, as the attribution prompt names it.
 public enum Chores {
-    public static func ids(_ spheres: [Sphere]) -> Set<String> { Set(spheres.filter { $0.name.contains("杂务") }.map(\.id)) }
+    public static func matches(_ name: String) -> Bool { name.contains("杂务") }
+    public static func ids(_ spheres: [Sphere]) -> Set<String> { Set(spheres.filter { matches($0.name) }.map(\.id)) }
 }
 
 public struct TimelineBlock: Sendable, Equatable, Identifiable {

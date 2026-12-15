@@ -9,6 +9,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   }
   public enum Destination: Equatable, Sendable {
     case project, delegation
+    case dailyActivity(Chores.Breakdown)
     case nextStep(String)
     case doneStep(String)
     case brief
@@ -59,7 +60,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   public let text: String
   public let destination: Destination
   public let expires: Date?
-  var reporter:String {destination == .delegation ? source : "AI"}
+  var reporter: String { destination == .delegation ? source : "AI" }
   public var needsUser: Bool { nextActor == .user && (phase == .decision || phase == .reply) }
   public init(
     line: String, id: String, source: String, phase: Phase, actor: Actor, next: Actor = .unknown,
@@ -76,7 +77,11 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
     self.detail = detail
     self.destination = destination
     self.expires = expires
-    self.priority = recovery ? .recovery : phase.priority
+    if case .dailyActivity = destination {
+      self.priority = .recent
+    } else {
+      self.priority = recovery ? .recovery : phase.priority
+    }
     let date = recovery ? String(DayKey.string(for: time).suffix(5)) + " · " : ""
     let label = recovery && phase == .observed ? source : phase.prefix
     self.text = date + label + " · " + detail
@@ -87,6 +92,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
     let action = subject ?? detail
     let scope = child.map { " · " + $0 } ?? ""
     let when = priority == .recovery ? String(DayKey.string(for: time).suffix(5)) + " · " : ""
+    if case .dailyActivity = destination { return detail + scope }
     if phase == .answered { return "你已回复，等 AI 继续" + scope }
     if phase == .reply && needsUser {
       return "等你在 " + source + " 里回复" + scope
@@ -217,6 +223,29 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
       names: Dictionary(
         uniqueKeysWithValues:
           previous.allSpheres.map { ($0.id, $0.name) }), before: dayStart)
+  }
+
+  /// Shared by today and historical cards. Never feed a day total back into
+  /// project memory or let an old completed errand stand in for today's work.
+  public static func cardRecords(day: TodaySnapshot, names: [String: String], isToday: Bool)
+    -> [Self]
+  {
+    let chores = Set(names.compactMap { Chores.matches($0.value) ? $0.key : nil })
+    var records =
+      isToday
+      ? day.projectMemory.filter {
+        !($0.priority == .recovery && $0.phase == .completed && chores.contains($0.line))
+      } : []
+    records += observations(day.actual, names: names)
+    for id in chores {
+      guard let summary = Chores.Breakdown(day.actual, line: id) else { continue }
+      records.append(
+        Self(
+          line: id, id: "chores:" + day.day + ":" + id, source: "时间线",
+          phase: .observed, actor: .unknown, time: summary.last, detail: summary.summary,
+          destination: .dailyActivity(summary)))
+    }
+    return records
   }
 
   public static func observations(
