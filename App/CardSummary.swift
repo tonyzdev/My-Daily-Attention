@@ -279,6 +279,11 @@ private struct StatusLine: View {
     let title =
       batch?.title(output, child: child, preceding: previous)
       ?? selected.rendered(subject: nil, child: child, preceding: previous)
+    let nearby = batch?.nearbyReply(for: output)
+    let fullText =
+      output?.detail?.explanation.map { title + "\n" + $0 }
+      ?? nearby.map { title + "\n同一工作区的近期原话（待核实）\n" + ($0.explanation ?? $0.lead) }
+      ?? title
     Button {
       show = true
     } label: {
@@ -286,7 +291,7 @@ private struct StatusLine: View {
         .tail
       )
       .foregroundStyle(selected.needsUser ? Theme.warning : Theme.dim)
-    }.buttonStyle(.plain).widgetHelp(title).disabled(masked)
+    }.buttonStyle(.plain).widgetHelp(fullText).disabled(masked)
       .accessibilityHidden(masked)
       .task(id: model.aiPaused ? nil : batch?.revision) {
         if let batch { await model.digests.refine(batch, model: model) }
@@ -313,7 +318,18 @@ private struct StatusLine: View {
             if selected.phase == .reported {
               Text("完成状态由执行方提供，尚未独立验收。").font(.caption).foregroundStyle(.secondary)
             }
-            if let output, output.detail != nil, !output.evidence.isEmpty {
+            if let nearby {
+              Text("同一工作区的近期原话（待核实）").font(.caption).foregroundStyle(.secondary)
+              Text(nearby.lead).fixedSize(horizontal: false, vertical: true)
+              if let extra = nearby.explanation {
+                Text(extra).fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            if let explanation = output?.detail?.explanation {
+              Text("当时关注的问题").font(.caption).foregroundStyle(.secondary)
+              Text(explanation).fixedSize(horizontal: false, vertical: true)
+            }
+            if nearby == nil, let output, output.detail != nil, !output.evidence.isEmpty {
               Text("参考片段 · " + output.evidence).font(.caption).foregroundStyle(.secondary)
             }
             if let issue { Text(issue).foregroundStyle(Theme.warning) }

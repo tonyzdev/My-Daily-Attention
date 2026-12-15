@@ -8,6 +8,7 @@ public struct ProjectContext: Sendable {
     let at: Date
     let text: String
     var recordID: String? = nil
+    var explanation: String? = nil
   }
   struct Thread: Sendable {
     let line: String
@@ -30,9 +31,16 @@ public struct ProjectContext: Sendable {
     !s.isEmpty && !s.contains(where: \.isNewline)
       && unsafe.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) == nil
   }
-  static func excerpt(_ text: String) -> String? {
+  static func excerpt(_ text: String) -> String? { passages(text)?.lead }
+
+  /// A lead often names the topic but the explanation comes later in the same
+  /// reply. Keep at most one additional passage; never join separate replies.
+  static func passages(_ text: String) -> (lead: String, explanation: String?)? {
     var fenced = false
-    for line in text.split(whereSeparator: \.isNewline) {
+    var lead: String?
+    var candidate: String?
+    var best = 0
+    for line in text.prefix(4096).split(whereSeparator: \.isNewline).prefix(32) {
       let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
       if value.hasPrefix("```") || value.hasPrefix("~~~") {
         fenced.toggle()
@@ -41,9 +49,37 @@ public struct ProjectContext: Sendable {
       guard !fenced, !value.hasPrefix(">"), !value.hasPrefix("\""), !value.hasPrefix("{"),
         !value.hasPrefix("|"), value.count >= 6, safe(value)
       else { continue }
-      return String(value.replacingOccurrences(of: "**", with: "").prefix(96))
+      let clean = value.replacingOccurrences(of: "**", with: "")
+      guard let first = lead else {
+        lead = String(clean.prefix(96))
+        continue
+      }
+      guard !value.hasPrefix("#"), !value.hasPrefix("-"), !value.hasPrefix("▌") else { continue }
+      let parts = value.components(separatedBy: "**")
+      let emphasis = parts.count >= 3 ? parts[1] : ""
+      let marked = (10...64).contains(emphasis.count)
+      let passage = marked ? emphasis : clean
+      // Do not pass a highlighted statistic or heading as an explanation.
+      guard (10...80).contains(passage.count), !first.contains(passage),
+        let last = passage.last, "。？！.?!".contains(last),
+        passage.contains(where: { "，,。；;：:".contains($0) && $0 != last })
+          || terms(first).intersection(terms(passage)).count >= 2
+      else { continue }
+      // A version, time or statistic found only in an unrelated closing
+      // paragraph cannot be treated as the reason for the opening observation.
+      let numbers = passage.split(whereSeparator: { !$0.isNumber })
+      let sourceNumbers = Set(first.split(whereSeparator: { !$0.isNumber }))
+      guard numbers.allSatisfy(sourceNumbers.contains) else { continue }
+      let overlap = terms(first).intersection(terms(passage)).count
+      guard marked || overlap >= 2 else { continue }
+      let score = (marked ? 8 : 0) + min(6, overlap)
+      if score > best {
+        best = score
+        candidate = passage
+      }
     }
-    return nil
+    guard let lead else { return nil }
+    return (lead, candidate)
   }
 
   public struct Memory: Sendable {
@@ -112,7 +148,7 @@ public struct ProjectContext: Sendable {
       let fingerprint = ProjectRecall.hash(
         (try? JSON.string([source, String(turn.at.unix.bitPattern), turn.text])) ?? turn.text)
       index[line, default: [:]][turn.text, default: []].append(
-        Origin(hash: fingerprint, noteID: note, time: turn.at))
+        Origin(hash: fingerprint, noteID: note, time: turn.at, explanation: turn.explanation))
     }
     for thread in threads {
       for turn in thread.turns { insert(turn, line: thread.line, source: thread.id, note: nil) }
@@ -131,6 +167,7 @@ public struct ProjectContext: Sendable {
     let hash: String
     let noteID: String?
     let time: Date
+    let explanation: String?
   }
   func origins(for item: ProjectProgress) -> [String: Origin] {
     sourceIndex[item.line, default: [:]].compactMapValues { candidates in
@@ -151,8 +188,9 @@ public struct ProjectContext: Sendable {
     }
     return terms
   }
-  private func snippets(line: String?, query: String, at: Date, session: String? = nil) -> [String]
-  {
+  private func snippets(
+    line: String?, query: String, at: Date, session: String? = nil, includeReasons: Bool = false
+  ) -> [String] {
     let keys = Self.terms(query)
     var hits = [(Int, Date, String, String)]()
     for thread in threads where line == nil || line == thread.line {
@@ -172,8 +210,17 @@ public struct ProjectContext: Sendable {
             && (specific > 0
               || (at.timeIntervalSince(last.at) < 900 && (line != nil || keys.count <= 4))))
       else { continue }
+      var excerpt = content
+      // Only append an explanation after a reply has independently matched.
+      // An incidental word in the extra text must not create a new candidate.
+      if includeReasons,
+        let best = turns.last(where: { !keys.isDisjoint(with: Self.terms($0.text)) }),
+        let why = best.explanation
+      {
+        excerpt += "（同一条回复的补充：" + why + "）"
+      }
       hits.append(
-        (same ? Int.max : common, last.at, thread.id, "「" + name + "」同一会话回复（由早到晚）：" + content))
+        (same ? Int.max : common, last.at, thread.id, "「" + name + "」同一会话回复（由早到晚）：" + excerpt))
     }
     return hits.sorted { ($0.0, $0.1, $0.2) > ($1.0, $1.1, $1.2) }.prefix(line == nil ? 6 : 2).map {
       $0.3
@@ -209,7 +256,7 @@ public struct ProjectContext: Sendable {
     for (id, name) in names.sorted(by: { $0.key < $1.key })
     where Self.safe(name) && unique[name]?.count == 1 {
       let direct = memory(line: id, at: at).filter { keys.intersection(Self.terms($0)).count >= 2 }
-      let replies = snippets(line: id, query: task.title, at: at)
+      let replies = snippets(line: id, query: task.title, at: at, includeReasons: true)
       if !direct.isEmpty || !replies.isEmpty {
         result[name] = Array((direct + replies).prefix(2))
       }
@@ -301,9 +348,9 @@ extension AgentMonitor {
       } else {
         continue
       }
-      guard let text, let snippet = ProjectContext.excerpt(text), result.last?.text != snippet
+      guard let text, let snippet = ProjectContext.passages(text), result.last?.text != snippet.lead
       else { continue }
-      result.append(.init(at: time, text: snippet))
+      result.append(.init(at: time, text: snippet.lead, explanation: snippet.explanation))
     }
     return Array(result.suffix(32))
   }

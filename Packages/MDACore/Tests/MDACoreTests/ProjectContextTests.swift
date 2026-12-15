@@ -34,7 +34,10 @@ import Testing
       try ProjectMemory.retire(d, note: "old", now: now)
       var a = AgentActivity(
         client: "Codex", session: "alpha", folder: "/a", phase: .ended, time: t, detail: "")
-      a.contextTurns = [.init(at: t, text: "讨论原型的布局间距"), .init(at: now, text: "未来的原型发布")]
+      a.contextTurns = [
+        .init(at: t, text: "讨论原型的布局间距", explanation: "两个控件靠得太近，容易点错。"),
+        .init(at: now, text: "未来的原型发布"),
+      ]
       var b = AgentActivity(
         client: "Codex", session: "beta", folder: "/b", phase: .ended, time: t, detail: "")
       b.contextTurns = [.init(at: t, text: "无关的原型会话")]
@@ -65,8 +68,8 @@ import Testing
       let backend = FakeBackend { r in
         if r.prompt.contains("sameTurn") {
           return approved
-            ? #"{"faithful":true,"sameTurn":true,"object":"原型的布局间距"}"#
-            : #"{"faithful":true,"sameTurn":false,"object":""}"#
+            ? #"{"explains":true,"faithful":true,"sameTurn":true,"object":"原型的布局间距"}"#
+            : #"{"explains":false,"faithful":true,"sameTurn":false,"object":""}"#
         }
         if r.prompt.contains("verb") { return #"{"kind":"action","verb":"看","object":"原型"}"# }
         return #"{"subject":"原型的布局间距","evidence":"讨论原型的布局间距","related":[]}"#
@@ -74,6 +77,8 @@ import Testing
       let runner = LLMRunner(db: db, backend: backend, archiveRoot: nil)
       let summary = try await req.refine(using: runner)
       #expect(req.title(summary, child: nil) == (approved ? "AI 暂停前在看原型的布局间距" : "AI 暂停前在看原型"))
+      #expect(summary.detail?.explanation == (approved ? "两个控件靠得太近，容易点错。" : nil))
+      #expect(backend.requests.last?.prompt.contains("两个控件靠得太近") == true)
       #expect(backend.requests.count == 3)
     }
     let hidden = try await db.writer.read {
@@ -130,9 +135,8 @@ import Testing
     let quote = "已打开 PR #91 的本地预览版"
     let original = request("等本地 PR 版本", .reported, quote)
     let backend = FakeBackend { r in
-      if r.prompt.contains("sameTurn") {
-        return #"{"faithful":true,"sameTurn":true,"object":"本地 PR 版本 PR #91"}"#
-      }
+      if r.prompt.contains("sameObject") { return #"{"sameObject":true}"# }
+
       if r.prompt.contains("verb") { return #"{"kind":"wait","verb":"等","object":"本地 PR 版本"}"# }
       return #"{"subject":"PR #91","evidence":"已打开 PR #91 的本地预览版","related":[]}"#
     }
@@ -164,5 +168,124 @@ import Testing
     #expect(ProjectDigest.Request.reference(in: sources, for: "PR 版本") == nil)
     #expect(ProjectDigest.Request.reference(in: [sources[0]], for: "BUG #44 修复") == nil)
     #expect(ProjectDigest.Request.reference(in: [sources[0]], for: "BUG 修复")?.subject == "BUG #31")
+  }
+
+  @Test func explanationIsFromOneSafeReplyOnly() throws {
+    let body = """
+      我们在比较移动端的两版布局。
+      ```
+      **这段代码中的文字不应传出。**
+      ```
+      **路径是 /Users/demo/private**
+      **包含密钥和不应发出的内容。**
+      > **这是一段不相关的引用。**
+      对照结果是**旧版按钮靠得太近，容易点错。**
+      """
+    let p = try #require(ProjectContext.passages(body))
+    #expect(p.lead == "我们在比较移动端的两版布局。")
+    #expect(p.explanation == "旧版按钮靠得太近，容易点错。")
+    #expect(ProjectContext.passages("这是之前的一段文字。\n另外一项无关工作已提交。")?.explanation == nil)
+  }
+
+  @Test func explanationSurvivesReopenOnlyWithOriginalEvidence() async throws {
+    let db = try AppDatabase.inMemory()
+    try await db.writer.write {
+      try Sphere(id: "p", name: "项目", status: .active, slot: 0).insert($0)
+    }
+    let day = try await db.todaySnapshot(now: now)
+    let quote = "讨论原型的布局间距"
+    let reason = "两个控件靠得太近，容易点错。"
+    func request(_ why: String) -> ProjectDigest.Request {
+      var a = AgentActivity(
+        client: "Codex", session: "s", folder: "local", phase: .ended, time: now, detail: "")
+      a.contextTurns = [.init(at: now, text: quote, explanation: why)]
+      let context = ProjectContext(day: day, events: [a], bindings: ["local": "p"])
+      let item = ProjectProgress(
+        line: "p", id: "activity:record", source: "归纳", phase: .observed, actor: .unknown,
+        time: now, detail: "看原型", destination: .project)
+      return .init(project: "项目", selected: item, others: [], context: context)
+    }
+    let req = request(reason)
+    let detail = ProjectDigest.Detail(
+      key: req.detailKey, focus: "布局间距", quote: quote, object: "原型", merged: "原型的布局间距",
+      explanation: reason)
+    let out = ProjectDigest.Output(
+      subject: "看了原型的布局间距", evidence: quote, related: [], detail: detail,
+      frame: .init(kind: .action, verb: "看", object: "原型"))
+    let saved = try #require(ProjectRecall(req, output: out))
+    try await db.writer.write { d in
+      #expect(try saved.save(d))
+      let payload = try #require(try String.fetchOne(d, sql: "SELECT payload FROM project_recall"))
+      #expect(!payload.contains(reason) && !payload.contains(quote))
+    }
+    let r = try await db.writer.read { try ProjectRecall.read($0).first }
+    #expect(r?.restore(req)?.detail?.explanation == reason)
+    let changed = request("新的补充内容不应沿用旧依据。")
+    #expect(changed.revision != req.revision)
+    #expect(r?.restore(changed)?.detail?.explanation == nil)
+    #expect(r?.restore(changed)?.detail?.focus == "布局间距")
+  }
+
+  @Test func secondLookNeedsAnUnambiguousObjectAndQualifier() throws {
+    func check(_ text: String, more: Bool = false) -> ReferenceCheck.Input? {
+      var choices = ["示例项目": ["同一会话：" + text]]
+      if more { choices["另一项目"] = ["同一会话：" + text] }
+      return DelegationMatch.referenceCheck(
+        for: .init(index: 1, title: "找移动版 BUG", prior: [], candidates: choices))?.input
+    }
+    #expect(check("刚定位了移动版的 BUG #183")?.reference == "BUG #183")
+    #expect(check("已经关闭了 BUG #183") == nil)
+    #expect(check("移动版的 BUG #183 和 BUG #204") == nil)
+    #expect(check("刚定位了移动版的 BUG #183", more: true) == nil)
+    #expect(
+      try SchemaCheck.strictProblems(
+        JSONSerialization.jsonObject(with: Data(ReferenceCheck.outputSchema.utf8))
+      ).isEmpty)
+  }
+
+  @Test func partialStatsAndStrippedQualifiersAreNotExplanations() {
+    let lead = "我们讨论了这个项目的分组。"
+    #expect(ProjectContext.passages(lead + "\n汇总 **12 小时 50 分钟的在场活动**")?.explanation == nil)
+    #expect(ProjectContext.passages(lead+"\n**v1.3 已经发布，正在安装中。**")?.explanation == nil)
+    let quote = "介绍了两种不使用滑块的方案。"
+    #expect(!ProjectDigest.Request.coversObservedObject("滑块方案", focus: "滑块", citation: quote))
+    #expect(
+      ProjectDigest.Request.coversObservedObject("滑块方案", focus: "两种不使用滑块的方案", citation: quote))
+  }
+
+  @Test func localReadingAidDoesNotAssertAnAnswer() async throws {
+    let db = try AppDatabase.inMemory()
+    try await db.writer.write {
+      try Sphere(id: "p", name: "项目", status: .active, slot: 0).insert($0)
+    }
+    let day = try await db.todaySnapshot(now: now)
+    func make(_ age: Double) -> ProjectDigest.Request {
+      var a = AgentActivity(
+        client: "Codex", session: "s", folder: "local", phase: .ended, time: now, detail: "")
+      a.contextTurns = [
+        .init(
+          at: now.addingTimeInterval(-age), text: "检查原型中的字体，原型中的注释太小了。",
+          explanation: "在小窗口打开时，字号就看不清了。")
+      ]
+      let context = ProjectContext(day: day, events: [a], bindings: ["local": "p"])
+      let item = ProjectProgress(
+        line: "p", id: "sky:one", source: "Skydive", phase: .reported, actor: .agent, time: now,
+        detail: "看原型", destination: .delegation)
+      return .init(project: "项目", selected: item, others: [], context: context)
+    }
+    let out = ProjectDigest.Output(
+      subject: "看了原型", evidence: "看原型", related: [],
+      frame: .init(kind: .action, verb: "看", object: "原型"))
+    #expect(make(3).nearbyReply(for: out)?.explanation == "在小窗口打开时，字号就看不清了。")
+    var topicOnly = out
+    topicOnly.detail = .init(
+      key: make(3).detailKey, focus: "字体", quote: "原型中的字体", object: "原型", merged: "原型中的字体")
+    #expect(make(3).nearbyReply(for: topicOnly)?.explanation == "在小窗口打开时，字号就看不清了。")
+    topicOnly.detail?.explanation = "在小窗口打开时，字号就看不清了。"
+    #expect(make(3).nearbyReply(for: topicOnly) == nil)
+    #expect(make(3).nearbyReply(for: nil) == nil)
+    #expect(make(901).nearbyReply(for: out) == nil)
+    #expect(make(-1).nearbyReply(for: out) == nil)
+    #expect(make(3).title(out, child: nil) == "Skydive 看了原型")
   }
 }

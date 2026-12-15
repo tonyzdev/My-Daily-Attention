@@ -160,11 +160,41 @@ public struct DelegationMatch: LLMTask {
       else { continue }
       for row in out.matches { promoted[row.index] = row.line }
     }
+    // A batch may miss an abbreviated artifact. Recheck only when an
+    // independently bound source supplies both a unique reference AND a
+    // second shared qualifier. Never replace a match or a manual selection.
+    for item in items where promoted[item.index] == nil && item.candidates.count == 1 {
+      guard !Task.isCancelled, let check = referenceCheck(for: item) else { continue }
+      if let verdict = try? await runner.run(
+        ReferenceCheck(), check.input, timeout: 20, privatePayload: true
+      ).output,
+        verdict.sameObject
+      {
+        promoted[item.index] = check.line
+      }
+    }
     return .init(
       choices: first.choices.map { c in
         guard let line = promoted[c.index] else { return c }
         return Choice(index: c.index, kind: .existing, line: line, group: nil)
       })
+  }
+
+  static func referenceCheck(for item: Review.Item) -> (line: String, input: ReferenceCheck.Input)?
+  {
+    guard item.candidates.count == 1, let (line, sources) = item.candidates.first else {
+      return nil
+    }
+    let bodies = sources.compactMap { $0.split(separator: "：", maxSplits: 1).last.map(String.init) }
+      .flatMap { $0.components(separatedBy: " → ") }
+    guard let ref = ProjectDigest.Request.reference(in: bodies, for: item.title) else { return nil }
+    let shared = ProjectContext.terms(item.title).intersection(ProjectContext.terms(ref.evidence))
+      .subtracting(ProjectContext.terms(ref.subject)).subtracting(ProjectContext.terms(line))
+    guard !shared.isEmpty else { return nil }
+    return (
+      line,
+      .init(original: item.title, object: item.title, reference: ref.subject, quote: ref.evidence)
+    )
   }
 
   struct Review: LLMTask {

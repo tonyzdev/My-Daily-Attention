@@ -20,6 +20,7 @@ public struct ProjectRecall: Sendable, Identifiable {
     let verbCount: Int
     let reversed: Bool
     let contextHash: String
+    let explanationHash: String?
     let citation: String?
     let quoteOffset: Int
     let quoteCount: Int
@@ -82,7 +83,8 @@ public struct ProjectRecall: Sendable, Identifiable {
       taskRevision: item.id.hasPrefix("sky:") ? SkydiveStore.revision(item.detail) : nil,
       kind: frame.kind, verbCount: verb.count, reversed: !text.hasPrefix(verb),
       contextHash: Self.hash((try? JSON.string(request.input.context)) ?? ""),
-      citation: proof, quoteOffset: offset, quoteCount: count, merge: merge)
+      explanationHash: output.detail?.explanation.map(Self.hash), citation: proof,
+      quoteOffset: offset, quoteCount: count, merge: merge)
     self.init(
       id: request.recallKey, line: item.line, at: item.time,
       sky: item.id.hasPrefix("sky:") ? String(item.id.dropFirst(4)) : nil,
@@ -124,8 +126,12 @@ public struct ProjectRecall: Sendable, Identifiable {
       }
       let proposed = String(payload.merge.map { alphabet[$0] })
       let merged = ProjectDigest.Detail.combine(frame.object, focus: focus, proposed: proposed)
+      let explanation = request.origins[body]?.explanation.flatMap {
+        Self.hash($0) == payload.explanationHash ? $0 : nil
+      }
       detail = .init(
-        key: request.detailKey, focus: focus, quote: quote, object: frame.object, merged: merged)
+        key: request.detailKey, focus: focus, quote: quote, object: frame.object, merged: merged,
+        explanation: explanation)
     } else {
       // New evidence must still get a chance to add a detail to a bare title.
       guard payload.contextHash == Self.hash((try? JSON.string(request.input.context)) ?? "") else {
