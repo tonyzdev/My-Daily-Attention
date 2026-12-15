@@ -97,7 +97,7 @@ struct SubtitleView: View {
                         .contextMenu {
                             if !r.isAway {
                                 Menu("修正这段时间的归属") {
-                                    ForEach(model.snapshot?.active ?? []) { c in
+                                    ForEach(model.snapshot?.allActiveCards ?? []) { c in
                                         Button(c.name) { correct(r, to: c.id) }
                                     }
                                     Button(Leisure.name) { correct(r, to: Leisure.id) }

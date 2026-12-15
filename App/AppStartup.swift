@@ -20,7 +20,8 @@ enum AppStartup {
 
     private static func demoStore(arguments args: [String], now: Date, backend: String) throws -> AppDatabase {
         let db = try AppDatabase.inMemory()
-        if args.contains("--demo-design") { try DemoSeed.seed(db, now: now) }
+        if args.contains("--demo-hierarchy") { try DemoFragmentedDay.seedHierarchy(db, now: now) }
+        else if args.contains("--demo-design") { try DemoSeed.seed(db, now: now) }
         else { try DemoFragmentedDay.seed(db, now: now) }
         if args.contains("--demo-stress") { try DemoStress.seed(db, now: now) }
         if args.contains("--demo-claim") || args.contains("--demo-claimed") {

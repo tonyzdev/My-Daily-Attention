@@ -11,6 +11,7 @@ public struct ReconRow: Codable, Sendable, Equatable {
     public var actual_min: Int
     public var longest_min: Int
     public var switch_aways: Int
+    public var includedChildren: [String]? = nil
 }
 
 public struct TimelineRef: Codable, Sendable, Equatable {
@@ -69,6 +70,7 @@ public struct MorningReport: Codable, Sendable, Equatable {
         public var name: String; public var status: String
         public var colorToken: String? = nil // Absent from older reports.
         public var planned_min: Int; public var actual_min: Int; public var longest_min: Int; public var switch_aways: Int
+        public var includedChildren: [String]? = nil
     }
     public struct PlanBlock: Codable, Sendable, Equatable {
         public var start: String; public var end: String; public var sphere: String; public var title: String; public var is_focus: Bool

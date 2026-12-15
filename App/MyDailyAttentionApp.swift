@@ -5,6 +5,12 @@ import SwiftUI
 @main
 struct MyDailyAttentionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+
+    #if HIERARCHY_PREVIEW
+    init() {
+        HierarchyPreview.prepare()
+    }
+    #endif
     var body: some Scene {
         Settings { EmptyView() }
             .commands {
@@ -52,9 +58,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if HIERARCHY_PREVIEW
+        let args = HierarchyPreview.arguments
+        #else
         let args = CommandLine.arguments
         if args.contains("--recompute-days") { RecomputeCLI.run(args) }
         if args.contains("--secretary-dump") { RecomputeCLI.secretaryDump(args) }
+        #endif
         let model = AppModel.shared
         model.configure(args: args)
         widget = WidgetController(model: model)
@@ -67,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task { @MainActor in
             await model.boot()
+            #if HIERARCHY_PREVIEW
+            model.layer = .floating
+            model.widgetVisible = true
+            widget.panel.center()
+            #endif
             widget.show()
             if args.contains("--smoke-quicktidy") { await model.runSmokeQuickTidy() }
             if args.contains("--open-menu") { status.open(); SelfTest.log("dashboard_window=\(status.windowNumber ?? -1)") }
@@ -141,6 +156,7 @@ final class AppModel {
 
     let usage = UsageReview()
     let projects = ProjectDesk()
+    let digests = CardDigests()
     let skydive = SkydiveBoard()
     var snapshot: TodaySnapshot?
     private static let orderKey = "widget.workLineOrder.v1"
@@ -517,8 +533,8 @@ final class AppModel {
     /// Steps that the tidy just ticked off because the user said they were done (not by clicking ○).
     private func announceSaidDone(old: TodaySnapshot?, new: TodaySnapshot) {
         guard let old, old.day == new.day else { return }
-        let before = Set(old.active.flatMap(\.doneSteps).map(\.id))
-        for d in new.active.flatMap(\.doneSteps) where d.saidEntryID != nil && !before.contains(d.id) {
+        let before = Set(old.allActiveCards.flatMap(\.doneSteps).map(\.id))
+        for d in new.allActiveCards.flatMap(\.doneSteps) where d.saidEntryID != nil && !before.contains(d.id) {
             offerUndo("你说做完了：已勾掉「\(d.text)」", at: .step(d.id)) { [weak self] in self?.reopenStep(d.id) }
         }
     }
@@ -534,14 +550,27 @@ final class AppModel {
     var opacity = ud.object(forKey: "widget.opacity") as? Double ?? 1 { didSet { Self.ud.set(opacity, forKey: "widget.opacity") } }
     var layer = WidgetLayer(rawValue: ud.string(forKey: "widget.layer") ?? "") ?? .desktop { didSet { Self.ud.set(layer.rawValue, forKey: "widget.layer") } }
     var blurWidgetContent = ud.bool(forKey: "widget.blurContent") {
-        didSet { if !isDemo { Self.ud.set(blurWidgetContent, forKey: "widget.blurContent") } }
+        didSet {
+            if !isDemo {
+                Self.ud.set(blurWidgetContent, forKey: "widget.blurContent")
+                if digests.contextual && oldValue != blurWidgetContent {
+                    digests.resetContext()
+                    skydive.restart()
+                }
+            }
+        }
     }
     var collapseOnFocus = ud.object(forKey: "widget.collapseOnFocus") as? Bool ?? true { didSet { Self.ud.set(collapseOnFocus, forKey: "widget.collapseOnFocus") } }
     var showBand = ud.object(forKey: "curve.band") as? Bool ?? true { didSet { Self.ud.set(showBand, forKey: "curve.band"); Task { await refresh() } } }
     var showWhiteLine = ud.object(forKey: "curve.white") as? Bool ?? true { didSet { Self.ud.set(showWhiteLine, forKey: "curve.white") } }
     var aiPaused = false { didSet { if oldValue != aiPaused { try? core?.settings.set(SettingKey.aiPaused, aiPaused); skydive.retry() } } }
 
+    #if HIERARCHY_PREVIEW
+    @ObservationIgnored private lazy var previewTime = Date().addingTimeInterval(clockOffset)
+    func now() -> Date { previewTime }
+    #else
     func now() -> Date { Date().addingTimeInterval(clockOffset) }
+    #endif
 
     func configure(args: [String]) {
         isDemo = args.contains("--demo")
@@ -591,16 +620,31 @@ final class AppModel {
     private func startSession() async {
         usage.load(demo:isDemo)
         do {
+            #if HIERARCHY_PREVIEW
+            let session = try await AppStartup.makeCore(
+                demo: true, arguments: HierarchyPreview.arguments, now: now(),
+                primary: HierarchyPreview.Offline(), secondary: HierarchyPreview.Offline())
+            #else
             await deepseekKey.perform(.refresh)
             let session = try await AppStartup.makeCore(
                 demo: isDemo, arguments: CommandLine.arguments, now: now(),
                 primary: CodexCLIBackend(), secondary: DeepSeekBackend(apiKey: { [deepseekKey] in deepseekKey.value }))
+            #endif
             core = session
             loadSettings(session.settings)
+            #if HIERARCHY_PREVIEW
+            try skydive.seedPreview(self)
+            projects.runningDemo = true
+            projects.bindings = ["/Sample": "demo-1"]
+            projects.events = [AgentActivity(client: "Codex", session: "example", folder: "/Sample", phase: .decision,
+                                             time: now(), detail: "是否保留旧版接口？")]
+            #endif
+            #if !HIERARCHY_PREVIEW
             if isDemo {
                 recording = true
                 recordingNow = .init(app: "Claude", detail: "实现 My Daily Attention · my-daily-attention")
             }
+            #endif
             refreshCodexHealth()
             await refresh()
             if isDemo { await applyDemoStage() }
@@ -633,11 +677,13 @@ final class AppModel {
         startRefreshLoop()
         refreshPermissions()
         applyRecording()
+        #if !HIERARCHY_PREVIEW
         // Phone → Mac relay. Off in demo mode unless a test relay is given in the environment.
         if !isDemo || ProcessInfo.processInfo.environment["MDA_RELAY_URL"] != nil {
             await relayToken.perform(.refresh)
             let p = PhoneRelay(model: self); phone = p; p.start()
         }
+        #endif
     }
 
     private func startRefreshLoop() {

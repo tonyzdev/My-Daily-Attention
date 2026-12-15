@@ -58,7 +58,7 @@ struct ShelfRows: View {
                     Text(s.name).widgetContent().foregroundStyle(Theme.dim).lineLimit(1)
                     if s.unseen > 0 { Text("新 \(s.unseen)").font(Theme.font(.caption)).foregroundStyle(Theme.warning) }
                     Spacer()
-                    if snap.active.count < SphereStore.maxActive {
+                    if s.parentID != nil || snap.active.count < SphereStore.maxActive {
                         Button("换上") { model.activateSphere(s.id, replacing: nil) }.buttonStyle(MiniButton(color: Theme.dim))
                     } else {
                         Menu {
@@ -93,7 +93,7 @@ struct ShelfRows: View {
                     Spacer()
                     if !snap.active.isEmpty {
                         Menu {
-                            ForEach(snap.active.enumerated(), id: \.element.id) { i, a in
+                            ForEach(snap.allActiveCards.enumerated(), id: \.element.id) { i, a in
                                 Button(masked ? "工作线 \(i + 1)" : a.name) { model.fileEntry(e.id, to: a.id) }
                             }
                         } label: { Text("归到…") }

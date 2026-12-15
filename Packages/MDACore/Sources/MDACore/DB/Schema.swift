@@ -581,6 +581,37 @@ public enum Schema {
               CREATE TABLE sky_events(source TEXT NOT NULL, at REAL NOT NULL, task TEXT, PRIMARY KEY(source,at));
               """)
         }
+        m.registerMigration("v23_sphere_parent") { db in
+            try db.execute(sql: """
+                ALTER TABLE spheres ADD COLUMN parent_id TEXT REFERENCES spheres(id) CHECK(parent_id <> id);
+                CREATE INDEX spheres_parent ON spheres(parent_id) WHERE parent_id IS NOT NULL;
+                """)
+        }
+        m.registerMigration("v24_project_matter_links") { db in
+            try db.execute(sql: """
+                CREATE TABLE project_matter_links(
+                    line TEXT NOT NULL REFERENCES spheres(id), evidence TEXT NOT NULL,
+                    matter TEXT NOT NULL, PRIMARY KEY(line,evidence)
+                );
+                """)
+        }
+        m.registerMigration("v25_project_recall") { db in
+            try db.execute(sql: """
+                CREATE TABLE project_recall(
+                    key TEXT PRIMARY KEY, line TEXT NOT NULL REFERENCES spheres(id) ON DELETE CASCADE,
+                    sky TEXT REFERENCES sky_links(id) ON DELETE CASCADE,
+                    at REAL NOT NULL, focus TEXT, payload TEXT, note_id TEXT,
+                    CHECK(focus IS NULL OR (length(focus) BETWEEN 1 AND 32 AND payload IS NOT NULL))
+                );
+                CREATE INDEX recall_by_line ON project_recall(line, at DESC);
+                CREATE TRIGGER recall_note_retired AFTER UPDATE OF retired_at ON project_history
+                WHEN NEW.retired_at IS NOT NULL
+                BEGIN DELETE FROM project_recall WHERE note_id=OLD.id AND payload IS NOT NULL; END;
+                CREATE TRIGGER recall_sky_changed AFTER UPDATE OF line,revision,visible ON sky_links
+                WHEN OLD.line IS NOT NEW.line OR OLD.revision != NEW.revision OR NEW.visible=0
+                BEGIN DELETE FROM project_recall WHERE sky=OLD.id AND payload IS NOT NULL; END;
+                """)
+        }
         return m
     }
 }

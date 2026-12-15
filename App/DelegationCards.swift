@@ -29,73 +29,24 @@ private func duration(_ seconds: Double) -> String {
   }
 }
 
-struct DelegationBadge: View {
-  let board: SkydiveBoard
-  let card: SphereCard
-  var body: some View {
-    let related = board.tasks.filter { $0.line == card.id && !$0.phase.ended }
-    if !related.isEmpty || card.assistedSeconds > 0 {
-      Button {
-        board.filter = card.id
-        board.showing = true
-      } label: {
-        HStack(spacing: 3) {
-          Image(systemName: "paperplane.fill")
-          if !related.isEmpty { Text("\(related.count)项") }
-          if card.assistedSeconds > 0 { Text("协助 " + duration(card.assistedSeconds)) }
-        }.fixedSize().font(Theme.font(.caption))
-      }.buttonStyle(.plain).foregroundStyle(
-        related.contains { $0.phase == .active } ? Theme.success : Theme.dim
-      )
-      .widgetHelp("查看 Skydive 委托 · 协助时间已包含在本工作线内")
-    }
-  }
-}
-
-struct SkydiveStrip: View {
-  let board: SkydiveBoard
-  var body: some View {
-    let live = board.tasks.filter { !$0.phase.ended }
-    let front = board.primary(for: nil)
-    Button {
-      board.filter = nil
-      board.showing.toggle()
-    } label: {
-      HStack(spacing: 5) {
-        Image(systemName: board.showing ? "chevron.left" : "paperplane.fill")
-        Text(board.showing ? "工作线" : "委托 \(live.count)").fixedSize()
-        if let front, !board.showing {
-          Text(front.displayTitle).widgetContent().lineLimit(1).truncationMode(.middle)
-          Spacer(minLength: 0)
-          Text(front.status(at: Date()).label).foregroundStyle(phaseTint(front.status(at: Date())))
-            .fixedSize()
-        } else {
-          Spacer(minLength: 0)
-          Text(
-            board.showing
-              ? "Skydive · " + board.status : (board.tasks.isEmpty ? board.status : "查看今天的委托")
-          ).foregroundStyle(Theme.dim)
-        }
-        if !board.showing { Image(systemName: "chevron.right") }
-      }.font(Theme.font(.caption, .semibold)).foregroundStyle(Theme.ink)
-        .padding(.horizontal, 8).frame(height: 24).background(
-          Theme.chip, in: RoundedRectangle(cornerRadius: 7))
-    }.buttonStyle(.plain)
-  }
-}
-
 struct DelegationList: View {
+  @Environment(\.blurWidgetContent) private var masked
   let board: SkydiveBoard
   let snap: TodaySnapshot
   @State private var history = false
   @State private var expanded = Set<String>()
   private var names: [String: String] {
     Dictionary(
-      uniqueKeysWithValues: snap.active.map { ($0.id, $0.name) }
-        + snap.shelved.map { ($0.id, $0.name) })
+      uniqueKeysWithValues: snap.hierarchy.choices.map { ($0.id, $0.path) })
   }
   var body: some View {
-    let tasks = board.tasks.filter { board.filter == nil || board.filter == $0.line }
+    let members = board.filter.map { id in
+      snap.hierarchy.memberIDs(snap.hierarchy.parents[id] == nil ? .group(id) : .direct(id))
+    }
+    let tasks = board.tasks.filter { item in
+      if let focus = board.focusedTask, focus != "sky:" + item.id { return false }
+      return members.map { ids in item.line.map(ids.contains) ?? false } ?? true
+    }
     let open = tasks.filter { !$0.phase.ended && $0.temporary == nil }
     let done = tasks.filter { $0.phase.ended && $0.temporary == nil }
     let groups = Dictionary(grouping: tasks.filter { $0.temporary != nil }, by: { $0.temporary! })
@@ -184,7 +135,7 @@ struct DelegationList: View {
     }
     let color =
       item.line.flatMap { id in
-        snap.active.first { $0.id == id }.map { Theme.sphere($0.colorToken) }
+        snap.allActiveCards.first { $0.id == id }.map { Theme.sphere($0.colorToken) }
       } ?? Theme.faint
     return VStack(alignment: .leading, spacing: 4) {
       HStack {
@@ -211,11 +162,9 @@ struct DelegationList: View {
   }
   private func menu(_ item: Delegation, group: Bool) -> some View {
     Menu {
-      ForEach(snap.active) { c in Button(c.name) { board.assign(item, to: c.id, group: group) } }
-      if !snap.shelved.isEmpty {
-        Menu("已搁置") {
-          ForEach(snap.shelved) { c in Button(c.name) { board.assign(item, to: c.id, group: group) }
-          }
+      ForEach(snap.hierarchy.choices.enumerated(),id: \.element.id) { index,choice in
+        Button((masked ? "项目 \(index+1)" : choice.path) + (choice.status == .shelved ? "（搁置）" : "")) {
+          board.assign(item, to: choice.id, group: group)
         }
       }
       Divider()

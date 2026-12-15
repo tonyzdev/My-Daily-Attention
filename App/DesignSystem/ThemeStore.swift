@@ -5,8 +5,12 @@ import SwiftUI
 @MainActor @Observable
 final class ThemeStore {
     // Trying themes in a demo window must not replace the live widget's preferences.
+    #if HIERARCHY_PREVIEW
+    static let shared = ThemeStore(storage: .standard)
+    #else
     static let shared = ThemeStore(storage: CommandLine.arguments.contains("--demo")
         ? UserDefaults(suiteName: "dev.tonglin.MyDailyAttention.demoAppearance")! : .standard)
+    #endif
     private let storage: UserDefaults
     private(set) var palette: AppPalette
     private(set) var work: WorkPalette?

@@ -301,6 +301,11 @@ struct ReportView: View {
                         Text(row.switch_aways > 0 ? "\(row.switch_aways)" : "—").foregroundStyle(Theme.dim)
                     }
                     .font(Theme.num(.body)).padding(.vertical, Space.s2)
+                    if let details = row.includedChildren {
+                        Text("含 " + details.joined(separator: "、"))
+                            .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+                            .gridCellColumns(6).gridCellAnchor(.leading)
+                    }
                 }
             }
         }

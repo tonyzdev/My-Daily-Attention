@@ -58,10 +58,11 @@ struct TimelineCanvas: View {
     static let curveW: CGFloat = 44
 
     var body: some View {
-        let names = Dictionary((snap.active + snap.dayLines).map { ($0.id, $0.name) } + snap.shelved.map { ($0.id, $0.name) },
+        let names = Dictionary((snap.active + snap.dayLines).flatMap { [$0] + $0.children }.map { ($0.id, $0.name) } + snap.shelved.map { ($0.id, $0.name) },
                                uniquingKeysWith: { a, _ in a })
         let style = TimelineStyle()
-        let cardColors = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, style.sphere($0.colorToken)) })
+        let highlighted = selected.map { snap.hierarchy.memberIDs(snap.hierarchy.rootID($0) == $0 ? .group($0) : .direct($0)) } ?? []
+        let cardColors = Dictionary(uniqueKeysWithValues: cards.flatMap { [$0] + $0.children }.map { ($0.id, style.sphere($0.colorToken)) })
         let scale = max(1, displayScale)
         let hideLabels = masked
         Canvas { ctx, size in
@@ -165,7 +166,12 @@ struct TimelineCanvas: View {
                 let rect = CGRect(x: Self.actX, y: top, width: Self.actW, height: bottom - top)
                 let path = Path(rect)
                 var lane = ctx
-                if let selected, span.tone != .line(selected) { lane.opacity = 0.17 }
+                if let selected {
+                    switch span.tone {
+                    case .line(let id) where id == selected || highlighted.contains(id): break
+                    default: lane.opacity = 0.17
+                    }
+                }
                 if span.tone == .away {
                     lane.clip(to: path)
                     var stripes = Path()

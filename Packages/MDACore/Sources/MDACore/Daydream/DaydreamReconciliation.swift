@@ -27,7 +27,7 @@ extension DaydreamStepJob {
         let batchID = "daydream:\(run.id):\(p.chunk)"
         let input = SubtitleAttribution.Input(
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
-            spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
+            spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue, parent_id: $0.parentID) },
             previous: previous, hints: hints, profile: facts,
             secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: lines.map(\.end).max()!)).promptBlock(.brief) })
         let result = try await runner.run(DaydreamAttribution(part: p.chunk + 1, parts: parts), input, jobID: jobID)
@@ -49,16 +49,20 @@ extension DaydreamStepJob {
             let spheres = Dictionary(uniqueKeysWithValues: snap.allSpheres.map { ($0.id, $0) })
             func name(_ sid: String?) -> String { sid == Leisure.id ? Leisure.name : sid.flatMap { spheres[$0]?.name } ?? "未归线" }
             let rows = snap.perSphere.map { sid, s in
-                ReconRow(sphere_id: sid, name: name(sid), status: sid == Leisure.id ? "leisure" : spheres[sid]?.status.rawValue ?? "?",
+                let details = snap.hierarchy.directChildren(sid).compactMap { child -> String? in
+                    guard let detail = snap.direct[child.id] else { return nil }
+                    return "\(child.name) \(Int(detail.actualSeconds / 60)) 分钟"
+                }
+                return ReconRow(sphere_id: sid, name: name(sid), status: sid == Leisure.id ? "leisure" : spheres[sid]?.status.rawValue ?? "?",
                          planned_min: Int(s.plannedSeconds / 60), actual_min: Int(s.actualSeconds / 60),
-                         longest_min: Int(s.longestRunSeconds / 60), switch_aways: s.switchAways)
+                         longest_min: Int(s.longestRunSeconds / 60), switch_aways: s.switchAways, includedChildren: details.isEmpty ? nil : details)
             }.sorted { ($0.actual_min, $0.planned_min) > ($1.actual_min, $1.planned_min) }
             let runs = snap.runs
             let unattributed = runs.filter { $0.activityKind == .unknown }.reduce(0) { $0 + $1.end - $1.start }
             let away = runs.filter { $0.label == "away" }.reduce(0) { $0 + $1.end - $1.start }
             // Hourly minutes per sphere.
             var hourly: [Int: [String: Double]] = [:]
-            for r in runs where r.sphereId != nil || r.activityKind == .communication || r.activityKind == .upkeep {
+            for r in snap.projectRuns where r.sphereId != nil || r.activityKind == .communication || r.activityKind == .upkeep {
                 var t = r.start
                 while t < r.end {
                     let h = Daydream.hour(Date(timeIntervalSince1970: t))
@@ -73,10 +77,11 @@ extension DaydreamStepJob {
             }
             // Timeline refs (runs ≥ 1 min, merged view the model can cite).
             var timeline: [TimelineRef] = []
-            for r in runs where r.end - r.start >= 60 {
+            for (r, project) in zip(runs, snap.projectRuns) where r.end - r.start >= 60 {
+                let path = project.sphereId == r.sphereId ? name(r.sphereId) : name(project.sphereId) + " / " + name(r.sphereId)
                 timeline.append(TimelineRef(ref: "R\(timeline.count + 1)", time: "\(Daydream.hm(r.start))–\(Daydream.hm(r.end))",
-                                            minutes: Int((r.end - r.start) / 60), sphere: r.sphereId == nil ? (r.activityKind?.label ?? "待确认") : name(r.sphereId),
-                                            label: r.label == "away" ? "" : (r.label ?? ""), is_switch: r.isSwitch, run_id: r.id))
+                                            minutes: Int((r.end - r.start) / 60), sphere: r.sphereId == nil ? (r.activityKind?.label ?? "待确认") : path,
+                                            label: r.label == "away" ? "" : (r.label ?? ""), is_switch: project.isSwitch, run_id: r.id))
             }
             let streaks = snap.streaks.filter { $0.end.timeIntervalSince($0.start) >= 600 }.map {
                 "\(Daydream.hm($0.start.unix))–\(Daydream.hm($0.end.unix)) \(name($0.sphereId)) \(Int($0.end.timeIntervalSince($0.start) / 60)) 分钟"

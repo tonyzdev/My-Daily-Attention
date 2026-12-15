@@ -3,12 +3,19 @@ import MDACore
 import SwiftUI
 
 extension AppModel {
-    private func sphereOp(_ body: (SphereStore) throws -> Void) {
-        guard let core else { return }
-        do { try body(core.spheres); inboxError = nil } catch { inboxError = "操作失败：\(error)" }
-        Task { await refresh() }
+    @discardableResult private func sphereOp(_ body: (SphereStore) throws -> Void) -> Bool {
+        guard let core else { return false }
+        defer { Task { await refresh() } }
+        do { try body(core.spheres); inboxError = nil; return true }
+        catch SphereStore.Failure.invalidState(let reason) { inboxError = reason; return false }
+        catch { inboxError = "操作失败：\(error)"; return false }
     }
-    func confirmSphere(_ id: String, name: String?) { sphereOp { _ = try $0.confirm(id, name: name, now: now()) }; checkClaims(id) }
+    func setParent(_ id: String, parentID: String?) {
+        sphereOp { try $0.setParent(id, parentID: parentID, now: now()) }
+    }
+    func confirmSphere(_ id: String, name: String?, parentID: String? = nil) {
+        if sphereOp({ _ = try $0.confirm(id, name: name, parentID: parentID, now: now()) }) { checkClaims(id) }
+    }
     func rejectSphere(_ id: String, forever: Bool = false) { sphereOp { try $0.reject(id, forever: forever, now: now()) } }
     func activateSphere(_ id: String, replacing: String?) { sphereOp { try $0.activate(id, replacing: replacing, now: now()) }; checkClaims(id) }
     func shelveSphere(_ id: String) { sphereOp { try $0.shelve(id, now: now()) } }
@@ -21,7 +28,7 @@ extension AppModel {
     func reopenStep(_ id: String) { sphereOp { try $0.reopenNextStep(id) } }
     func completeSphere(_ id: String, name: String) {
         let slot = archiveSlot(id)
-        sphereOp { try $0.complete(id, now: now()) }
+        guard sphereOp({ try $0.complete(id, now: now()) }) else { return }
         offerUndo("「\(name)」已完成并归档", at: slot) { [weak self, lineOrder] in
             self?.undoArchive(id, previous: lineOrder)
         }
@@ -62,7 +69,7 @@ extension AppModel {
     }
     func answerCheck(_ check: SphereCheck, _ a: SphereStore.CheckAnswer) {
         let slot = archiveSlot(check.sphereId)
-        sphereOp { try $0.answerCheck(check.id, a, now: now()) }
+        guard sphereOp({ try $0.answerCheck(check.id, a, now: now()) }) else { return }
         if a == .completed {
             offerUndo("「\(check.sphereName)」已完成并归档", at: slot) { [weak self, lineOrder] in
                 self?.undoArchive(check.sphereId, previous: lineOrder)

@@ -59,7 +59,8 @@ extension TodayReader {
             evidence[r["sphere_id"], default: []].append(r["title"] ?? "")
         }
         let proposed = try allSpheres.filter { $0.status == .proposed }.map { ProposedSphere(id: $0.id, name: $0.name, evidence: Array((evidence[$0.id] ?? []).prefix(3)),
-                                                                               reproposal: try LineProposals.note(db, sphere: $0.id)) }
+                                                                               reproposal: try LineProposals.note(db, sphere: $0.id),
+                                                                               suggestedParentID: try ParentProposal.suggestion(db, child: $0.id)) }
 
         return InboxSection(proposed: proposed, recent: recent, inbox: inbox, upcoming: upcoming)
     }

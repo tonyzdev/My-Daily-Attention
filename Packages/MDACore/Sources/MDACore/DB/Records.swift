@@ -84,6 +84,7 @@ public struct Sphere: Codable, Sendable, Equatable, FetchableRecord, Persistable
     public var id: String
     public var name: String
     public var status: Status
+    public var parentID: String?
     public var slot: Int?
     public var color: String?
     public var createdAt: Double
@@ -101,6 +102,7 @@ public struct Sphere: Codable, Sendable, Equatable, FetchableRecord, Persistable
     }
     enum CodingKeys: String, CodingKey {
         case id, name, status, slot, color
+        case parentID = "parent_id"
         case createdAt = "created_at", updatedAt = "updated_at", confirmedAt = "confirmed_at"
         case shelvedUnseen = "shelved_unseen", completedAt = "completed_at"
     }

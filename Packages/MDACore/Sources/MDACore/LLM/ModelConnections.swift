@@ -54,6 +54,7 @@ public enum ConnectionError: LocalizedError {
 public struct ModelRoutes: Codable, Equatable, Sendable {
   public static let key = "llm.routes.v1"
   public static let jobs: [(String, String)] = [
+    (ProjectDigest.name,"项目现状"),
     (DelegationMatch.name,"Skydive 委托归线"),
     (QuickTidy.name, "输入整理"), (SubtitleAttribution.name, "活动归类"), (KeyframeDescribe.name, "关键截图"),
     (LineClaim.name, "工作线认领"), (TimingTask.name, "待办时间"), (SilenceReview.name, "停提醒复核"),

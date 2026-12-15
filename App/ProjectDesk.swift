@@ -56,10 +56,11 @@ final class ProjectDesk {
             let folders = try await core.db.writer.read { try ProjectMemory.folders($0) }
             guard revision == ticket else { return }
             bindings = folders
-            if model.recordingPaused || model.isDemo { pause(); return }
+            if model.recordingPaused || model.isDemo { model.digests.resetContext(); pause(); return }
             monitor = core.agents
             let recent = await core.agents.scan(folders: Set(folders.keys), now: snap.now)
             guard revision == ticket else { return }
+            model.digests.updateContext(model,day:snap,bindings:folders)
             let list = recent.sorted { $0.time > $1.time }
             if events != list { events = list; reload += 1 }
             guard !list.isEmpty else { hint = nil; return }
@@ -154,7 +155,7 @@ struct ProjectHintBar: View {
         HStack(spacing: Space.s2) {
             Image(systemName: "bell.badge")
             Text(hint.activity.phase.label).foregroundStyle(Theme.warning)
-            Text(snap.active.first { $0.id == hint.sphere }?.name ?? hint.activity.client).widgetContent().lineLimit(1)
+            Text(snap.allActiveCards.first { $0.id == hint.sphere }?.name ?? hint.activity.client).widgetContent().lineLimit(1)
             Text(hint.activity.client).foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
             Button("查看") { model.projects.show(model, sphere: hint.sphere, viaHint: true) }.buttonStyle(MiniButton(color: Theme.ink))

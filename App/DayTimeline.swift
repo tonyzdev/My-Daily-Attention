@@ -17,7 +17,8 @@ struct DayTimeline: View {
     var body: some View {
         let snap = model.timelineSnapshot(today: today)
         let isToday = model.viewOffset == 0
-        let overview = ActivityOverview(actual: snap.actual, cardIDs: Set(cards.map(\.id)), streaks: snap.streaks)
+        let ids = Set(cards.flatMap { snap.hierarchy.memberIDs(.group($0.id)) })
+        let overview = ActivityOverview(actual: snap.actual, cardIDs: ids, streaks: snap.streaks, parents: snap.hierarchy.parents)
         let nowY = TimelineCanvas.y(hour: today.now.timeIntervalSince(TimelineCanvas.origin(today)) / 3600)
         VStack(spacing: 0) {
             ZStack(alignment: .leading) {
@@ -333,7 +334,7 @@ private struct ActivityBreakdown: View {
                 }
             } else {
                 ForEach(cards) { card in
-                    row(card.name, overview.byLine[card.id] ?? 0, color: Theme.sphere(card.colorToken))
+                    row(card.name, card.actualSeconds, color: Theme.sphere(card.colorToken))
                 }
                 if overview.other > 0 { row("其他工作线", overview.other, icon: "rectangle.stack") }
                 row("未关联工作线", overview.unlinked, icon: "minus")

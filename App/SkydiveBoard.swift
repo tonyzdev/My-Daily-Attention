@@ -12,7 +12,8 @@ final class SkydiveBoard {
   private(set) var enabled = false
   private(set) var useAI = false
   var showing = false
-  var filter: String?
+  var filter: String? { didSet { focusedTask = nil } }
+  var focusedTask: String?
   private weak var owner: AppModel?
   private var loop: Task<Void, Never>?
   private var matching: Task<Void, Never>?
@@ -31,6 +32,20 @@ final class SkydiveBoard {
     return relevant.first { $0.phase == .active } ?? relevant.first { $0.phase == .queued }
       ?? relevant.last
   }
+
+  #if HIERARCHY_PREVIEW
+  func seedPreview(_ model: AppModel) throws {
+    guard model.isDemo,let core=model.core else{return}
+    let time=model.now()
+    let sample=DemoFragmentedDay.delegationSample(now:time)
+    owner=model
+    enabled=true
+    current=sample
+    status="离线示例"
+    try DemoFragmentedDay.seedDelegations(core.db, sample: sample, time: time)
+    try reload(sample)
+  }
+  #endif
 
   func start(_ model: AppModel) {
     guard owner == nil, !model.isDemo, ProcessInfo.processInfo.environment["MDA_SUPPORT_DIR"] == nil
@@ -206,8 +221,12 @@ final class SkydiveBoard {
         try await Task.sleep(for: .seconds(1))
         while let frame = current, useAI, owner?.aiPaused == false, ticket == generation {
           try Task.checkCancellation()
+          let contextual = owner?.digests.contextual == true
+          if contextual && owner?.blurWidgetContent != false { return }
+          let evidence = contextual ? owner?.digests.context : nil
+          if contextual && evidence == nil { return }
           let changed = try await DelegationMatch.run(
-            db: core.db, runner: core.runner, tasks: frame.tasks, source: frame.source)
+            db: core.db, runner: core.runner, tasks: frame.tasks, source: frame.source, evidence:evidence)
           guard changed else { return }
           try Task.checkCancellation()
           if let latest = current { try reload(latest) }

@@ -16,15 +16,8 @@ struct RightColumn: View {
         // at the bottom. An open fold list grows upward into the gap.
         VStack(alignment: .leading, spacing: Space.s3) {
             stats(day: day, offset: off)
-            if off == 0 && model.skydive.enabled {
-                SkydiveStrip(board:model.skydive)
-            }
-            if off == 0 && model.skydive.enabled && model.skydive.showing {
-                DelegationList(board:model.skydive,snap:snap)
-            } else {
-                WidgetLineList(model: model, snap: snap, day: day, off: off, cards: cards, selected: $selected)
-            }
-            if off == 0, snap.active.isEmpty, !model.skydive.showing {
+            WidgetLineList(model: model, snap: snap, day: day, off: off, cards: cards, selected: $selected)
+            if off == 0, snap.active.isEmpty {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
@@ -35,7 +28,18 @@ struct RightColumn: View {
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
                 .layoutPriority(1.5)   // the log gives up rows before checks scroll; the paste box itself never shrinks
         }
-        .onChange(of:model.skydive.showing) { _,show in if show {selected=nil} }
+        .onChange(of: off) { _,_ in model.skydive.showing = false }
+        .popover(isPresented: Binding(get: {model.skydive.showing}, set: {model.skydive.showing=$0})) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("委托记录").font(Theme.font(.title, .semibold))
+                    Spacer()
+                    Text(model.skydive.status).foregroundStyle(Theme.dim)
+                    Button("关闭") {model.skydive.showing=false}.buttonStyle(.plain)
+                }
+                DelegationList(board:model.skydive,snap:snap)
+            }.padding(14).frame(width:360,height:420).themedPopover()
+        }
         .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -85,11 +89,32 @@ struct WidgetLineList: View {
     @AppStorage("widget.barLegendSeen") private var legendSeen = false
     @State private var cardFrames: [String: CGRect] = [:]
     @GestureState private var moveTarget: String?
-    @State private var viewport = CardViewport(height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap)
+    @State private var viewport = CardViewport()
     /// Natural heights of the scrolling parts, so each takes no more than its content.
     @State private var cardsH: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
+    @State private var expanded = Set<String>()
+    @State private var priorDay: Date?
+    @State private var priorActivity: [ProjectProgress] = []
+    private var recoveryDay: Date? {
+        off == 0 && !model.isDemo && !model.recordingPaused ? day.dayStart : nil
+    }
+
+    private func expansion(_ card: SphereCard) -> Binding<Bool> {
+        Binding(get: { expanded.contains(card.id) }, set: { open in
+            if open {
+                expanded.insert(card.id)
+            } else {
+                expanded.remove(card.id)
+                if card.children.contains(where: { $0.id == selected }) { selected = card.id }
+            }
+        })
+    }
 
     var body: some View {
+        let previous = priorDay != nil && recoveryDay == priorDay ? priorActivity : []
+        let candidates = ProjectCardProgress.candidates(model: model, day: day, isToday: off == 0) + previous
+        let rows = cards.flatMap { [$0] + (expanded.contains($0.id) ? $0.children : []) }
         let current = off == 0 ? cards.first(where: { $0.isCurrent }) : nil
         let untouched = off == 0 ? [] : day.active.filter { c in !cards.contains { $0.id == c.id } }
         // An archived line's undo sits in its old slot for a few seconds, then the slot collapses.
@@ -97,19 +122,21 @@ struct WidgetLineList: View {
         let slot: (index: Int, color: String, offer: AppModel.UndoOffer)? = {
             guard let u = model.undo else { return nil }
             switch u.place {
-            case let .card(i, color): return (off == 0 ? min(i, cards.count) : 0, color, u)
+            case let .card(i, color):
+                let offset = cards.prefix(i).reduce(0) { $0 + 1 + (expanded.contains($1.id) ? $1.children.count : 0) }
+                return (off == 0 ? offset : 0, color, u)
             case let .step(id):
-                return cards.contains { $0.doneSteps.contains { $0.id == id } } ? nil : (0, "s3", u)
+                return rows.contains { $0.doneSteps.contains { $0.id == id } } ? nil : (0, "s3", u)
             case let .line(id):   // right under the line's card, where its 认领 row was
-                guard let j = cards.firstIndex(where: { $0.id == id }) else { return (0, "s3", u) }
-                return (j + 1, cards[j].colorToken, u)
+                guard let j = rows.firstIndex(where: { $0.id == id }) else { return (0, "s3", u) }
+                return (j + 1, rows[j].colorToken, u)
             }
         }()
-        let below = viewport.hiddenCards(count: cards.count, undoIndex: slot?.index)
+        let below = cardsH <= viewportHeight + 0.5 ? 0 : viewport.hiddenCards(frames: rows.compactMap { cardFrames[$0.id] })
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: Space.s2) {
                 HStack(spacing: Space.s2) {
-                    if let card = cards.first(where: { $0.id == selected }) {
+                    if let card = rows.first(where: { $0.id == selected }) {
                         Text(card.name).widgetContent().truncationMode(.middle)
                         Text(Fmt.minutes(card.actualSeconds)).monospacedDigit().foregroundStyle(Theme.sphere(card.colorToken))
                         Spacer(minLength: 0)
@@ -134,6 +161,10 @@ struct WidgetLineList: View {
                             .accessibilityLabel("定位当前工作线，\(current.name)")
                         }
                     }
+                    if off == 0 && model.skydive.enabled {
+                        Button("委托") { model.skydive.filter=nil; model.skydive.showing=true }
+                            .buttonStyle(.plain).foregroundStyle(Theme.dim).fixedSize().help("查看全部委托与待归入事项")
+                    }
                 }
                 .font(Theme.font(.caption)).lineLimit(1)
                 if !legendSeen, !cards.isEmpty {
@@ -145,10 +176,32 @@ struct WidgetLineList: View {
                     VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
                         // One scale for every card: the day's largest actual or plan.
                         let scale = cards.map { max($0.actualSeconds, $0.plannedSeconds) }.max() ?? 0
-                        ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, card in
                             if let slot, slot.index == i { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
                             SphereCardView(model: model, card: card, isToday: off == 0, scale: scale, appearIndex: i,
-                                           frames: cardFrames, moveTarget: $moveTarget, selected: $selected)
+                                           frames: cardFrames, moveTarget: $moveTarget, selected: $selected, expanded: expansion(card),
+                                           progress: .summary(card, model: model, day: day, candidates: candidates, expanded: expanded.contains(card.id), isToday: off == 0))
+                                .padding(.leading, card.parentID == nil ? 0 : 24)
+                                .overlay(alignment: .leading) {
+                                    if let parent = card.parentID {
+                                        let last = i + 1 == rows.count || rows[i + 1].parentID != parent
+                                        GeometryReader { geometry in
+                                            Path { p in
+                                                let x = WidgetGrid.branchX
+                                                p.move(to: CGPoint(x: x, y: -WidgetGrid.cardGap - 3))
+                                                p.addLine(to: CGPoint(x: x, y: 10))
+                                                p.addQuadCurve(to: CGPoint(x: x + 5, y: 16), control: CGPoint(x: x, y: 16))
+                                                p.addLine(to: CGPoint(x: 23, y: 16))
+                                                if !last {
+                                                    p.move(to: CGPoint(x: x, y: 10))
+                                                    p.addLine(to: CGPoint(x: x, y: geometry.size.height))
+                                                }
+                                            }
+                                            .stroke(Theme.dim.opacity(0.55), lineWidth: 1)
+                                        }
+                                        .allowsHitTesting(false)
+                                    }
+                                }
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workLines")) } action: { frame in
                                     cardFrames[card.id] = frame
                                 }
@@ -170,7 +223,7 @@ struct WidgetLineList: View {
                                     .transition(.opacity)
                             }
                         }
-                        if let slot, slot.index == cards.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
+                        if let slot, slot.index == rows.count { UndoSlotRow(offer: slot.offer, color: slot.color) { model.performUndo(slot.offer.id) } }
                         if !untouched.isEmpty {
                             Text((off > 0 ? "没排计划：" : "那天没碰：") + untouched.map(\.name).joined(separator: "、")).widgetContent()
                                 .font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(2)
@@ -184,9 +237,7 @@ struct WidgetLineList: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CardViewport.self) { geometry in
-                    CardViewport(bottom: geometry.contentOffset.y + geometry.containerSize.height,
-                                 height: WidgetGrid.cardHeight, gap: WidgetGrid.cardGap,
-                                 visible: geometry.visibleRect, contentHeight: geometry.contentSize.height)
+                    CardViewport(visible: geometry.visibleRect, contentHeight: geometry.contentSize.height)
                 } action: { _, boundary in viewport = boundary }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in cardsH = h }
                 .onChange(of: Set(cardFrames.compactMap { id, frame in
@@ -200,8 +251,32 @@ struct WidgetLineList: View {
                 .modifier(FadesOverflow())
                 // Natural height, growing into all the free space above the bottom group; scrolls only when the
                 // window can't fit every card. In a short window it gives way last.
-                .frame(minHeight: min(cardsH, WidgetGrid.cardHeight), maxHeight: cardsH)
+                .frame(minHeight: min(cardsH, rows.first.flatMap { cardFrames[$0.id]?.height } ?? WidgetGrid.cardHeight), maxHeight: cardsH)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
             }
+        }
+        .onAppear {
+            #if HIERARCHY_PREVIEW
+            expanded = Set(cards.map(\.id))
+            #else
+            if CommandLine.arguments.contains("--demo-hierarchy") { expanded = Set(cards.map(\.id)) }
+            #endif
+        }
+        .task(id: recoveryDay) {
+            priorDay = nil
+            priorActivity = []
+            guard let start = recoveryDay, let db = model.core?.db else { return }
+            let now = day.now
+            // Load on entering today, not on every live snapshot or disclosure change.
+            let previous = try? await db.writer.read {
+                try ProjectProgress.previousActivity($0, now: now, dayStart: start)
+            }
+            guard !Task.isCancelled, let previous else { return }
+            priorActivity = previous
+            priorDay = start
+        }
+        .onChange(of: rows.map(\.id)) { _, ids in
+            if let selected, !ids.contains(selected) { self.selected = nil }
         }
         .layoutPriority(3)   // on the stack the column sees: cards give way last
     }
@@ -210,7 +285,7 @@ struct WidgetLineList: View {
     /// (incl. since-shelved or completed ones), most time first; planned-but-untouched lines stay (that's the mismatch).
     static func cards(day: TodaySnapshot, off: Int) -> [SphereCard] {
         if off == 0 { return day.active }
-        let all = (day.active + day.dayLines).filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty }
+        let all = (day.active + day.dayLines).filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty || $0.children.contains { !$0.doneSteps.isEmpty } }
         return all.sorted { off > 0 ? $0.plannedSeconds > $1.plannedSeconds : ($0.actualSeconds, $0.plannedSeconds) > ($1.actualSeconds, $1.plannedSeconds) }
     }
 }

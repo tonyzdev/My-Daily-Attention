@@ -38,6 +38,13 @@ public struct AgentActivity: Identifiable, Equatable, Sendable {
     public let time: Date
     var submissions: [Date] = []
     var replies: [ReplyEvidence] = []
+    // Free-form conclusions are hints, not structured requests for a handoff.
+    var inferredFromReply = false
+    // Async requests can remain open while the agent runs other tools.
+    // Only the local card reads this state, separate from session activity.
+    var pendingQuestion: Date?
+    var answeredAt: Date?
+    var contextTurns: [ProjectContext.Turn] = []
     public var title: String = ""
     public let detail: String
     public init(client: String, session: String, folder: String, phase: AgentPhase, time: Date, detail: String) {
@@ -62,9 +69,12 @@ struct AgentLog {
     struct Message: Decodable {
         var stop_reason: String?
         var content: [Content]?
-        enum CodingKeys: String, CodingKey { case id, stop_reason, content, type, phase, cwd, last_agent_message, item }
+        enum CodingKeys: String, CodingKey { case id, stop_reason, content, type, phase, cwd, last_agent_message, item, role, name, call_id }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            role = try? c.decode(String.self, forKey: .role)
+            name = try? c.decode(String.self, forKey: .name)
+            callID = try? c.decode(String.self, forKey: .call_id)
             id = try? c.decode(String.self, forKey: .id)
             stop_reason = try c.decodeIfPresent(String.self, forKey: .stop_reason)
             type = try c.decodeIfPresent(String.self, forKey: .type)
@@ -73,12 +83,15 @@ struct AgentLog {
             last_agent_message = try c.decodeIfPresent(String.self, forKey: .last_agent_message)
             item = try? c.decode(Item.self, forKey: .item)
             // A Claude user turn may have plain text. Its contents are never used.
-            content = try? c.decode([Content].self, forKey: .content)
+            content = role == "user" ? nil : try? c.decode([Content].self, forKey: .content)
         }
         var type: String?
         var id: String?
         var phase: String?
         var cwd: String?
+        var role: String?
+        var name: String?
+        var callID: String?
         var last_agent_message: String?
         var item: Item?
         struct Item: Decodable {
@@ -116,6 +129,8 @@ struct AgentLog {
     static func parse(_ data: Data, client: String, session: String, folder: String) -> AgentActivity? {
         let decoder = JSONDecoder()
         var last: AgentActivity?
+        var pending = [String:Date]()
+        var answered: Date?
         var submissions: [Date] = []
         var replies: [ReplyEvidence] = []
         var title = ""
@@ -129,8 +144,39 @@ struct AgentLog {
                   let at = date(raw), line.isMeta != true else { continue }
             let phase: AgentPhase
             var text = ""
+            var inferred = false
             if client == "Codex" {
-                guard line.type == "event_msg", let p = line.payload else { continue }
+                guard let p = line.payload else { continue }
+                if line.type == "response_item" {
+                    if p.type == "function_call", p.name == "request_user_input_async",
+                       let key = p.callID, !key.isEmpty {
+                        pending[key] = at
+                        if last == nil {
+                            last = AgentActivity(client: client, session: session, folder: folder,
+                                                 phase: .ended, time: at, detail: "")
+                        }
+                    } else if p.type == "message", p.role == "user",
+                              bytes.range(of: Data("<send_user_message_question_reply>".utf8)) != nil {
+                        // The immediate function_call_output only acknowledges dispatch.
+                        // Inspect the reply envelope for a matching ID, never store its answer.
+                        for key in Array(pending.keys) {
+                            // The question ID is inside a nested JSON string; escaping depth
+                            // differs by client version. Require both ID boundaries.
+                            guard let match = bytes.range(of: Data(key.utf8)),
+                                  match.lowerBound > bytes.startIndex,
+                                  bytes[match.lowerBound - 1] == 34,
+                                  bytes[match.upperBound...].drop(while: { $0 == 92 }).first == 34 else { continue }
+                            pending[key] = nil
+                            answered = at
+                        }
+                    }
+                    continue
+                }
+                guard line.type == "event_msg" else { continue }
+                if ["task_started","turn_aborted","task_cancelled","task_complete"].contains(p.type) {
+                    pending.removeAll()
+                    answered = nil
+                }
                 switch p.type {
                 case "task_started": phase = .running; detail = ""
                 case "turn_aborted", "task_cancelled": phase = .interrupted
@@ -143,8 +189,10 @@ struct AgentLog {
                             if replies.count>10 {replies.removeFirst()}
                         }
                     }
+                    inferred = true
                     phase = AgentPhase.conclusion(text)
-                case "user_input_requested", "request_user_input": phase = .decision
+                case "user_input_requested", "request_user_input":
+                    phase = .decision; detail = "请在 Codex 中查看待确认事项"
                 case "item_completed":
                     guard let item = p.item else { continue }
                     switch item.type {
@@ -177,15 +225,19 @@ struct AgentLog {
                     else if blocks.contains(where: { $0.type == "tool_use" && ["AskUserQuestion","ExitPlanMode"].contains($0.name ?? "") }) {
                         phase = .decision
                         detail = "请在 Claude 中查看待确认事项"
-                    } else if m.stop_reason == "end_turn" { phase = AgentPhase.conclusion(text) }
+                    } else if m.stop_reason == "end_turn" { inferred = true; phase = AgentPhase.conclusion(text) }
                     else if blocks.contains(where: { $0.type == "tool_use" || $0.type == "text" }) { phase = .running }
                     else { continue }
                 } else { continue }
             }
+            if phase == .running && line.payload?.item?.type != "UserMessage" { answered = nil }
             if !text.isEmpty { detail = excerpt(text) }
             else if phase == .running && last?.phase != .running || phase == .interrupted { detail = "" }
             last = AgentActivity(client: client, session: session, folder: folder, phase: phase, time: at, detail: detail)
+            last?.inferredFromReply = inferred
         }
+        last?.pendingQuestion = pending.values.max()
+        last?.answeredAt = answered
         last?.replies = replies
         last?.submissions = Array(submissions.suffix(32))
         last?.title = title
@@ -246,16 +298,28 @@ public actor AgentMonitor {
     }
 
     public func scan(folders: Set<String>, now: Date) -> [AgentActivity] {
-        scan(folders: folders, now: now, refreshing: [])
+        scan(folders: folders, now: now, refreshing: [], checkHandoffs: true)
     }
 
     private var indexDate: Date?
     private var ambiguousLogs: [String:Set<URL>] = [:]
-    private func scan(folders: Set<String>, now: Date, refreshing titles: Set<String>) -> [AgentActivity] {
+    private func scan(folders: Set<String>, now: Date, refreshing titles: Set<String>, checkHandoffs: Bool = false) -> [AgentActivity] {
         if selection != folders { workspaces = CodexWorkspace(); markers.removeAll(); ambiguousLogs.removeAll() }
         guard !folders.isEmpty else { cache.removeAll(); selection = []; return [] }
         let recent = selection == folders && (0..<12).contains(now.timeIntervalSince(lastScan))
-        let refresh = Set(titles.flatMap { ambiguousLogs[$0] ?? [] })
+        var refresh = Set(titles.flatMap { ambiguousLogs[$0] ?? [] })
+        // Keep the full-scan throttle. Revisit only changed active Codex logs
+        // on a dashboard tick so a short question isn't hidden by the cache.
+        if recent && checkHandoffs {
+            for (file, entry) in cache {
+                guard let event = entry.activity, event.client == "Codex",
+                      event.pendingQuestion != nil || event.answeredAt != nil || event.phase(at: now) == .running else { continue }
+                let meta = try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                if meta?.contentModificationDate != entry.modified || meta?.fileSize != entry.size {
+                    refresh.insert(file)
+                }
+            }
+        }
         let index = codex.deletingLastPathComponent().appendingPathComponent("session_index.jsonl")
         if recent, refresh.isEmpty {
             if titles.isEmpty || (try? index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) == indexDate {

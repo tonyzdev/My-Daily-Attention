@@ -2,8 +2,14 @@ import AppKit
 import MDACore
 import SwiftUI
 
-/// Fixed three rows, 60 high: name (200) / next step, else the latest ticked step, else empty (icon 200, text 220) /
-/// progress bar (220) with "计划 · 估计" inset from the card edge by 12pt.
+/// Pass a single summary from the list's presentation policy. nil hides the row.
+enum ProjectCardProgress {
+    case waiting(String), next(String, String), done(DoneStep)
+    case custom(AnyView)
+
+
+}
+
 struct SphereCardView: View {
     let model: AppModel
     let card: SphereCard
@@ -15,9 +21,16 @@ struct SphereCardView: View {
     let frames: [String: CGRect]
     let moveTarget: GestureState<String?>
     @Binding var selected: String?
+    @Binding var expanded: Bool
+    let progress: ProjectCardProgress?
+    @Environment(\.blurWidgetContent) private var masked
+    @State private var droppedChild: SphereCard?
+    private var canGroup: Bool {
+        isToday && card.status == "active" && card.children.isEmpty && card.inactiveChildren.isEmpty
+    }
 
     private func target(at point: CGPoint) -> String? {
-        frames.first { $0.key != card.id && $0.value.insetBy(dx: 0, dy: -WidgetGrid.cardGap / 2).contains(point) }?.key
+        frames.first { $0.key != card.id && model.lineOrder.displayed.contains($0.key) && $0.value.insetBy(dx: 0, dy: -WidgetGrid.cardGap / 2).contains(point) }?.key
     }
 
     @State private var hovering = false
@@ -37,7 +50,7 @@ struct SphereCardView: View {
         let c = Theme.sphere(card.colorToken)
         let current = isToday && card.isCurrent
         let chosen = selected == card.id
-        VStack(alignment: .leading, spacing: Space.s1) {
+        ProjectCardLayout(header: {
             HStack(spacing: Space.s2) {
                 if renaming {
                     // ↵ or ✓ saves, Esc or ✕ cancels, a click anywhere else saves (the widget panel doesn't take the
@@ -59,71 +72,17 @@ struct SphereCardView: View {
                     }
                     .onClickOutside { if renaming { commitRename() } }
                 } else {
-                    Text(card.name).widgetContent().font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                        .accessibilityLabel(Text("当前工作线，\(card.name)"), isEnabled: current)
+                    if canGroup {
+                        title.draggable("child:\(card.id)") { Text(masked ? "子项目" : card.name) }
+                            .help("拖动名称到顶层卡片可归入项目")
+                    } else { title }
                 }
-                if isToday, !renaming {
-                    if model.lineOrder.pinned.contains(card.id) {
-                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.dim).help("已置顶")
-                    }
-                    if let phase = model.projects.events.first(where: {
-                        model.projects.bindings[$0.folder] == card.id && ($0.phase == .decision || $0.phase == .blocked)
-                    })?.phase {
-                        Text(phase.label).font(Theme.font(.caption))
-                            .foregroundStyle(phase == .blocked ? Theme.error : Theme.warning).fixedSize()
-                    }
-                }
-                if isToday && model.skydive.enabled {
-                    DelegationBadge(board:model.skydive,card:card)
-                }
-                if current, let snap = model.snapshot {
-                    let related = RelatedNotes.matches(snap, card: card)
-                    if !related.isEmpty { RelatedNotesButton(model: model, card: card, items: related) }
-                }
-                if card.claimedSeconds >= 60 {
-                    Text("含追溯 \(Fmt.minutes(card.claimedSeconds))").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.chip))
-                        .help("其中 \(Fmt.minutes(card.claimedSeconds)) 是确认这条线后，从今天早些时候认领来的（右键可撤销）")
-                }
-                if card.status != "active" {
-                    Text(card.status == "archived" ? "已完成" : card.status == "shelved" ? "已搁置" : "待确认")
-                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                        .padding(.horizontal, Space.s1).background(Capsule().fill(Theme.chip))
-                }
-                if isToday, !renaming {
+                if !renaming {
                     Spacer(minLength: 0)
-                    reorderHandle
+                    if isToday, card.parentID == nil { reorderHandle }
                 }
             }
-            .frame(height: 16)
-            Group {
-                if isToday, let waiting = model.snapshot?.briefs[card.id]?.waiting, !waiting.isEmpty {
-                    Button("等待 · " + waiting) { editingBrief = true }.buttonStyle(.plain).lineLimit(1).widgetHelp(waiting).widgetContent()
-                } else if let d = undoneStep, let offer = model.undo {
-                    // Just ticked: the step stays on its row with 撤销 until the offer lapses.
-                    DoneStepRow(step: d, color: c, offer: offer) { model.performUndo(offer.id) }.transition(.opacity)
-                } else if isToday, model.skydive.enabled, let delegated = model.skydive.primary(for:card.id),
-                          (delegated.phase == .active || card.nextStep == nil) {
-                    Button {
-                        model.skydive.filter=card.id
-                        model.skydive.showing=true
-                    } label: {
-                        HStack(spacing:Space.s1){
-                            Text(delegated.status(at:Date()).label).fixedSize()
-                            Text(delegated.displayTitle).lineLimit(1).widgetContent()
-                        }.font(Theme.font(.caption)).foregroundStyle(Theme.dim)
-                    }.buttonStyle(.plain).widgetHelp(delegated.displayTitle)
-                } else if isToday, let step = card.nextStep, let sid = card.nextStepID {
-                    StepRow(model: model, stepID: sid, text: step, color: c).id(sid)
-                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
-                } else if let d = card.doneSteps.last {
-                    DoneStepRow(step: d, color: c).transition(.opacity)
-                } else {
-                    Text(isToday ? model.snapshot?.briefs[card.id]?.goal ?? "" : "").widgetContent()
-                        .font(Theme.font(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
-                }
-            }
-            .frame(height: 16)
+        }, progress: progressRow) {
             HStack(spacing: Space.s2) {
                 PlanActualBar(planned: card.plannedSeconds, actual: card.actualSeconds, runs: card.runSeconds,
                               scale: max(scale, card.actualSeconds, card.plannedSeconds), color: c)
@@ -134,14 +93,18 @@ struct SphereCardView: View {
                     .padding(.trailing, Space.margin)
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
-            .frame(height: 12)
+            .overlay(alignment: .leading) {
+                if !renaming, !card.children.isEmpty {
+                    disclosureButton
+                        .offset(x: WidgetGrid.branchX - WidgetGrid.nameX - 11)
+                }
+            }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.doneSteps)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.nextStepID)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: undoneStep?.id)
         .animation(Motion.settle, value: card.actualSeconds)   // the bar grows and the numbers roll as time accrues
-        .padding(.leading, WidgetGrid.nameX).padding(.vertical, Space.s1)
-        .frame(maxWidth: .infinity, minHeight: WidgetGrid.cardHeight, maxHeight: WidgetGrid.cardHeight, alignment: .topLeading)
+        .padding(.leading, WidgetGrid.nameX)
         .background(dropTarget ? Theme.selection : current ? c.opacity(0.10) : .clear)
         .overlay {
             let shape = RoundedRectangle(cornerRadius: Space.card, style: .continuous)
@@ -174,11 +137,63 @@ struct SphereCardView: View {
         .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击高亮时间轴，再点恢复全览，右键查看项目记忆与 Agent" : "单击高亮时间轴，再点恢复全览"))
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu { cardActions }
-        // Drop a shelved line here: it comes in, this one goes to the shelf.
+        .alert("归入项目？", isPresented: Binding(get: { droppedChild != nil }, set: { if !$0 { droppedChild = nil } }),
+               presenting: droppedChild) { child in
+            Button("归入") { model.setParent(child.id, parentID: card.id); expanded = true }
+            Button("取消", role: .cancel) {}
+        } message: { child in
+            Text(masked ? "归入后会汇总历史用时，可随时移出。" : "将「\(child.name)」归入「\(card.name)」并汇总历史用时。可随时移出。")
+        }
         .dropDestination(for: String.self) { ids, _ in
-            guard isToday, let id = ids.first?.replacingOccurrences(of: "sphere:", with: ""), ids.first?.hasPrefix("sphere:") == true else { return false }
-            model.activateSphere(id, replacing: card.id); return true
-        } isTargeted: { dropTarget = isToday && $0 }
+            guard isToday, card.parentID == nil, let value = ids.first else { return false }
+            if value.hasPrefix("child:") {
+                let id = String(value.dropFirst("child:".count))
+                guard id != card.id, let child = model.snapshot?.allActiveCards.first(where: { $0.id == id }),
+                      child.parentID != card.id, child.children.isEmpty, child.inactiveChildren.isEmpty else { return false }
+                droppedChild = child
+                return true
+            }
+            guard value.hasPrefix("sphere:") else { return false }
+            model.activateSphere(String(value.dropFirst("sphere:".count)), replacing: card.id)
+            return true
+        } isTargeted: { dropTarget = isToday && card.parentID == nil && $0 }
+    }
+
+    private var disclosureButton: some View {
+        let action = expanded ? "收起子项目" : "展开子项目"
+        return Button { withAnimation(Motion.settle) { expanded.toggle() } } label: {
+            Image(systemName: expanded ? "minus.circle" : "plus.circle")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(Theme.sphere(card.colorToken))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action)
+        .accessibilityValue("\(card.children.count) 个子项目")
+        .help(action)
+    }
+
+    private var progressRow: AnyView? {
+        let color = Theme.sphere(card.colorToken)
+        if isToday, let step = undoneStep, let offer = model.undo {
+            return AnyView(DoneStepRow(step: step, color: color, offer: offer) { model.performUndo(offer.id) })
+        }
+        switch progress {
+        case .waiting(let text):
+            return AnyView(Button("等待 · " + text) { editingBrief = true }.buttonStyle(.plain).widgetHelp(text).widgetContent())
+        case .next(let id, let text):
+            return AnyView(StepRow(model: model, stepID: id, text: text, color: color).id(id))
+        case .done(let step):
+            return AnyView(DoneStepRow(step: step, color: color))
+        case .custom(let row): return AnyView(row.widgetContent())
+        case nil: return nil
+        }
+    }
+
+    private var title: some View {
+        Text(card.name).widgetContent().font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+            .accessibilityLabel(Text("当前工作线，\(card.name)"), isEnabled: isToday && card.isCurrent)
     }
 
     private var reorderHandle: some View {
@@ -203,7 +218,29 @@ struct SphereCardView: View {
     }
 
     @ViewBuilder private var cardActions: some View {
-        if isToday {
+        if isToday && model.skydive.enabled {
+            Button("查看关联委托…") { model.skydive.filter = card.id; model.skydive.showing = true }
+        }
+        if canGroup, let roots = model.snapshot?.active, roots.contains(where: { $0.id != card.id && $0.id != card.parentID }) {
+            Menu("归入项目") {
+                ForEach(roots.enumerated(), id: \.element.id) { index, root in
+                    if root.id != card.id && root.id != card.parentID {
+                        Button(masked ? "工作线 \(index + 1)" : root.name) { model.setParent(card.id, parentID: root.id) }
+                    }
+                }
+            }
+        }
+        if isToday, card.parentID != nil {
+            Button("移出父项目") { model.setParent(card.id, parentID: nil) }
+        }
+        if isToday, !card.inactiveChildren.isEmpty {
+            Menu("移出已搁置或完成的子项目") {
+                ForEach(card.inactiveChildren.keys.sorted().enumerated(), id: \.element) { index, id in
+                    Button(masked ? "子项目 \(index + 1)" : card.inactiveChildren[id] ?? "") { model.setParent(id, parentID: nil) }
+                }
+            }
+        }
+        if isToday, card.parentID == nil {
             Button(model.lineOrder.pinned.contains(card.id) ? "取消置顶" : "置顶") {
                 let before=model.lineOrder
                 model.lineOrder.togglePin(card.id)
@@ -216,6 +253,24 @@ struct SphereCardView: View {
             }
         }
         if isToday { Button("项目记忆与 Agent…") { model.projects.show(model, sphere: card.id) } }
+        if isToday, !masked, let snap = model.snapshot {
+            let related = RelatedNotes.matches(snap, card: card)
+            if !related.isEmpty {
+                Menu("相关收藏 · \(related.count)") {
+                    ForEach(related) { item in
+                        Menu(item.title) {
+                            if let text = item.text {
+                                Button("复制原文") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(text, forType: .string)
+                                }
+                            }
+                            Button("归入当前项目") { model.fileEntry(item.id, to: card.id) }
+                        }
+                    }
+                }
+            }
+        }
         if isToday { Button("目标与等待…") { editingBrief = true } }
         Button("改名") { newName = card.name; renaming = true }
         if card.status == "active" || card.status == "shelved" {
@@ -299,11 +354,28 @@ struct ClaimRow: View {
 struct CardNumbers: View {
     let card: SphereCard
     var body: some View {
+        let parts = card.children.isEmpty ? [] : ["直接投入  \(Fmt.minutes(card.directSeconds))"] +
+            card.children.map { "\($0.name)  \(Fmt.minutes($0.actualSeconds))" }
+        let assist = card.assistedSeconds > 0 ? ["其中 Skydive 协助  \(Fmt.minutes(card.assistedSeconds))"] : []
+        let claimed = card.claimedSeconds > 0 ? ["其中追溯  \(Fmt.minutes(card.claimedSeconds))"] : []
+        let extra = hasOverrun ? ["超出计划  " + Fmt.hours(card.actualSeconds - card.plannedSeconds)] : []
+        ViewThatFits(in: .horizontal) {
+            numbers(showOverrun: true).fixedSize(horizontal: true, vertical: false)
+            numbers(showOverrun: false)
+        }
+        .widgetHelp((extra + parts + assist + claimed).joined(separator: "\n"))
+    }
+
+    private var hasOverrun: Bool {
+        card.plannedSeconds > 0 && card.actualSeconds - card.plannedSeconds >= 180
+    }
+
+    private func numbers(showOverrun: Bool) -> some View {
         HStack(spacing: 0) {
             if card.plannedSeconds > 0 { Text("计划 \(Fmt.hours(card.plannedSeconds)) · ") }
-            Text("估计 ")
-            Text(Fmt.hours(card.actualSeconds)).foregroundStyle(Theme.dim)
-            if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
+            Text(card.children.isEmpty ? "估计 " : "合计 ")
+            Text(card.parentID == nil ? Fmt.hours(card.actualSeconds) : Fmt.minutes(card.actualSeconds)).foregroundStyle(Theme.dim)
+            if showOverrun && hasOverrun {
                 Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.warning).fontWeight(.semibold)
             }
         }

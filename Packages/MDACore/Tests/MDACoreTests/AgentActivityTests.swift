@@ -73,4 +73,30 @@ import GRDB
         #expect(second.count == 2 && second.allSatisfy { $0.phase == .ended })
         #expect(await scan.scan(folders: [], now: t).isEmpty)
     }
+
+    @Test func questionsRefreshBeforeFullScan() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let dir = root.appendingPathComponent(".codex/sessions")
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let file=dir.appendingPathComponent("test.jsonl")
+        let t=Date()
+        let time=ISO8601DateFormatter().string(from:t)
+        var data = """
+        {"type":"session_meta","payload":{"cwd":"/tmp/Research"}}
+        {"type":"event_msg","timestamp":"\(time)","payload":{"type":"task_started"}}
+        """
+        try Data(data.utf8).write(to:file)
+        let m=AgentMonitor(home:root)
+        let first=await m.scan(folders:[folder],now:t)
+        #expect(first.first?.phase == .running)
+        data += "\n" + #"{"type":"response_item","timestamp":"\#(time)","payload":{"type":"function_call","name":"request_user_input_async","call_id":"id1"}}"#
+        try Data(data.utf8).write(to:file)
+        let pending=await m.scan(folders:[folder],now:t.addingTimeInterval(2))
+        #expect(pending.first?.pendingQuestion != nil)
+        data += "\n" + #"{"type":"event_msg","timestamp":"\#(time)","payload":{"type":"turn_aborted"}}"#
+        try Data(data.utf8).write(to:file)
+        let ended=await m.scan(folders:[folder],now:t.addingTimeInterval(4))
+        #expect(ended.first?.phase == .interrupted && ended.first?.pendingQuestion == nil)
+    }
 }

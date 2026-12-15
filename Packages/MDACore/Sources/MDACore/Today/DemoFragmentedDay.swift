@@ -274,3 +274,60 @@ public enum DemoFragmentedDay {
         }
     }
 }
+
+extension DemoFragmentedDay {
+    /// A small in-memory example with a continuous project spanning three original runs.
+    public static func seedHierarchy(_ store: AppDatabase, now: Date) throws {
+        let names = ["量化策略研究", "App 开发", "新 app demo 探索", "宠物互动 Demo 开发", "杂务"]
+        try store.writer.write { db in
+            for (i, name) in names.enumerated() {
+                try Sphere(id: "demo-\(i)", name: name, status: .active, slot: i,
+                           color: ["s6", "s7", "s8", "s1", "s3"][i]).insert(db)
+            }
+            let start = now.unix - 240 * 60
+            let attr = Derivation(kind: "attribution", producer: .aiQuick, promptVersion: "demo",
+                                  scopeStart: start, scopeEnd: now.unix)
+            try attr.insert(db)
+            var t = start
+            for (i, minutes) in [(0, 42), (1, 62), (4, 30), (2, 30), (3, 36), (2, 40)] {
+                let end = t + Double(minutes * 60)
+                try db.execute(sql: """
+                    INSERT INTO attributed_runs (id, derivation_id, start_at, end_at, sphere_id, is_switch, label, segment_ids)
+                    VALUES (?,?,?,?,?,?,?,'[]')
+                    """, arguments: [IDs.new(), attr.id, t, end, "demo-\(i)", t != start, names[i]])
+                t = end
+            }
+        }
+        try SphereStore(store).setParent("demo-3", parentID: "demo-2", now: now)
+    }
+}
+
+extension DemoFragmentedDay {
+  public static func delegationSample(now: Date) -> SkydiveFrame {
+    let entries: [(String, String?, Delegation.Phase)] = [
+      ("核对接口变更", "demo-1", .success),
+      ("测试互动效果", "demo-3", .active),
+      ("配置模型工具", nil, .queued)
+    ]
+    let tasks = entries.enumerated().map { i, entry in
+      Delegation(id: "demo-run-\(i)", number: Int64(i), title: entry.0,
+                 created: now.timeIntervalSince1970 - 4500, changed: now.timeIntervalSince1970 - 8,
+                 phase: entry.2, line: entry.1)
+    }
+    let events = stride(from: 0, through: 480, by: 10).map {
+      SkydiveFrame.Event(at: now.unix - 4200 + Double($0), task: tasks[1].id)
+    }
+    return SkydiveFrame(source:"offline", tasks:tasks, events:events)
+  }
+  public static func seedDelegations(_ store: AppDatabase, sample: SkydiveFrame, time:Date) throws {
+    try store.writer.write { db in
+      try SegmentDraft(start: time.addingTimeInterval(-14400),end: time,
+        bundleID: "demo",appName:"示例",windowTitle:nil,url:nil,tabTitle:nil,event:"start",idleSeconds:nil,extra:[:]).insert(db)
+      try ProjectMemory.add(db, sphere: "demo-0", kind: .progress, text: "上次核对了样本外收益", now: time.addingTimeInterval(-86400))
+      try SkydiveStore.ingest(db,sample)
+      for item in sample.tasks {
+        if let line=item.line {try SkydiveStore.assign(db,id:item.id,line:line)}
+      }
+    }
+  }
+}

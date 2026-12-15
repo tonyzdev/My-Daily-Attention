@@ -9,7 +9,7 @@ public struct DaydreamAttribution: LLMTask {
     public typealias Input = SubtitleAttribution.Input
     public typealias Output = SubtitleAttribution.Output
     public static let name = "DaydreamAttribution"
-    public static let promptVersion = "daydream_attribution.v5(subtitle_attribution.v11)"
+    public static let promptVersion = "daydream_attribution.v6(subtitle_attribution.v12)"
     public static let tier = LLMTier.deep
     public static let outputSchema = SubtitleAttribution.outputSchema
     public var part: Int
@@ -29,7 +29,7 @@ public struct DaydreamAttribution: LLMTask {
 
 public struct DaydreamReview: LLMTask {
     public static let name = "DaydreamReview"
-    public static let promptVersion = "daydream_review.v11"
+    public static let promptVersion = "daydream_review.v12"
     public static let tier = LLMTier.deep
 
     public struct SphereRef: Codable, Sendable {
@@ -158,6 +158,7 @@ public struct DaydreamReview: LLMTask {
         工作线：
         \((try? JSON.string(input.spheres)) ?? "[]")
         对账与时间线（R 编号可作为证据引用）：
+        includedChildren 为父项目已包含的明细，按父项目总结并说明子项，不重复累计。
         \((try? JSON.string(input.reconciliation)) ?? "{}")
         白天看过的关键帧：
         \(input.keyframes.isEmpty ? "（无）" : input.keyframes.joined(separator: "\n"))
@@ -181,7 +182,7 @@ public struct DaydreamReview: LLMTask {
 
 public struct DaydreamPlan: LLMTask {
     public static let name = "DaydreamPlan"
-    public static let promptVersion = "daydream_plan.v13"
+    public static let promptVersion = "daydream_plan.v14"
     public static let tier = LLMTier.deep
 
     public struct StepRef: Codable, Sendable {
@@ -263,6 +264,7 @@ public struct DaydreamPlan: LLMTask {
         还没归线的待办：
         \((try? JSON.string(input.todos ?? [])) ?? "[]")
         今天（\(input.today)）的对账：
+        includedChildren 为父项目已包含的明细，按父项目总结并说明子项，不重复累计。
         \((try? JSON.string(input.reconciliation)) ?? "[]")
         今天每小时的投入（分钟）：
         \(input.hourly.isEmpty ? "（无）" : input.hourly.joined(separator: "\n"))
