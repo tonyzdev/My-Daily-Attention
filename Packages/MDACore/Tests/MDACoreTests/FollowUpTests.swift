@@ -190,4 +190,15 @@ import Testing
       #expect(try FollowUpSlot.preview(d, for: "t1", now: now) == nil)
     }
   }
+  @Test func excludeOwnProjectFromDependencyChoices() throws {
+    let (store, line) = try ReplanTests().fixture()
+    try store.writer.write { d in
+      try d.execute(sql: "UPDATE next_steps SET sphere_id=? WHERE id='t1'", arguments: [line.id])
+      try TodoTiming.request(d, id: "t1", text: "等交接", now: now)
+      let rev = try #require(try String.fetchOne(d, sql: "SELECT revision FROM todo_intents"))
+      let input = try #require(try TodoTiming.prepare(d, revision: rev, now: now))
+      #expect(input.projects[line.id] == nil)
+      #expect(input.projects["step:t1"] == nil)
+    }
+  }
 }

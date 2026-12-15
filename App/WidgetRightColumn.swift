@@ -18,7 +18,7 @@ struct RightColumn: View {
             stats(day: day, offset: off)
             WidgetLineList(model: model, snap: snap, day: day, off: off, cards: cards, selected: $selected)
             if off == 0, snap.active.isEmpty {
-                Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
+                Text(snap.proposed.isEmpty ? "暂无活跃工作线" : "有工作线待确认")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
             Spacer(minLength: 0)   // the only blank area in the column
@@ -86,7 +86,6 @@ struct WidgetLineList: View {
     let off: Int
     let cards: [SphereCard]
     @Binding var selected: String?
-    @AppStorage("widget.barLegendSeen") private var legendSeen = false
     @State private var cardFrames: [String: CGRect] = [:]
     @GestureState private var moveTarget: String?
     @State private var viewport = CardViewport()
@@ -167,10 +166,6 @@ struct WidgetLineList: View {
                     }
                 }
                 .font(Theme.font(.caption)).lineLimit(1)
-                if !legendSeen, !cards.isEmpty {
-                    // First use: what the bar means (replaces the old "计划 ┃ 实际" header).
-                    BarLegend { legendSeen = true }.padding(.leading, WidgetGrid.textX)   // on the 220 line, above the bars
-                }
                 // More than three: the list shows half of the fourth card, so it's plain there's more below.
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: WidgetGrid.cardGap) {
@@ -287,22 +282,6 @@ struct WidgetLineList: View {
         if off == 0 { return day.active }
         let all = (day.active + day.dayLines).filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty || $0.children.contains { !$0.doneSteps.isEmpty } }
         return all.sorted { off > 0 ? $0.plannedSeconds > $1.plannedSeconds : ($0.actualSeconds, $0.plannedSeconds) > ($1.actualSeconds, $1.plannedSeconds) }
-    }
-}
-
-/// "▭ 计划  ▬ 实际 · 知道了": shown until dismissed.
-struct BarLegend: View {
-    let onDismiss: () -> Void
-    var body: some View {
-        HStack(spacing: Space.s1) {
-            RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.planOutline, lineWidth: 1).frame(width: 16, height: 8)
-            Text("计划")
-            RoundedRectangle(cornerRadius: 2).fill(Theme.dim).frame(width: 16, height: 4).padding(.leading, Space.s1)
-            Text("实际")
-            Spacer(minLength: 0)
-            Button("知道了", action: onDismiss).buttonStyle(MiniButton(color: Theme.faint))
-        }
-        .font(Theme.font(.caption)).foregroundStyle(Theme.faint)
     }
 }
 

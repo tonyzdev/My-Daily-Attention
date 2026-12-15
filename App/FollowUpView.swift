@@ -117,7 +117,6 @@ private struct FollowUpPanel: View {
     }.onChange(of: source) { _, _ in target = "" }
     if source == .experiment {
       TextField("批次名称", text: $target).textFieldStyle(.roundedBorder)
-      Text("保存后复制本轮回执说明，交给运行程序。未接入时请选择由我确认。").font(.caption)
     } else if source != .manual {
       Picker("等待对象", selection: $target) {
         Text("请选择").tag("")
@@ -128,9 +127,7 @@ private struct FollowUpPanel: View {
     if needsReview {
       DatePicker("复核时间", selection: $review, displayedComponents: [.date, .hourAndMinute])
     }
-    Text("复核时只检查条件，不会自动判定完成。").font(.caption).foregroundStyle(.secondary)
     Toggle("发送系统提醒", isOn: $notify)
-    Text("原工具已经提醒时可关闭，仅更新卡片。已有安排保持不变。").font(.caption).foregroundStyle(.secondary)
     HStack {
       Button("返回") {
         if todo.followUp?.state == .proposed || todo.followUp == nil {
@@ -298,12 +295,11 @@ struct NewFollowUp: View {
       Text("跟进 · " + card.name).font(.headline)
       TextField("接下来要做什么？", text: $title)
       TextField("等什么条件？", text: $condition, axis: .vertical).lineLimit(1...4)
-      Text("先存为待确认事项。请在待办里核对条件和来源，确认前不会提醒或排程。").font(.caption).foregroundStyle(.secondary)
       if let error { Text(error).foregroundStyle(Theme.error) }
       HStack {
         Button("取消") { dismiss() }
         Spacer()
-        Button("加入待办") {
+        Button("存为待确认") {
           guard let core = model.core else { return }
           do {
             try core.db.writer.write { db in

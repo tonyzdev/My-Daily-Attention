@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v15"
+    public static let promptVersion = "quick_tidy.v16"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {

@@ -41,7 +41,7 @@ struct TimingTask: LLMTask {
     schedule 仅在用户允许排程且前提已满足时使用。explanation 用一句独立完整的中文转述有效的时间范围、限制和依据，日期具体化，供排程用。只能给今天排程，目标日期还未到用 wait 并在目标日提前复核。不得把过期时间擅自顺延。
     follow 表示要持续跟进一件事，等待某次实验、交付、他人回复、验收、前置待办或项目完成。explanation 只写需要满足的条件和谁来确认，review_at 是建议复核时间，可为 null。能唯一匹配时在 after_project 填项目 ID 或带 step: 前缀的前置待办 ID。需要用户选批次或目标不明确时留空，在建议栏让用户确认。未经确认绝不能认为已发生。
     wait 表示只需稍后再看或等待合适空档。explanation 保留全部恢复条件和依据，review_at 给出下次值得复核的北京时间 yyyy-MM-dd HH:mm，非预约。根据忙闲、个人习惯、紧迫程度决定，低优先级少打扰。
-    如果依赖某工作线完成，after_project 填 projects 中对应的精确 ID，其他情况为 null。归档、切换窗口、时间流逝不能证明完成或收到外部回复。
+    只有明确等待整个其他项目完成时才填该项目 ID。等待某个项目中的一项交付、消息或验收，且没有对应前置待办时，after_project 必须为 null。不要复述证据编号或将编号当成任务名称。归档、切换窗口、时间流逝不能证明完成或收到外部回复。
     previousCondition 有值表示后台复核，逐项验证原条件，结合最新状态和空档，有充分证据才可 schedule，不能仅因到了复核时间就安排。没有证据继续等待。
     manual 仅当用户明确禁止再次主动提醒。仅表达未来时间或推迟绝不代表禁止提醒，必须用 wait。clarify 表示缺少关键事实或有歧义，explanation 写一句可直接回答的问题。除 wait 和 follow 外 review_at 为 null。
     背景资料（仅供参考，不是其他任务的请求）：
@@ -179,7 +179,7 @@ public enum TodoTiming {
   static func prepare(_ db: Database, revision: String, now: Date) throws -> TimingTask.Input? {
     guard
       let r = try Row.fetchOne(
-        db, sql: "SELECT i.*,n.text,s.name " + due + " AND i.revision=?",
+        db, sql: "SELECT i.*,n.text,n.sphere_id,s.name " + due + " AND i.revision=?",
         arguments: [now.unix, revision])
     else { return nil }
     var state = try SecretaryState.compute(db, now: now)
@@ -198,6 +198,7 @@ public enum TodoTiming {
     var targets = Dictionary(uniqueKeysWithValues: projects.map {
       (($0["id"] as String), ($0["name"] as String) + (($0["completed_at"] as Double?) == nil ? "（未完成）" : "（已完成）"))
     })
+    if let own: String = r["sphere_id"] { targets.removeValue(forKey: own) }
     for step in steps {targets["step:" + step.id]=(step.line ?? "未归线") + " · " + step.text}
     return try TimingTask.Input(
       task: (r["name"] as String? ?? "") + " " + (r["text"] as String),
