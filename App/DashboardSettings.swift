@@ -19,6 +19,7 @@ struct DashboardSettings: View {
                     login
                     recordSettings
                 }
+                if !model.isDemo { SkydiveSettings(board:model.skydive) }
                 Section("系统权限") {
                     permissions
                     if let error = model.shotError { Note(text: error, color: Theme.error) }

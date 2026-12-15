@@ -43,7 +43,7 @@ public enum SubtitleLog {
             let away = l.text.hasPrefix("【离开")
             var source = b?.source
             if let sphere = l.record?.activity?.codex_sphere_id, b?.sphereId == sphere,
-               source != "user", source != "private_app", source != "claim" { source = "codex_workspace" }
+               source != "skydive", source != "user", source != "private_app", source != "claim" { source = "codex_workspace" }
             var estimate: String?
             if !away, source == "daydream", let b,
                let prior=earlier.first(where:{$0.0.start <= mid && mid < $0.0.end}),

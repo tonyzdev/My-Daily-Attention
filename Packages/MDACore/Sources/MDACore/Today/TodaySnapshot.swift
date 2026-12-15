@@ -100,6 +100,7 @@ public struct SphereCard: Sendable, Equatable, Identifiable {
     public var runSeconds: [Double] = []
     /// Part of `actualSeconds` that came from claiming earlier time ("含追溯 42m").
     public var claimedSeconds: Double = 0
+    public var assistedSeconds: Double = 0
 }
 
 public struct DoneStep: Sendable, Equatable, Identifiable {
@@ -527,6 +528,8 @@ public enum TodayReader {
         public var sphereId: String?
         public var isSwitch: Bool
         public var activityKind: ActivityKind? = nil
+        public var delegationID: String? = nil
+        public var candidateID: String? = nil
         public var label: String?
         public init(id: String, derivationId: String, start: Double, end: Double, sphereId: String?, isSwitch: Bool, label: String?) {
             self.id = id; self.derivationId = derivationId; self.start = start; self.end = end

@@ -16,8 +16,15 @@ struct RightColumn: View {
         // at the bottom. An open fold list grows upward into the gap.
         VStack(alignment: .leading, spacing: Space.s3) {
             stats(day: day, offset: off)
-            WidgetLineList(model: model, snap: snap, day: day, off: off, cards: cards, selected: $selected)
-            if off == 0, snap.active.isEmpty {
+            if off == 0 && model.skydive.enabled {
+                SkydiveStrip(board:model.skydive)
+            }
+            if off == 0 && model.skydive.enabled && model.skydive.showing {
+                DelegationList(board:model.skydive,snap:snap)
+            } else {
+                WidgetLineList(model: model, snap: snap, day: day, off: off, cards: cards, selected: $selected)
+            }
+            if off == 0, snap.active.isEmpty, !model.skydive.showing {
                 Text(snap.proposed.isEmpty ? "还没有活跃工作线。粘贴内容后，AI 会提议工作线，由你确认。" : "还没有活跃工作线。确认下面 AI 提议的线后，它会出现在这里。")
                     .font(Theme.font(.body)).foregroundStyle(Theme.faint)
             }
@@ -28,6 +35,7 @@ struct RightColumn: View {
             CaptureArea(model: model, snap: snap, day: day, isToday: off == 0)
                 .layoutPriority(1.5)   // the log gives up rows before checks scroll; the paste box itself never shrinks
         }
+        .onChange(of:model.skydive.showing) { _,show in if show {selected=nil} }
         .padding(Space.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
