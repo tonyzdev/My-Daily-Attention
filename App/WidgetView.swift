@@ -12,6 +12,8 @@ enum WidgetGrid {
     /// Offsets inside the right column's content (x = 188 + offset).
     static let nameX: CGFloat = 12            // 200
     static let textX: CGFloat = 32            // 220
+    /// Shared axis of the disclosure control and the child connectors, inside the existing bar inset.
+    static let branchX: CGFloat = 16.5
     static let icon: CGFloat = 16
     /// Fallback before measurement and the height of an undo slot. All project cards reserve the status row.
     static let cardHeight: CGFloat = 60

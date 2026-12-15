@@ -181,13 +181,14 @@ struct WidgetLineList: View {
                                         let last = i + 1 == rows.count || rows[i + 1].parentID != parent
                                         GeometryReader { geometry in
                                             Path { p in
-                                                p.move(to: CGPoint(x: 7, y: -WidgetGrid.cardGap))
-                                                p.addLine(to: CGPoint(x: 7, y: 10))
-                                                p.addQuadCurve(to: CGPoint(x: 13, y: 16), control: CGPoint(x: 7, y: 16))
-                                                p.addLine(to: CGPoint(x: 20, y: 16))
+                                                let x = WidgetGrid.branchX
+                                                p.move(to: CGPoint(x: x, y: -WidgetGrid.cardGap - 3))
+                                                p.addLine(to: CGPoint(x: x, y: 10))
+                                                p.addQuadCurve(to: CGPoint(x: x + 5, y: 16), control: CGPoint(x: x, y: 16))
+                                                p.addLine(to: CGPoint(x: 23, y: 16))
                                                 if !last {
-                                                    p.move(to: CGPoint(x: 7, y: 10))
-                                                    p.addLine(to: CGPoint(x: 7, y: geometry.size.height))
+                                                    p.move(to: CGPoint(x: x, y: 10))
+                                                    p.addLine(to: CGPoint(x: x, y: geometry.size.height))
                                                 }
                                             }
                                             .stroke(Theme.dim.opacity(0.55), lineWidth: 1)

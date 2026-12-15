@@ -20,7 +20,3 @@ struct ProjectCardLayout<Header: View, Progress: View, Duration: View>: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
-
-enum ProjectCardDisclosure {
-    case afterTitle, beforeHandle
-}

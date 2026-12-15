@@ -23,7 +23,6 @@ struct SphereCardView: View {
     @Binding var selected: String?
     @Binding var expanded: Bool
     let progress: ProjectCardProgress?
-    var disclosure: ProjectCardDisclosure = .beforeHandle
     @Environment(\.blurWidgetContent) private var masked
     @State private var droppedChild: SphereCard?
     private var canGroup: Bool {
@@ -77,11 +76,9 @@ struct SphereCardView: View {
                         title.draggable("child:\(card.id)") { Text(masked ? "子项目" : card.name) }
                             .help("拖动名称到顶层卡片可归入项目")
                     } else { title }
-                    if disclosure == .afterTitle { disclosureButton }
                 }
                 if !renaming {
                     Spacer(minLength: 0)
-                    if disclosure == .beforeHandle { disclosureButton }
                     if isToday, card.parentID == nil { reorderHandle }
                 }
             }
@@ -96,6 +93,12 @@ struct SphereCardView: View {
                     .padding(.trailing, Space.margin)
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)
+            .overlay(alignment: .leading) {
+                if !renaming, !card.children.isEmpty {
+                    disclosureButton
+                        .offset(x: WidgetGrid.branchX - WidgetGrid.nameX - 11)
+                }
+            }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.doneSteps)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: card.nextStepID)
@@ -156,16 +159,19 @@ struct SphereCardView: View {
         } isTargeted: { dropTarget = isToday && card.parentID == nil && $0 }
     }
 
-    @ViewBuilder private var disclosureButton: some View {
-        if !card.children.isEmpty {
-            Button { withAnimation(Motion.settle) { expanded.toggle() } } label: {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(Theme.font(.caption, .semibold)).frame(width: 16, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).foregroundStyle(Theme.dim)
-            .accessibilityLabel(expanded ? "收起子项目" : "展开子项目")
+    private var disclosureButton: some View {
+        let action = expanded ? "收起子项目" : "展开子项目"
+        return Button { withAnimation(Motion.settle) { expanded.toggle() } } label: {
+            Image(systemName: expanded ? "minus.circle" : "plus.circle")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(Theme.sphere(card.colorToken))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action)
+        .accessibilityValue("\(card.children.count) 个子项目")
+        .help(action)
     }
 
     private var progressRow: AnyView? {
@@ -352,15 +358,24 @@ struct CardNumbers: View {
             card.children.map { "\($0.name)  \(Fmt.minutes($0.actualSeconds))" }
         let assist = card.assistedSeconds > 0 ? ["其中 Skydive 协助  \(Fmt.minutes(card.assistedSeconds))"] : []
         let claimed = card.claimedSeconds > 0 ? ["其中追溯  \(Fmt.minutes(card.claimedSeconds))"] : []
-        numbers.widgetHelp((parts + assist + claimed).joined(separator: "\n"))
+        let extra = hasOverrun ? ["超出计划  " + Fmt.hours(card.actualSeconds - card.plannedSeconds)] : []
+        ViewThatFits(in: .horizontal) {
+            numbers(showOverrun: true).fixedSize(horizontal: true, vertical: false)
+            numbers(showOverrun: false)
+        }
+        .widgetHelp((extra + parts + assist + claimed).joined(separator: "\n"))
     }
 
-    private var numbers: some View {
+    private var hasOverrun: Bool {
+        card.plannedSeconds > 0 && card.actualSeconds - card.plannedSeconds >= 180
+    }
+
+    private func numbers(showOverrun: Bool) -> some View {
         HStack(spacing: 0) {
             if card.plannedSeconds > 0 { Text("计划 \(Fmt.hours(card.plannedSeconds)) · ") }
             Text(card.children.isEmpty ? "估计 " : "合计 ")
             Text(card.parentID == nil ? Fmt.hours(card.actualSeconds) : Fmt.minutes(card.actualSeconds)).foregroundStyle(Theme.dim)
-            if card.plannedSeconds > 0, card.actualSeconds - card.plannedSeconds >= 180 {
+            if showOverrun && hasOverrun {
                 Text(" +" + Fmt.hours(card.actualSeconds - card.plannedSeconds)).foregroundStyle(Theme.warning).fontWeight(.semibold)
             }
         }
