@@ -8,14 +8,14 @@ struct ProjectCardLayoutCheck {
             for hasProgress in [false, true] {
                 let card = ProjectCardLayout(header: {
                     Text(String(repeating: "项目名", count: 40)).lineLimit(1)
-                }, progress: hasProgress ? Text("下一步") : nil) {
+                }, progress: hasProgress ? Text(String(repeating: "下一步", count: 40)) : nil) {
                     Color.clear
                 }
                 let renderer = ImageRenderer(content: card)
                 renderer.proposedSize = ProposedViewSize(width: width, height: nil)
                 guard let image = renderer.cgImage else { fatalError("Card render failed") }
                 let size = CGSize(width: image.width, height: image.height)
-                precondition(size.height == (hasProgress ? 60 : 40), "Unexpected height: \(size)")
+                precondition(size.height == 60, "Unexpected height: \(size)")
                 precondition(size.width <= width, "Overflow: \(size)")
             }
         }

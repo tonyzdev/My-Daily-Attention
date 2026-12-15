@@ -13,7 +13,7 @@ enum WidgetGrid {
     static let nameX: CGFloat = 12            // 200
     static let textX: CGFloat = 32            // 220
     static let icon: CGFloat = 16
-    /// Fallback before measurement and the height of an undo slot. Cards with no summary use 40 pt.
+    /// Fallback before measurement and the height of an undo slot. All project cards reserve the status row.
     static let cardHeight: CGFloat = 60
     static let cardGap: CGFloat = 8
     static let cardsShown = 3
