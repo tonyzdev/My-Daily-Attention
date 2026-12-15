@@ -59,6 +59,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
   public let text: String
   public let destination: Destination
   public let expires: Date?
+  var reporter:String {destination == .delegation ? source : "AI"}
   public var needsUser: Bool { nextActor == .user && (phase == .decision || phase == .reply) }
   public init(
     line: String, id: String, source: String, phase: Phase, actor: Actor, next: Actor = .unknown,
@@ -111,7 +112,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
     }
     switch phase {
     case .paused: return "AI 已暂停「" + action + "」" + scope
-    case .reported: return "AI 反馈「" + action + "」" + scope
+    case .reported: return reporter + " 回报「" + action + "」" + scope
     case .queued: return "等 AI 开始「" + action + "」" + scope
     case .blocked: return "AI 暂时卡住了，" + action + scope
     case .observed: return (priority == .recovery ? when : "上次记录到") + action + scope

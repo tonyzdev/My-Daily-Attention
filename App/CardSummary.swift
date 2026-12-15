@@ -17,6 +17,7 @@ final class CardDigests {
     load = nil
     context = nil
     cache.removeAll()
+    details.removeAll()
     refreshed = .distantPast
   }
   func allowContext(_ value: Bool, model: AppModel) {
@@ -67,6 +68,7 @@ final class CardDigests {
     }
   }
   private(set) var problem: String?
+  private(set) var details = [String: ProjectDigest.Detail]()
   private(set) var cache = [String: ProjectDigest.Output]()
   @ObservationIgnored private var attempts = [String: Date]()
   func enable(_ value: Bool) {
@@ -88,10 +90,13 @@ final class CardDigests {
       attempts = attempts.filter { now.timeIntervalSince($0.value) < 3600 }
       guard attempts[key] == nil, attempts.count < 12 else { return }
       attempts[key] = now
-      let output = try await request.refine(using: core.runner)
+      let output = try await request.refine(
+        using: core.runner, retaining: details[request.detailKey])
       try Task.checkCancellation()
       guard enabled, !model.aiPaused, !model.recordingPaused else { return }
       if cache.count >= 96 { cache.removeAll() }
+      if details.count >= 96 { details.removeAll() }
+      details[request.detailKey] = output.detail
       cache[key] = output
       problem = nil
     } catch {
@@ -213,7 +218,10 @@ private struct StatusLine: View {
   }
   var body: some View {
     let batch = request
-    let output = batch.flatMap { model.digests.cache[$0.revision] }
+    let output = batch.flatMap { request in
+      model.digests.cache[request.revision]
+        ?? request.pending(model.digests.details[request.detailKey])
+    }
     let related = facts.filter { fact in
       fact.id != selected.id && links[selected.id] != nil && links[fact.id] == links[selected.id]
     }
@@ -224,8 +232,10 @@ private struct StatusLine: View {
     Button {
       show = true
     } label: {
-      Text(title).font(Theme.font(.caption)).lineLimit(1).truncationMode(.tail)
-        .foregroundStyle(selected.needsUser ? Theme.warning : Theme.dim)
+      Text(title).font(Theme.font(.caption)).lineLimit(1).minimumScaleFactor(0.92).truncationMode(
+        .tail
+      )
+      .foregroundStyle(selected.needsUser ? Theme.warning : Theme.dim)
     }.buttonStyle(.plain).widgetHelp(title).disabled(masked)
       .accessibilityHidden(masked)
       .task(id: batch?.revision) {
@@ -250,9 +260,10 @@ private struct StatusLine: View {
               selected.source
                 + (selected.time == .distantPast ? "" : " · " + BeijingTime.iso(selected.time))
             ).font(.caption).foregroundStyle(.secondary)
-            if batch?.input.context != nil, let output, !output.evidence.isEmpty,
-              !selected.detail.contains(output.subject)
-            {
+            if selected.phase == .reported {
+              Text("完成状态由执行方提供，尚未独立验收。").font(.caption).foregroundStyle(.secondary)
+            }
+            if let output, output.detail != nil, !output.evidence.isEmpty {
               Text("参考片段 · " + output.evidence).font(.caption).foregroundStyle(.secondary)
             }
             if let issue { Text(issue).foregroundStyle(Theme.warning) }
