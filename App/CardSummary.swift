@@ -161,7 +161,7 @@ final class CardDigests {
 @MainActor
 extension ProjectCardProgress {
   static func candidates(model: AppModel, day: TodaySnapshot, isToday: Bool) -> [ProjectProgress] {
-    var result = isToday ? day.projectMemory : []
+    var result = [ProjectProgress]()
     let roots = isToday ? day.active : day.active + day.dayLines
     let cards = roots.flatMap { [$0] + $0.children }
     for card in cards {
@@ -186,7 +186,7 @@ extension ProjectCardProgress {
       }
     }
     let names = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.name) })
-    result += ProjectProgress.observations(day.actual, names: names)
+    result += ProjectProgress.cardRecords(day: day, names: names, isToday: isToday)
     guard isToday else { return result }
     if model.skydive.enabled {
       result += model.skydive.tasks.compactMap {
@@ -213,6 +213,8 @@ extension ProjectCardProgress {
     let child = card.children.first { $0.id == item.line }
     let prefix = child.map { $0.name + " · " } ?? ""
     switch item.destination {
+    case .dailyActivity(let summary):
+      return .custom(AnyView(ChoreActivityLine(summary: summary, prefix: prefix)))
     case .nextStep(let id): return .next(id, prefix + item.detail)
     case .brief where child == nil: return .waiting(item.detail)
     case .doneStep(let id) where child == nil:
@@ -226,7 +228,8 @@ extension ProjectCardProgress {
             .foregroundStyle(Theme.dim)))
     }
     let facts = candidates.filter {
-      $0.line == item.line && ($0.expires ?? .distantFuture) > day.now
+      if case .dailyActivity = $0.destination { return false }
+      return $0.line == item.line && ($0.expires ?? .distantFuture) > day.now
     }
     return .custom(
       AnyView(
@@ -234,6 +237,49 @@ extension ProjectCardProgress {
           model: model, selected: item, child: child?.name, name: child?.name ?? card.name,
           facts: facts, links: day.matterLinks[item.line] ?? [:]
         ).id(item.id)))
+  }
+}
+
+private struct ChoreActivityLine: View {
+  let summary: Chores.Breakdown
+  let prefix: String
+  @Environment(\.blurWidgetContent) private var masked
+  @State private var showing = false
+  var body: some View {
+    let text = prefix + summary.summary
+    Button {
+      showing = true
+    } label: {
+      Text(text).font(Theme.font(.caption)).lineLimit(1).minimumScaleFactor(0.9).foregroundStyle(
+        Theme.dim)
+    }
+    .buttonStyle(.plain).widgetHelp(text).disabled(masked).accessibilityHidden(masked)
+    .onChange(of: masked) { _, value in if value { showing = false } }
+    .popover(isPresented: $showing) {
+      if !masked {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("杂务时间分布").font(.headline)
+          ForEach(summary.categories, id: \.title) { row($0) }
+          if !summary.activities.isEmpty {
+            Divider()
+            Text("其中，工具维护与杂务包括").font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+              VStack(spacing: 8) { ForEach(summary.activities, id: \.title) { row($0) } }
+            }.frame(height: min(190, CGFloat(summary.activities.count) * 28))
+          }
+          if summary.hasPrivateActivity {
+            Text("隐私应用只统计时长，不显示聊天内容。").font(.caption).foregroundStyle(.secondary)
+          }
+        }.padding(14).frame(width: 320).themedPopover()
+      }
+    }
+  }
+  func row(_ entry: Chores.Breakdown.Entry) -> some View {
+    HStack {
+      Text(entry.title).lineLimit(1).help(entry.title)
+      Spacer()
+      Text(Chores.Breakdown.duration(entry.seconds)).monospacedDigit().fixedSize()
+    }
   }
 }
 
