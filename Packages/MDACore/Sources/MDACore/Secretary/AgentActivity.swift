@@ -40,6 +40,7 @@ public struct AgentActivity: Identifiable, Equatable, Sendable {
     var replies: [ReplyEvidence] = []
     // Free-form conclusions are hints, not structured requests for a handoff.
     var inferredFromReply = false
+    var contextTurns: [ProjectContext.Turn] = []
     public var title: String = ""
     public let detail: String
     public init(client: String, session: String, folder: String, phase: AgentPhase, time: Date, detail: String) {

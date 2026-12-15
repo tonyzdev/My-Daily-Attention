@@ -93,7 +93,7 @@ public struct ProjectProgress: Equatable, Sendable, Identifiable {
       }
       return current + scope
     }
-    if priority == .recovery && phase == .observed { return text + scope }
+    if priority == .recovery && phase == .observed { return when + source + " · " + action + scope }
     if priority == .recovery && phase == .progress { return when + action + scope }
     return when + phase.prefix + " · " + action + scope
   }

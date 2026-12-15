@@ -88,7 +88,7 @@ public struct LLMRunner: Sendable {
 
     /// `forcePrimary`: the primary only, even while paused (the "现在重试" probe); a quota error is thrown.
     public func run<T: LLMTask>(_ task: T, _ input: T.Input, jobID: Int64? = nil,
-                                timeout: TimeInterval? = nil, forcePrimary: Bool = false) async throws -> Result<T.Output> {
+                                timeout: TimeInterval? = nil, forcePrimary: Bool = false, privatePayload: Bool = false) async throws -> Result<T.Output> {
         if settings.get(SettingKey.aiPaused, default: false) { throw LLMError.paused }
         let prompt = task.prompt(for: input)
         let images = task.images(for: input)
@@ -131,9 +131,11 @@ public struct LLMRunner: Sendable {
                     if let decoded { try task.validate(decoded, for: input) }
                 }
             } catch { failure = error }
+            // Contextual requests may contain transient conversation excerpts. Keep
+            // timing/status for diagnostics, but never persist payloads or raw errors.
             try await record(T.self, callID: callID, backend: be.name, model: served ?? model.model, effort: model.reasoningEffort,
                              search: search, images: images, jobID: jobID, started: started, input: inputJSON,
-                             prompt: fullPrompt, raw: raw, failure: failure)
+                             prompt: fullPrompt, raw: raw, failure: failure, privatePayload: privatePayload)
             guard let failure else { return Result(output: decoded!, callID: callID) }
             switch failure {
             case LLMError.quotaExhausted(let b, let resetAt):
@@ -156,10 +158,10 @@ public struct LLMRunner: Sendable {
 
     private func record<T: LLMTask>(_: T.Type, callID: String, backend: String, model: String, effort: String, search: Bool,
                                     images: [URL], jobID: Int64?, started: Date, input: String, prompt: String,
-                                    raw: String?, failure: Error?) async throws {
+                                    raw: String?, failure: Error?, privatePayload: Bool) async throws {
         let finished = Date()
         let errorText = failure.map { ($0 as? LLMError)?.description ?? "\($0)" }
-        let archiveDir = writeArchive(callID: callID, started: started, prompt: prompt, schema: T.outputSchema,
+        let archiveDir = privatePayload ? nil : writeArchive(callID: callID, started: started, prompt: prompt, schema: T.outputSchema,
                                       input: input, output: raw, error: failure.map { ($0 as? LLMError)?.detail ?? "\($0)" }, images: images)
         try await db.writer.write { db in
             try db.execute(sql: """
@@ -170,7 +172,7 @@ public struct LLMRunner: Sendable {
                 """, arguments: [callID, T.name, T.promptVersion, T.tier.rawValue, backend, model,
                                  effort, search, images.count, jobID, started.unix, finished.unix,
                                  Int(finished.timeIntervalSince(started) * 1000), errorText == nil ? "ok" : "error",
-                                 input, prompt, raw, errorText, archiveDir?.path])
+                                 privatePayload ? "{}" : input, privatePayload ? "" : prompt, privatePayload ? nil : raw, privatePayload && errorText != nil ? "private request failed" : errorText, archiveDir?.path])
         }
     }
 

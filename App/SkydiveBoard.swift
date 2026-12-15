@@ -221,8 +221,12 @@ final class SkydiveBoard {
         try await Task.sleep(for: .seconds(1))
         while let frame = current, useAI, owner?.aiPaused == false, ticket == generation {
           try Task.checkCancellation()
+          let contextual = owner?.digests.contextual == true
+          if contextual && owner?.blurWidgetContent != false { return }
+          let evidence = contextual ? owner?.digests.context : nil
+          if contextual && evidence == nil { return }
           let changed = try await DelegationMatch.run(
-            db: core.db, runner: core.runner, tasks: frame.tasks, source: frame.source)
+            db: core.db, runner: core.runner, tasks: frame.tasks, source: frame.source, evidence:evidence)
           guard changed else { return }
           try Task.checkCancellation()
           if let latest = current { try reload(latest) }

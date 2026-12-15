@@ -4,6 +4,68 @@ import SwiftUI
 @MainActor @Observable
 final class CardDigests {
   private(set) var enabled = UserDefaults.standard.bool(forKey: "card.digest.enabled")
+  private(set) var includeContext = UserDefaults.standard.bool(forKey: "card.context.enabled")
+  private(set) var context: ProjectContext?
+  @ObservationIgnored private var refreshed = Date.distantPast
+  @ObservationIgnored private var folders = [String: String]()
+  @ObservationIgnored private var notes = [ProjectProgress]()
+  @ObservationIgnored private var goals = [String: ProjectBrief]()
+  @ObservationIgnored private var load: Task<Void, Never>?
+  var contextual: Bool { enabled && includeContext }
+  func resetContext() {
+    load?.cancel()
+    load = nil
+    context = nil
+    cache.removeAll()
+    refreshed = .distantPast
+  }
+  func allowContext(_ value: Bool, model: AppModel) {
+    includeContext = value
+    UserDefaults.standard.set(value, forKey: "card.context.enabled")
+    resetContext()
+    model.skydive.restart()
+    Task { await model.refresh() }
+  }
+  func updateContext(_ model: AppModel, day: TodaySnapshot, bindings: [String: String]) {
+    guard contextual, !model.isDemo, !model.recordingPaused, !model.aiPaused,
+      !model.blurWidgetContent, let core = model.core
+    else {
+      if context != nil || load != nil { resetContext() }
+      return
+    }
+    if bindings != folders || notes != day.projectMemory || goals != day.briefs
+      || refreshed < day.dayStart
+    {
+      resetContext()
+      folders = bindings
+      notes = day.projectMemory
+      goals = day.briefs
+    }
+    guard load == nil, day.now.timeIntervalSince(refreshed) >= 120 else { return }
+    refreshed = day.now
+    load = Task {
+      let events = await core.agents.contextEvents(bindings: bindings, now: day.now)
+      let memory = try? await core.db.writer.read {
+        try ProjectContext.Memory.read($0, at: day.now)
+      }
+      let prior = try? await core.db.writer.read { db -> [TimelineBlock] in
+        guard let period = try WakingPeriods.period(db, offset: -1, from: day.now),
+          period.upper <= day.dayStart
+        else { return [] }
+        return try TodayReader.snapshot(
+          db, now: period.upper.addingTimeInterval(-1), period: period
+        ).actual
+      }
+      guard !Task.isCancelled else { return }
+      load = nil
+      guard contextual, !model.recordingPaused, !model.aiPaused, !model.blurWidgetContent,
+        bindings == model.projects.bindings
+      else { return }
+      context = ProjectContext(
+        day: day, events: events, bindings: bindings, previous: prior ?? [], memory: memory)
+      if model.skydive.useAI { model.skydive.retry() }
+    }
+  }
   private(set) var problem: String?
   private(set) var cache = [String: ProjectDigest.Output]()
   @ObservationIgnored private var attempts = [String: Date]()
@@ -11,13 +73,14 @@ final class CardDigests {
     enabled = value
     UserDefaults.standard.set(value, forKey: "card.digest.enabled")
     if !value {
-      cache.removeAll()
+      resetContext()
       problem = nil
     }
   }
   func refine(_ request: ProjectDigest.Request, model: AppModel) async {
     let key = request.revision
-    guard enabled, !model.isDemo, cache[key] == nil, let core = model.core else { return }
+    guard request.needsModel, enabled, !model.isDemo, cache[key] == nil, let core = model.core
+    else { return }
     do {
       try await Task.sleep(for: .seconds(3))
       guard enabled, !model.aiPaused, !model.recordingPaused, !Task.isCancelled else { return }
@@ -25,7 +88,9 @@ final class CardDigests {
       attempts = attempts.filter { now.timeIntervalSince($0.value) < 3600 }
       guard attempts[key] == nil, attempts.count < 12 else { return }
       attempts[key] = now
-      let output = try await core.runner.run(ProjectDigest(), request.input, timeout: 30).output
+      let output = try await core.runner.run(
+        ProjectDigest(), request.input, timeout: 30, privatePayload: request.input.context != nil
+      ).output
       try Task.checkCancellation()
       guard enabled, !model.aiPaused, !model.recordingPaused else { return }
       if cache.count >= 96 { cache.removeAll() }
@@ -127,15 +192,30 @@ private struct StatusLine: View {
   @State private var show = false
   @State private var issue: String?
   private func permitted(_ fact: ProjectProgress) -> Bool {
-    if fact.id.hasPrefix("agent:") || fact.priority == .recovery { return false }
+    if fact.id.hasPrefix("agent:") {
+      return model.digests.contextual && fact.id == selected.id && fact.phase == .running
+        && model.projects.events.contains { "agent:" + $0.id == fact.id && $0.title == fact.detail }
+    }
+    if fact.priority == .recovery && !(model.digests.contextual && fact.phase == .observed) {
+      return false
+    }
     if fact.destination == .delegation { return model.skydive.useAI }
     return true
   }
   private var request: ProjectDigest.Request? {
     guard model.digests.enabled, !model.isDemo, !model.aiPaused, !model.recordingPaused, !masked,
-      permitted(selected), selected.detail.count > 16 || facts.filter(permitted).count > 1
+      permitted(selected), ProjectContext.safe(name), ProjectContext.safe(selected.detail)
     else { return nil }
-    return ProjectDigest.Request(project: name, selected: selected, others: facts.filter(permitted))
+    let others = facts.filter { permitted($0) && ProjectContext.safe($0.detail) }
+    let contextual =
+      model.digests.contextual
+      && (selected.phase == .observed || selected.destination == .delegation
+        || selected.id.hasPrefix("agent:"))
+    if contextual && model.digests.context == nil { return nil }
+    guard contextual || selected.detail.count > 16 || others.count > 1 else { return nil }
+    return ProjectDigest.Request(
+      project: name, selected: selected, others: others,
+      context: contextual ? model.digests.context : nil)
   }
   var body: some View {
     let batch = request
@@ -144,7 +224,9 @@ private struct StatusLine: View {
       fact.id != selected.id && links[selected.id] != nil && links[fact.id] == links[selected.id]
     }
     let previous = related.filter { $0.phase == .completed }.max { $0.time < $1.time }
-    let title = selected.rendered(subject: output?.subject, child: child, preceding: previous)
+    let title =
+      batch?.title(output, child: child, preceding: previous)
+      ?? selected.rendered(subject: nil, child: child, preceding: previous)
     Button {
       show = true
     } label: {
@@ -165,6 +247,11 @@ private struct StatusLine: View {
               selected.source
                 + (selected.time == .distantPast ? "" : " · " + BeijingTime.iso(selected.time))
             ).font(.caption).foregroundStyle(.secondary)
+            if batch?.input.context != nil, let output, !output.evidence.isEmpty,
+              !selected.detail.contains(output.subject)
+            {
+              Text("参考片段 · " + output.evidence).font(.caption).foregroundStyle(.secondary)
+            }
             if let issue { Text(issue).foregroundStyle(Theme.warning) }
             if facts.count > 1 {
               Divider()
