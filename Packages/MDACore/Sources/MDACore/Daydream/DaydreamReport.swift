@@ -46,7 +46,7 @@ extension DaydreamStepJob {
                 rows: recon.rows.map { .init(name: $0.name, status: $0.status,
                                              colorToken: $0.sphere_id == Leisure.id ? Leisure.colorToken : spheres[$0.sphere_id]?.displayColorToken,
                                              planned_min: $0.planned_min, actual_min: $0.actual_min,
-                                             longest_min: $0.longest_min, switch_aways: $0.switch_aways) },
+                                             longest_min: $0.longest_min, switch_aways: $0.switch_aways, includedChildren: $0.includedChildren) },
                 atComputerMin: recon.at_computer_min, longestMin: recon.longest_min, switches: recon.switches,
                 unattributedMin: recon.unattributed_min, mismatch: rev.review.mismatch, patterns: rev.review.patterns,
                 adjustments: plan.output?.adjustments ?? [],

@@ -581,6 +581,12 @@ public enum Schema {
               CREATE TABLE sky_events(source TEXT NOT NULL, at REAL NOT NULL, task TEXT, PRIMARY KEY(source,at));
               """)
         }
+        m.registerMigration("v23_sphere_parent") { db in
+            try db.execute(sql: """
+                ALTER TABLE spheres ADD COLUMN parent_id TEXT REFERENCES spheres(id) CHECK(parent_id <> id);
+                CREATE INDEX spheres_parent ON spheres(parent_id) WHERE parent_id IS NOT NULL;
+                """)
+        }
         return m
     }
 }

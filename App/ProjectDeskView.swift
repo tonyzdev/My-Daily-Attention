@@ -7,7 +7,7 @@ struct ProjectDeskView: View {
     @Bindable var desk: ProjectDesk
 
     var body: some View {
-        let cards = model.snapshot?.active ?? []
+        let cards = model.snapshot?.allActiveCards ?? []
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("工作线").font(.headline).padding(.horizontal, 12)
@@ -24,7 +24,7 @@ struct ProjectDeskView: View {
                                     let count = desk.events.filter { desk.bindings[$0.folder] == card.id }.count
                                     if count > 0 { Text(String(count)).monospacedDigit().foregroundStyle(Theme.dim) }
                                 }
-                                .padding(9).contentShape(Rectangle())
+                                .padding(9).padding(.leading, card.parentID == nil ? 0 : 16).contentShape(Rectangle())
                                 .background(card.id == desk.selected ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                             }.buttonStyle(.plain).help(card.name)
                         }
@@ -66,6 +66,7 @@ private struct ProjectDetail: View {
     @State private var foldersOpen = false
     @State private var showAll = false
     @State private var showHistory = false
+    @State private var includeChildren = true
     @FocusState private var typing: Bool
 
     var paths: [String] { desk.bindings.filter { $0.value == card.id }.keys.sorted() }
@@ -123,6 +124,9 @@ private struct ProjectDetail: View {
         }
         .task(id: desk.reload) { await load() }
         .onChange(of: model.snapshot?.briefs[card.id]) { desk.reload += 1 }
+        .onChange(of: card.children.map { [$0.id, $0.name] }) { desk.reload += 1 }
+        .onChange(of: card.children.flatMap(\.doneSteps)) { desk.reload += 1 }
+        .onChange(of: includeChildren) { desk.reload += 1 }
         .onChange(of: card.doneSteps) { desk.reload += 1 }
     }
 
@@ -213,6 +217,9 @@ private struct ProjectDetail: View {
 
     var timeline: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !card.children.isEmpty || !includeChildren || history.contains(where: { $0.childID != nil }) {
+                Toggle("包含子项目记录", isOn: $includeChildren).controlSize(.small)
+            }
             ForEach(history.prefix(showHistory ? history.count : 8)) { entry in
                 Divider()
                 HStack {
@@ -221,12 +228,19 @@ private struct ProjectDetail: View {
                     Text(entry.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(Theme.dim)
                     Spacer()
                     if entry.retired { Text("已失效").foregroundStyle(Theme.dim) }
-                    else if let proposed = entry.proposal {
+                    if let id = entry.childID, let name = entry.childName {
+                        if card.children.contains(where: { $0.id == id && $0.status == "active" }) {
+                            Button(name) { desk.selected = id }.buttonStyle(.link).lineLimit(1)
+                                .help("前往子项目「\(name)」查看和管理记录")
+                        } else {
+                            Text(name).foregroundStyle(Theme.dim).lineLimit(1).help(name)
+                        }
+                    } else if !entry.retired, let proposed = entry.proposal {
                         Button("核实") {
                             note.draft = entry.text; note.kind = proposed; note.origin = entry.origin; note.proposalID = entry.id; typing = true
                         }.disabled(!note.draft.isEmpty)
                         Button("忽略") { retire(entry.id) }
-                    } else if entry.editable {
+                    } else if !entry.retired, entry.editable {
                         Button(entry.kind == .blocker ? "已解除" : "不再采用") { retire(entry.id) }.controlSize(.small)
                     }
                 }.font(.caption)
@@ -239,8 +253,11 @@ private struct ProjectDetail: View {
 
     func load() async {
         guard let core = model.core else { return }
-        let id = card.id
-        do { history = try await core.db.writer.read { try ProjectMemory.history($0, sphere: id) } }
+        let id = card.id, include = includeChildren
+        do {
+            let entries = try await core.db.writer.read { try ProjectMemory.history($0, sphere: id, includeChildren: include) }
+            if !Task.isCancelled { history = entries }
+        }
         catch { desk.problem = error.localizedDescription }
     }
 

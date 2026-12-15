@@ -56,6 +56,10 @@ struct ProposalRow: View {
     var onStep: (Int) -> Void = { _ in }
     @State private var name = ""
     @State private var editing = false
+    private var suggestedParent: SphereCard? {
+        guard let id = proposal.suggestedParentID else { return nil }
+        return model.snapshot?.active.first { $0.id == id }
+    }
     var body: some View {
         BarredRow(color: Theme.warning) {
             HStack(spacing: Space.s1) {
@@ -63,7 +67,7 @@ struct ProposalRow: View {
                     TextField("线名", text: $name).textFieldStyle(.plain).font(Theme.font(.title, .semibold))
                         .padding(.horizontal, Space.s1)
                         .background(RoundedRectangle(cornerRadius: Space.bar).fill(Theme.inset))
-                        .onSubmit { model.confirmSphere(proposal.id, name: name) }
+                        .onSubmit { if suggestedParent == nil { model.confirmSphere(proposal.id, name: name) } }
                 } else {
                     Text(proposal.name).widgetContent().font(Theme.font(.title, .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 }
@@ -82,16 +86,26 @@ struct ProposalRow: View {
                 if !proposal.evidence.isEmpty {
                     Text("依据：" + proposal.evidence.joined(separator: " · ")).widgetContent().font(Theme.font(.caption)).foregroundStyle(Theme.faint).lineLimit(1)
                 }
+                if let parent = suggestedParent {
+                    HStack(spacing: Space.s1) {
+                        Text("建议归入「\(parent.name)」").widgetContent().font(Theme.font(.caption))
+                            .foregroundStyle(Theme.dim).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Button("确认归入") {
+                            model.confirmSphere(proposal.id, name: editing ? name : nil, parentID: parent.id)
+                        }.buttonStyle(MiniButton(color: Theme.warning)).fixedSize()
+                    }
+                }
                 HStack(spacing: Space.s1) {
                     Button("不要") { model.rejectSphere(proposal.id) }.buttonStyle(MiniButton(color: Theme.faint))
                         .help("这次不要；之后有足够多的新活动时可能再提")
                     Button("别再提") { model.rejectSphere(proposal.id, forever: true) }.buttonStyle(MiniButton(color: Theme.faint))
                         .help("不要，以后相近的名字也不再提议")
-                    Button(editing ? "确认改名" : "改名") {
+                    Button(editing ? (suggestedParent == nil ? "确认改名" : "独立创建") : "改名") {
                         if editing { model.confirmSphere(proposal.id, name: name) } else { name = proposal.name; editing = true }
                     }.buttonStyle(MiniButton(color: Theme.dim))
                     Spacer()
-                    if !editing { Button("确认") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.warning)) }
+                    if !editing { Button(suggestedParent == nil ? "确认" : "独立创建") { model.confirmSphere(proposal.id, name: nil) }.buttonStyle(MiniButton(color: Theme.warning)) }
                 }
             }
             .padding(.leading, WidgetGrid.textX - WidgetGrid.nameX)

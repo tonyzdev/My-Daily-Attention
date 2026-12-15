@@ -32,6 +32,20 @@ final class SkydiveBoard {
       ?? relevant.last
   }
 
+  #if HIERARCHY_PREVIEW
+  func seedPreview(_ model: AppModel) throws {
+    guard model.isDemo,let core=model.core else{return}
+    let time=model.now()
+    let sample=DemoFragmentedDay.delegationSample(now:time)
+    owner=model
+    enabled=true
+    current=sample
+    status="离线示例"
+    try DemoFragmentedDay.seedDelegations(core.db, sample: sample, time: time)
+    try reload(sample)
+  }
+  #endif
+
   func start(_ model: AppModel) {
     guard owner == nil, !model.isDemo, ProcessInfo.processInfo.environment["MDA_SUPPORT_DIR"] == nil
     else { return }

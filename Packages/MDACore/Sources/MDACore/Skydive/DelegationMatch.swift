@@ -72,25 +72,26 @@ public struct DelegationMatch: LLMTask {
         arguments: [source]))
     let selected = Array(tasks.filter { pending.contains($0.id) && !$0.title.isEmpty }.prefix(64))
     guard !selected.isEmpty else { return nil }
-    let lines = try Sphere.fetchAll(
-      db, sql: "SELECT * FROM spheres WHERE status IN ('active','shelved') ORDER BY created_at,id")
+    let lines = try SphereHierarchy.read(db).choices.sorted { $0.id < $1.id }
     let items = selected.enumerated().map { i, t in
       Item(index: i, title: t.title, at: BeijingTime.iso(Date(timeIntervalSince1970: t.created)))
     }
     let context = tasks.filter { !$0.title.isEmpty && $0.created < selected[0].created }.suffix(6)
       .map { BeijingTime.iso(Date(timeIntervalSince1970: $0.created)) + " " + $0.title }
     return Batch(
-      input: Input(tasks: items, lines: lines.map(\.name), context: context),
+      input: Input(tasks: items, lines: lines.map(\.path), context: context),
       keys: selected.map(\.id), lines: lines.map(\.id))
   }
 
   static func apply(_ db: Database, batch: Batch, output: Output) throws {
     try Self().validate(output, for: batch.input)
+    let paths = Dictionary(uniqueKeysWithValues: try SphereHierarchy.read(db).choices.map { ($0.id,$0.path) })
     for choice in output.choices {
       let i = choice.index
       let line = choice.line.flatMap { batch.input.lines.firstIndex(of: $0) }.map {
         batch.lines[$0]
       }
+      if let line, paths[line] != choice.line { continue }
       try db.execute(
         sql: """
           UPDATE sky_links SET reviewed=1,line=?,temporary=? WHERE id=? AND revision=? AND manual=0 AND visible=1

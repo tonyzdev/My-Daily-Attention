@@ -101,6 +101,10 @@ public struct SphereCard: Sendable, Equatable, Identifiable {
     /// Part of `actualSeconds` that came from claiming earlier time ("含追溯 42m").
     public var claimedSeconds: Double = 0
     public var assistedSeconds: Double = 0
+    public var parentID: String? = nil
+    public var children: [SphereCard] = []
+    public var inactiveChildren: [String: String] = [:]
+    public var directSeconds: Double = 0
 }
 
 public struct DoneStep: Sendable, Equatable, Identifiable {
@@ -128,6 +132,7 @@ public struct ProposedSphere: Sendable, Equatable, Identifiable {
     public var evidence: [String]
     /// A line the user rejected before, proposed again: when, and what is new since.
     public var reproposal: String? = nil
+    public var suggestedParentID: String? = nil
 }
 
 public struct TidiedItem: Sendable, Equatable, Identifiable {
@@ -184,6 +189,7 @@ public struct ShelvedSphere: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var unseen: Int
+    public var parentID: String? = nil
 }
 
 /// A continuous stretch on one sphere (same-sphere window switches and gaps < 2 min don't break it).
@@ -229,6 +235,10 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var streaks: [Streak]
     public var stats: DayStats
     public var active: [SphereCard]
+    /// For menus and actions targeting a specific line. Do not sum these cards.
+    public var allActiveCards: [SphereCard] {
+        active.flatMap { [$0] + $0.children.filter { $0.status == "active" } }
+    }
     public var shelved: [ShelvedSphere]
     public var proposedCount: Int
     public var proposed: [ProposedSphere]
@@ -241,8 +251,27 @@ public struct TodaySnapshot: Sendable, Equatable {
     public var focus: FocusBlockState?
     /// M6 blue band: 72 values (15-min slots 06:00–24:00), 0…1. nil until 14 days of data.
     public var band: [Double]?
-    /// Keyed by sphere id. Used by the daydream reconciliation.
+    /// Includes lines without a visible card.
+    public var hierarchy = SphereHierarchy([])
+    public var directStats: [String: SphereDayStats] = [:]
+    /// Totals by root. Never add these to directStats.
     public var perSphere: [String: SphereDayStats] = [:]
+
+    public func metrics(in scope: SphereScope) -> SphereDayStats? {
+        switch scope {
+        case .direct(let id): directStats[id]
+        case .group(let id): perSphere[hierarchy.rootID(id)]
+        }
+    }
+
+    /// Direct ids and sources are kept even for a group query.
+    public func intervals(in scope: SphereScope) -> [TimelineBlock] {
+        hierarchy.select(actual, in: scope, by: \.sphereId)
+    }
+
+    public func runs(in scope: SphereScope) -> [TodayReader.RunRow] {
+        hierarchy.select(runs, in: scope, by: \.sphereId)
+    }
     /// Effective (resolved) runs of the day, for the daydream timeline.
     public var runs: [TodayReader.RunRow] = []
     /// Non-active lines (shelved / completed / proposed) that had plan, activity or a ticked step on this day.
@@ -662,6 +691,8 @@ public enum TodayReader {
             recent: items.recent,
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: cards.focus, band: nil)
+        snap.hierarchy = t.hierarchy
+        snap.directStats = t.direct
         snap.perSphere = t.perSphere
         snap.briefs = try ProjectBrief.active(db)
         snap.pendingFocus = cards.pendingFocus
@@ -673,7 +704,7 @@ public enum TodayReader {
         snap.runs = t.runs
         snap.dayLines = cards.dayLines
         snap.checks = cards.checks
-        snap.claims = try LineClaims.suggestions(db, dayStart: t.period.start, activeIDs: Set(cards.active.map(\.id)))
+        snap.claims = try LineClaims.suggestions(db, dayStart: t.period.start, activeIDs: Set(snap.allActiveCards.map(\.id)))
         let done = t.allSpheres.filter { $0.completedAt != nil }.sorted { $0.completedAt! > $1.completedAt! }
         snap.completedCount = done.count
         snap.completed = done.prefix(TodaySnapshot.completedShown).map {

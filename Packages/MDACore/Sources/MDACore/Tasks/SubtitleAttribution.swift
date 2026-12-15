@@ -7,10 +7,10 @@ import Synchronization
 /// raw subtitles are kept, so history can be recomputed when the principles change.
 public struct SubtitleAttribution: LLMTask {
     public static let name = "SubtitleAttribution"
-    public static let promptVersion = "subtitle_attribution.v11"
+    public static let promptVersion = "subtitle_attribution.v12"
     public static let tier = LLMTier.fast
 
-    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
+    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String; public var parent_id: String? = nil }
     public struct LineRef: Codable, Sendable { public var i: Int; public var text: String }
     public struct Input: Codable, Sendable {
         public var batchID: String
@@ -31,6 +31,7 @@ public struct SubtitleAttribution: LLMTask {
         public var kind: String          // work / leisure / away / unclear
         public var sphere_id: String?
         public var proposed_sphere_name: String?
+        public var proposed_parent_id: String? = nil
         public var is_switch: Bool
         public var label: String
     }
@@ -44,12 +45,13 @@ public struct SubtitleAttribution: LLMTask {
           "type": "array",
           "items": {
             "type": "object", "additionalProperties": false,
-            "required": ["first_line","last_line","kind","sphere_id","proposed_sphere_name","is_switch","label"],
+            "required": ["first_line","last_line","kind","sphere_id","proposed_sphere_name","proposed_parent_id","is_switch","label"],
             "properties": {
               "first_line": {"type": "integer"},
               "last_line": {"type": "integer"},
               "kind": {"type": "string", "enum": ["work","leisure","away","unclear"]},
               "sphere_id": {"type": ["string","null"]},
+              "proposed_parent_id": {"type": ["string","null"]},
               "proposed_sphere_name": {"type": ["string","null"]},
               "is_switch": {"type": "boolean"},
               "label": {"type": "string", "description": "≤15 字，客观描述在做什么"}
@@ -83,7 +85,8 @@ public struct SubtitleAttribution: LLMTask {
            聊天、邮件、文档协作这类沟通工具只是渠道，本身不决定归属，要看沟通的内容：在推进某条工作线的事（会话名、文档标题或 screen.main 能看出来）就归那条线；
            同一个沟通工具里的不同会话可以属于不同的线。看不出属于哪条线的工作沟通、日程和行政事务归"杂务"类的线（如有）；闲聊消遣按 5b。
            偏好档案里写明了某个工具或会话的用途时，以偏好档案为准。
-           判断不了时 kind=unclear、sphere_id=null。只有出现明显持续（合计≥10 分钟）且不属于任何已有线的项目时，才在 proposed_sphere_name 里提议新线名，否则为 null。
+           判断不了时 kind=unclear、sphere_id=null。只有出现明显持续（合计≥10 分钟）且没有对应具体工作线的项目时，才在 proposed_sphere_name 里提议新线名，否则为 null。
+           \(ParentProposal.guidance)
         5b. 休息/娱乐：明显是消遣的内容（看与工作线无关的视频/直播/番剧、刷短视频或社交媒体信息流、玩游戏、闲逛购物网站）单独成段，kind=leisure、sphere_id=null、proposed_sphere_name=null，不要为它提议新线。
            内容和某条工作线相关时（比如看与该线有关的讲解视频）按工作线归，不算娱乐。和人聊天按第 5 条看内容判断。
            只在后台播放的音乐不会出现在字幕里；watching_video=true 表示用户在看视频，不是离开。
@@ -131,7 +134,7 @@ public struct SubtitleAttributionJob: JobHandler {
         guard !lines.isEmpty else { return "empty batch" }
         let input = SubtitleAttribution.Input(
             batchID: batchID, subtitles: SubtitleBatcher.llmJSON(lines), lineCount: lines.count,
-            spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
+            spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue, parent_id: $0.parentID) },
             previous: previous, hints: hints, profile: facts,
             // The state as of the batch's end (a batch run late must not see what happened after it).
             secretary: try? await db.writer.read { try SecretaryState.compute($0, now: Date(timeIntervalSince1970: range.1)).promptBlock(.brief) })
@@ -205,7 +208,10 @@ public struct SubtitleAttributionJob: JobHandler {
                     let ls = lines[r.first_line...r.last_line]
                     sid = try LineProposals.propose(db, name: name, start: ls.first!.start, end: ls.map(\.end).max()!,
                                                     source: "activity", derivationID: d.id, now: now)
-                    if let id = sid { proposedByName[name] = id }
+                    if let id = sid {
+                        proposedByName[name] = id
+                        try ParentProposal.record(db, child: id, candidate: r.proposed_parent_id, spheres: spheres, now: now)
+                    }
                 }
             }
             let ls = lines[r.first_line...r.last_line]
@@ -257,10 +263,12 @@ public struct SubtitleAttributionJob: JobHandler {
                     part.sphere_id = id
                     part.kind = "work"
                     part.proposed_sphere_name = nil
+                    part.proposed_parent_id = nil
                 } else if let override {
                     part.kind = override
                     part.sphere_id = nil
                     part.proposed_sphere_name = nil
+                    part.proposed_parent_id = nil
                     part.is_switch = false
                     part.label = override == "away" ? "away" : "在场，归属待确认"
                 }

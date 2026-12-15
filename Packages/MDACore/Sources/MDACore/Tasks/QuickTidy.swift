@@ -6,7 +6,7 @@ import GRDB
 /// Reminders/deadlines get a time, preferences go to the profile, questions get an answer. Reads the profile.
 public struct QuickTidy: LLMTask {
     public static let name = "QuickTidy"
-    public static let promptVersion = "quick_tidy.v14"
+    public static let promptVersion = "quick_tidy.v15"
     public static let tier = LLMTier.fast
 
     public struct Item: Codable, Sendable {
@@ -26,7 +26,7 @@ public struct QuickTidy: LLMTask {
             self.localText = localText; self.source = source
         }
     }
-    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String }
+    public struct SphereRef: Codable, Sendable { public var id: String; public var name: String; public var status: String; public var parent_id: String? = nil }
     /// An open next step the user wrote earlier (so "做完了 X" can tick it off).
     public struct StepRef: Codable, Sendable { public var id: String; public var sphere_id: String?; public var text: String; public var timing: String? = nil }
     /// What a paste is for. One paste can have several ("明天 3 点前回完邮件" = todo + deadline + remind).
@@ -68,6 +68,7 @@ public struct QuickTidy: LLMTask {
         public var entry_id: String
         public var sphere_id: String?
         public var proposed_sphere_name: String?
+        public var proposed_parent_id: String? = nil
         /// Before v11 the model chose it; now set here from the entry and its intents. Optional so older outputs decode.
         public var material_type: String? = nil
         public var title: String
@@ -122,7 +123,7 @@ public struct QuickTidy: LLMTask {
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min","todo_estimate_min","todo_slot","todo_when_hint","retime_step_id","conditional_timing","correction"],
+            "required": ["entry_id","intents","sphere_id","proposed_sphere_name","proposed_parent_id","title","summary","next_step","tags","content_read","completed_step_ids","completes_sphere_id","remind_at","remind_text","due_at","preference","answer","status","remind_trigger","remind_delay_min","todo_estimate_min","todo_slot","todo_when_hint","retime_step_id","conditional_timing","correction"],
             "properties": {
               "entry_id": {"type": "string"},
               "intents": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["done","todo","remind","deadline","note","draft","log","preference","question"]}},
@@ -154,7 +155,8 @@ public struct QuickTidy: LLMTask {
                   "until": {"type": ["string","null"], "description": "yyyy-MM-dd HH:mm 北京时间，用户说了何时结束或回来才填"},
                   "text": {"type": "string", "description": "≤20 字，用户原话的简短概括"}}},
               "sphere_id": {"type": ["string","null"], "description": "id of an existing sphere, or null"},
-              "proposed_sphere_name": {"type": ["string","null"], "description": "only when no existing sphere fits"},
+              "proposed_parent_id": {"type": ["string","null"]},
+              "proposed_sphere_name": {"type": ["string","null"], "description": "new project or distinct subproject only"},
               "title": {"type": "string"},
               "summary": {"type": "string"},
               "next_step": {"type": ["string","null"], "description": "only if the user explicitly wrote a next step"},
@@ -183,7 +185,8 @@ public struct QuickTidy: LLMTask {
            一条粘贴可以同时有几个用途（同一件事既要做、又有截止、又要提醒时全部列出）；存起来供以后参考的资料是 note，即使里面有祈使句。
         2. sphere_id：只有内容明显属于某条已有工作线时才填（提到了这条线的主题，或是这条线某个下一步的完成/新待办）。
            只是名字或领域沾边不算；note/draft/remind/question/preference 拿不准就填 null，它会进收集箱等用户处理。不要硬塞。
-           proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的线时才提议，否则 null。杂务/邮件归到杂务类的线。
+           proposed_sphere_name：只有 todo/log 明显开始了一件会持续的新事情、且没有合适的具体工作线时才提议，否则 null。杂务/邮件归到杂务类的线。
+           \(ParentProposal.guidance)
            用户说"我要做 X""开始搞 X""接下来做 X"这类话、X 是一件要持续一段时间的事、又没有合适的已有线时，提议新线，名字用 X 的简短说法（不超过 12 字）。
            一次性、很快能做完的小事不提议新线。
         3. 读内容：\(input.localInputs == true ? Self.localNote : Self.mediaNote)
@@ -311,7 +314,7 @@ public struct QuickTidyJob: JobHandler {
             now: BeijingTime.iso(Date()),
             items: entries.map { .init(entryId: $0.id, kind: $0.kind.rawValue, text: $0.text, url: $0.url, imageIndex: index[$0.id],
                                        localText: local[$0.id]?.0, source: local[$0.id]?.1 ?? (["typed","phone"].contains($0.source) ? $0.source : nil)) },
-            spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue) },
+            spheres: spheres.map { .init(id: $0.id, name: $0.name, status: $0.status.rawValue, parent_id: $0.parentID) },
             openSteps: steps,
             profile: facts,
             imagePaths: uploads,
@@ -410,7 +413,10 @@ public struct QuickTidyJob: JobHandler {
                         // A name the user rejected waits for new activity (or never comes back after 别再提).
                         let at = entries.first { $0.id == item.entry_id }?.createdAt ?? now.unix
                         sphereID = try LineProposals.propose(db, name: name, start: at, end: at, source: "paste", derivationID: d.id, now: now)
-                        if let id = sphereID { proposedByName[name] = id }
+                        if let id = sphereID {
+                            proposedByName[name] = id
+                            try ParentProposal.record(db, child: id, candidate: item.proposed_parent_id, spheres: spheres, now: now)
+                        }
                     }
                 }
                 if let sid = sphereID {

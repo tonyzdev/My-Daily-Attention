@@ -13,7 +13,7 @@ enum WidgetGrid {
     static let nameX: CGFloat = 12            // 200
     static let textX: CGFloat = 32            // 220
     static let icon: CGFloat = 16
-    /// Cards: three fixed rows (name / next step or empty / progress), 60 high, 8 apart → pitch 68.
+    /// Fallback before measurement and the height of an undo slot. Cards with no summary use 40 pt.
     static let cardHeight: CGFloat = 60
     static let cardGap: CGFloat = 8
     static let cardsShown = 3
@@ -83,9 +83,6 @@ struct WidgetView: View {
         }
         .onChange(of: day.dayStart) { selected = nil }
         .onChange(of: off) { selected = nil }
-        .onChange(of: cards.map(\.id)) { _, ids in
-            if let id = selected, !ids.contains(id) { selected = nil }
-        }
         // Press and drag anywhere that isn't a control to move the widget (buttons, fields, cards' menus keep working).
         .background(WindowDragArea()).movesWindow()
         .overlay(alignment: .bottomTrailing) { ResizeGrip().frame(width: 16, height: 16) }
@@ -110,8 +107,15 @@ struct TopBar: View {
                     .font(Theme.font(.caption)).foregroundStyle(Theme.dim)
                 Button { model.goToday() } label: { Chip(text: "回到今天", color: Theme.ink) }.buttonStyle(.plain)
             }
+            #if HIERARCHY_PREVIEW
+            Chip(text: HierarchyPreview.name, color: Theme.warning).fixedSize()
+            #else
             if model.isDemo { Chip(text: "示例数据", color: Theme.dim) }
+            #endif
             Spacer(minLength: 0)
+            #if HIERARCHY_PREVIEW
+            Button("退出预览") { NSApp.terminate(nil) }.buttonStyle(.plain).font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+            #else
             Button { model.presentSubtitles?() } label: {
                 if model.recording {
                     let n = model.recordingNow
@@ -122,6 +126,7 @@ struct TopBar: View {
             }
             .buttonStyle(.plain)
             .widgetHelp(model.recordingNow.map { "正在记录：\($0.app)" + ($0.detail.map { "\n" + $0 } ?? "") + "\n点击查看今天的字幕" } ?? "点击查看今天的字幕")
+            #endif
             if snap.untidied > 0 { Chip(text: "待处理 \(snap.untidied)", color: Theme.warning) }
             if let d = model.daydream, d.status == "running" {
                 Chip(text: "日梦中 · \(d.stepTitle)", color: Theme.accent)

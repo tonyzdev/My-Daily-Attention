@@ -7,6 +7,31 @@ import Testing
     let now = bj("2026-12-09 08:30")
     let folder = "/tmp/Research"
 
+    @Test func groupedHistoryKeepsItsOriginalOwners() throws {
+        let (store, parent) = try ReplanTests().fixture()
+        let child = Sphere(name: "宠物互动 Demo", status: .active, slot: 1)
+        try store.writer.write { db in
+            try child.insert(db)
+            try ProjectMemory.add(db, sphere: parent.id, kind: .decision, text: "探索方向", now: now)
+            try ProjectMemory.add(db, sphere: child.id, kind: .progress, text: "完成交互", now: now.addingTimeInterval(1))
+        }
+        let lines = SphereStore(store)
+        try lines.setParent(child.id, parentID: parent.id, now: now)
+        try store.writer.read { db in
+            let combined = try ProjectMemory.history(db, sphere: parent.id, includeChildren: true)
+            #expect(combined.map(\.text) == ["完成交互", "探索方向"])
+            #expect(combined.first?.childID == child.id)
+            #expect(combined.first?.childName == child.name)
+            #expect(try ProjectMemory.history(db, sphere: parent.id).count == 1)
+            #expect(try ProjectMemory.context(db).joined().contains(parent.name + " › " + child.name))
+        }
+        try lines.setParent(child.id, parentID: nil, now: now)
+        try store.writer.read { db throws in
+            #expect(try ProjectMemory.history(db, sphere: parent.id, includeChildren: true).count == 1)
+            #expect(try ProjectMemory.history(db, sphere: child.id).first?.text == "完成交互")
+        }
+    }
+
     @Test func versionedFactsStayScopedAndRetire() throws {
         let (store,line) = try ReplanTests().fixture()
         try store.writer.write { db in

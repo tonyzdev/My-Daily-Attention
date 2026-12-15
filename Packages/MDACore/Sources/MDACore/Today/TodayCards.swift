@@ -37,21 +37,31 @@ extension TodayReader {
             if let e = d.saidEntryID { doneByEntry[e, default: []].append(d) }
         }
 
+        func visible(_ card: SphereCard) -> Bool {
+            card.plannedSeconds > 0 || card.actualSeconds > 0 || !card.doneSteps.isEmpty || card.children.contains(where: visible)
+        }
         func card(_ s: Sphere) -> SphereCard {
-            let stats = t.perSphere[s.id]
-            return SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id,
+            let stats = s.parentID == nil ? t.perSphere[s.id] : t.direct[s.id]
+            let members = t.hierarchy.directChildren(s.id)
+            let scope: SphereScope = s.parentID == nil ? .group(s.id) : .direct(s.id)
+            let assisted = t.hierarchy.select(work, in: scope, by: \.sphereId)
+                .filter { $0.delegationID != nil }.reduce(0.0) { $0 + $1.end - $1.start }
+            let inactive = Dictionary(uniqueKeysWithValues: members.filter { $0.status != .active }.map { ($0.id, $0.name) })
+            let children = members.map(card).filter { $0.status == "active" || visible($0) }
+            let stretches = s.parentID == nil ? t.streaks : t.directStreaks
+            return SphereCard(id: s.id, name: s.name, colorToken: color[s.id] ?? "s1", isCurrent: current == s.id || children.contains(where: \.isCurrent),
                        nextStep: s.status == .archived ? nil : nextStep[s.id], nextStepID: s.status == .archived ? nil : nextStepID[s.id],
                        plannedSeconds: stats?.plannedSeconds ?? 0,
                        actualSeconds: isWork(s.id) ? stats?.actualSeconds ?? 0 : 0,
                        longestRunSeconds: stats?.longestRunSeconds ?? 0,
                        switchAways: stats?.switchAways ?? 0, status: s.status.rawValue, doneSteps: doneBySphere[s.id] ?? [],
-                       runSeconds: t.streaks.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) },
+                       runSeconds: stretches.filter { $0.sphereId == s.id }.map { $0.end.timeIntervalSince($0.start) },
                        claimedSeconds: work.filter { $0.sphereId == s.id && t.confirmedClaims.contains($0.derivationId) }.reduce(0) { $0 + $1.end - $1.start },
-                       assistedSeconds: work.filter { $0.sphereId == s.id && $0.delegationID != nil }.reduce(0) { $0 + $1.end - $1.start })
+                       assistedSeconds: assisted, parentID: s.parentID, children: children, inactiveChildren: inactive, directSeconds: t.direct[s.id]?.actualSeconds ?? 0)
         }
-        let active = spheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).map(card)
-        let dayLines = allSpheres.filter { $0.status != .active }.map(card)
-            .filter { $0.plannedSeconds > 0 || $0.actualSeconds > 0 || !$0.doneSteps.isEmpty }
+        let active = spheres.filter { $0.status == .active && $0.parentID == nil }.prefix(SphereStore.maxActive).map(card)
+        let dayLines = allSpheres.filter { $0.status != .active && $0.parentID == nil }.map(card)
+            .filter(visible)
             .sorted { $0.actualSeconds > $1.actualSeconds }
         let names = Dictionary(uniqueKeysWithValues: allSpheres.map { ($0.id, $0.name) })
         let checks = try Row.fetchAll(db, sql: """
@@ -61,7 +71,7 @@ extension TodayReader {
                 SphereCheck(id: r["id"], sphereId: r["sphere_id"], sphereName: names[r["sphere_id"] as String] ?? "?", kind: r["kind"],
                             evidence: r["evidence"], createdAt: Date(timeIntervalSince1970: r["created_at"]))
             }
-        let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen) }
+        let shelved = spheres.filter { $0.status == .shelved }.map { ShelvedSphere(id: $0.id, name: $0.name, unseen: $0.shelvedUnseen, parentID: $0.parentID) }
 
         // Only an explicit commitment may collapse the widget.
         let nowFocus: (TimelineBlock, FocusBlockState)? = t.currentFocus.map { b in

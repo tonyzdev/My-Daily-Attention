@@ -294,7 +294,7 @@ public struct SecretaryState: Codable, Sendable, Equatable {
         let lastLong = gaps.last.map { Span(start: Date(timeIntervalSince1970: $0.start), end: Date(timeIntervalSince1970: $0.end)) }
 
         // Current line and how long.
-        let current = snap.allSpheres.filter { $0.status == .active }.prefix(SphereStore.maxActive).first { $0.id == snap.current }
+        let current = snap.allSpheres.filter { $0.status == .active }.first { $0.id == snap.current }
         let streak = snap.streaks.last.flatMap { s -> Int? in s.end.unix >= n - 300 ? Int(s.end.timeIntervalSince(s.start) / 60) : nil } ?? 0
 
         let (currentBlock, remaining, missed) = assessPlan(snap, names: names, now: now)

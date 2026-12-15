@@ -7,6 +7,7 @@ extension TodayReader {
         let waking: (horizon: Double, periods: [DayPeriod])?
         let now: Date
         let allSpheres: [Sphere]
+        let hierarchy: SphereHierarchy
         let color: [String: String]
         let planTo: Date
         let plan: [TimelineBlock]
@@ -17,6 +18,9 @@ extension TodayReader {
         let stats: DayStats
         let current: String?
         let perSphere: [String: SphereDayStats]
+        let direct: [String: SphereDayStats]
+        let directStreaks: [Streak]
+        let projectRuns: [RunRow]
 
         var day: String { period.day }
         var currentFocus: TimelineBlock? {
@@ -109,7 +113,26 @@ extension TodayReader {
                           colorToken: r.sphereId.flatMap { color[$0] }, title: r.label == "away" ? nil : r.label, isAway: r.label == "away", activityKind:r.activityKind,
                           source: confirmedClaims.contains(r.derivationId) ? "claim" : p, isFocus: false)
         }
-        let streaks = streaks(effective)
+        // Project only the statistics. Corrections, claims, session identity and the timeline
+        // continue to use the original line, even when browsing a day before grouping.
+        let hierarchy = SphereHierarchy(allSpheres)
+        var projectRuns = effective
+        var projectPlan = plan
+        if !hierarchy.parents.isEmpty {
+            var previous: String?
+            for i in projectRuns.indices {
+                guard let id = projectRuns[i].sphereId, isWork(id) else { continue }
+                let root = hierarchy.rootID(id)
+                projectRuns[i].sphereId = root
+                if previous == root { projectRuns[i].isSwitch = false }
+                previous = root
+            }
+            for i in projectPlan.indices {
+                if let id = plan[i].sphereId { projectPlan[i].sphereId = hierarchy.rootID(id) }
+            }
+        }
+        let streaks = Self.streaks(projectRuns)
+        let directStreaks = hierarchy.parents.isEmpty ? streaks : Self.streaks(effective)
         let chores = Chores.ids(allSpheres)
         /// A project line: work, and not the chores line.
         func isProject(_ sid: String?) -> Bool { isWork(sid) && !chores.contains(sid!) }
@@ -119,30 +142,36 @@ extension TodayReader {
         let present = effective.filter { $0.label != "away" }
         let stats = DayStats(atComputerSeconds: present.reduce(0) { $0 + $1.end - $1.start },
                              longestRunSeconds: streaks.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                             switches: projectSwitches(effective, isProject: isProject))
+                             switches: projectSwitches(projectRuns, isProject: isProject))
 
-        // Switch-aways: a switch run whose previous non-away run was on sphere X.
-        var aways: [String: Int] = [:]
-        var prev: String?
-        for r in effective where isWork(r.sphereId) {
-            if r.isSwitch, let p = prev, p != r.sphereId { aways[p, default: 0] += 1 }
-            prev = r.sphereId
-        }
         // "现在": the project line of the last 5 min; the chores line only when no project was on in that time.
         let lastFive = work.filter { nowU - $0.end < 300 }
         let current: String? = lastFive.last(where: { isProject($0.sphereId) })?.sphereId ?? lastFive.last?.sphereId
 
-        var perSphere: [String: SphereDayStats] = [:]
-        for sid in Set(plan.filter { !$0.suggested }.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {
-            perSphere[sid] = SphereDayStats(
-                plannedSeconds: plan.filter { !$0.suggested && $0.sphereId == sid }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
-                actualSeconds: effective.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end - $1.start },
-                longestRunSeconds: streaks.filter { $0.sphereId == sid }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
-                switchAways: aways[sid] ?? 0)
+        func metrics(_ effective: [RunRow], _ plan: [TimelineBlock], _ streaks: [Streak]) -> [String: SphereDayStats] {
+            // Switch-aways: a switch run whose previous non-away run was on sphere X.
+            var aways: [String: Int] = [:]
+            var prev: String?
+            for r in effective where isWork(r.sphereId) {
+                if r.isSwitch, let p = prev, p != r.sphereId { aways[p, default: 0] += 1 }
+                prev = r.sphereId
+            }
+            var perSphere: [String: SphereDayStats] = [:]
+            for sid in Set(plan.filter { !$0.suggested }.compactMap(\.sphereId) + effective.compactMap(\.sphereId)) {
+                perSphere[sid] = SphereDayStats(
+                    plannedSeconds: plan.filter { !$0.suggested && $0.sphereId == sid }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) },
+                    actualSeconds: effective.filter { $0.sphereId == sid }.reduce(0) { $0 + $1.end - $1.start },
+                    longestRunSeconds: streaks.filter { $0.sphereId == sid }.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0,
+                    switchAways: aways[sid] ?? 0)
+            }
+            return perSphere
         }
+        let perSphere = metrics(projectRuns, projectPlan, streaks)
+        let direct = hierarchy.parents.isEmpty ? perSphere : metrics(effective, plan, directStreaks)
 
-        return Timeline(period: p, waking: waking, now: now, allSpheres: allSpheres, color: color, planTo: planTo,
+        return Timeline(period: p, waking: waking, now: now, allSpheres: allSpheres, hierarchy: hierarchy, color: color, planTo: planTo,
                         plan: plan, actual: actual, runs: effective, confirmedClaims: confirmedClaims,
-                        streaks: streaks, stats: stats, current: current, perSphere: perSphere)
+                        streaks: streaks, stats: stats, current: current, perSphere: perSphere,
+                        direct: direct, directStreaks: directStreaks, projectRuns: projectRuns)
     }
 }

@@ -25,7 +25,7 @@ public struct ActivityOverview: Sendable {
   public private(set) var unlinked: TimeInterval = 0
   public private(set) var spans = [Span]()
 
-  public init(actual: [TimelineBlock], cardIDs: Set<String>, streaks: [Streak] = []) {
+  public init(actual: [TimelineBlock], cardIDs: Set<String>, streaks: [Streak] = [], parents: [String: String] = [:]) {
     for b in actual where b.lane == .actual && b.end > b.start {
       let duration = b.end.timeIntervalSince(b.start)
       let kind: ActivityKind =
@@ -71,7 +71,7 @@ public struct ActivityOverview: Sendable {
       switch span.tone {
       case .line(let id):
         while i < streaks.count && streaks[i].end <= span.start { i += 1 }
-        if i < streaks.count, streaks[i].sphereId == id,
+        if i < streaks.count, streaks[i].sphereId == (parents[id] ?? id),
           streaks[i].start <= span.start, streaks[i].end >= span.end {
           spans[j].opacity = Self.runOpacity(streaks[i].end.timeIntervalSince(streaks[i].start))
         } else {

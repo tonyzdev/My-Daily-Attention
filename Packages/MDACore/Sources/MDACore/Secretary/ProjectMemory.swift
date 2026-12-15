@@ -28,6 +28,9 @@ public enum ProjectMemory {
         public var at: Date
         public var retired: Bool
         public var origin: String?
+        /// Set only on child rows in the parent’s local history view.
+        public var childID: String?
+        public var childName: String?
         public var proposal: Kind? {
             switch kind {
             case .proposedProgress: .progress
@@ -55,16 +58,23 @@ public enum ProjectMemory {
             """, arguments: [now.unix,note])
     }
 
-    public static func history(_ db: Database, sphere: String, limit: Int = 100) throws -> [Note] {
+    public static func history(_ db: Database, sphere: String, includeChildren: Bool = false, limit: Int = 100) throws -> [Note] {
         try Row.fetchAll(db, sql: """
-            SELECT id,kind,body,at,origin,retired_at FROM project_history WHERE sphere_id=?
+            WITH scope AS (
+                SELECT id, NULL AS child_id, NULL AS child_name FROM spheres WHERE id=?
+                UNION ALL SELECT id,id,name FROM spheres WHERE ? AND parent_id=?
+            )
+            SELECT h.id,h.kind,h.body,h.at,h.origin,h.retired_at,s.child_id,s.child_name
+              FROM project_history h JOIN scope s ON s.id=h.sphere_id
             UNION ALL
-            SELECT id,'step',text,done_at,NULL,NULL FROM next_steps WHERE sphere_id=? AND done_at IS NOT NULL
+            SELECT t.id,'step',t.text,t.done_at,NULL,NULL,s.child_id,s.child_name
+              FROM next_steps t JOIN scope s ON s.id=t.sphere_id WHERE t.done_at IS NOT NULL
             ORDER BY at DESC LIMIT ?
-            """, arguments: [sphere,sphere,limit]).compactMap { r in
+            """, arguments: [sphere,includeChildren,sphere,limit]).compactMap { r in
             guard let kind = Kind(rawValue: r["kind"]) else { return nil }
             return Note(id: r["id"], kind: kind, text: r["body"], at: Date(timeIntervalSince1970: r["at"]),
-                        retired: (r["retired_at"] as Double?) != nil, origin: r["origin"])
+                        retired: (r["retired_at"] as Double?) != nil, origin: r["origin"],
+                        childID: r["child_id"], childName: r["child_name"])
         }
     }
 
@@ -77,8 +87,10 @@ public enum ProjectMemory {
                  WHERE kind IN ('progress','decision','blocker') AND retired_at IS NULL
                 UNION ALL SELECT sphere_id,'step',text,done_at FROM next_steps WHERE done_at IS NOT NULL
             ), ranked AS (
-                SELECT name,kind,body,at,row_number() OVER(PARTITION BY sphere_id,kind ORDER BY at DESC) AS n
-                FROM facts JOIN spheres ON spheres.id=facts.sphere_id WHERE status='active'
+                SELECT CASE WHEN p.id IS NULL THEN s.name ELSE p.name || ' › ' || s.name END AS name,
+                       kind,body,at,row_number() OVER(PARTITION BY sphere_id,kind ORDER BY at DESC) AS n
+                FROM facts JOIN spheres s ON s.id=facts.sphere_id
+                LEFT JOIN spheres p ON p.id=s.parent_id WHERE s.status='active'
             )
             SELECT * FROM ranked WHERE n <= 2 ORDER BY n,kind='blocker' DESC,kind='decision' DESC,at DESC LIMIT 20
             """)

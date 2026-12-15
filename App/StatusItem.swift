@@ -19,8 +19,15 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         item.button?.target = self
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        #if HIERARCHY_PREVIEW
+        item.length = NSStatusItem.variableLength
+        item.button?.title = HierarchyPreview.name
+        item.button?.toolTip = HierarchyPreview.name
+        item.button?.setAccessibilityLabel(HierarchyPreview.name)
+        #else
         observeStatus()
         if !model.isDemo { navigation.updates.start() }
+        #endif
     }
 
     private func observeStatus() {
@@ -39,15 +46,17 @@ final class StatusItemController: NSObject, NSWindowDelegate {
 
     @objc private func clicked() {
         guard let button = item.button else { return }
+        #if !HIERARCHY_PREVIEW
         let event = NSApp.currentEvent
-        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
-            let menu = quickMenu()
-            button.highlight(true)
-            defer { button.highlight(false) }
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 3 : -3), in: button)
-        } else {
+        guard event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true else {
             open()
+            return
         }
+        #endif
+        let menu = quickMenu()
+        button.highlight(true)
+        defer { button.highlight(false) }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 3 : -3), in: button)
     }
 
     func quickMenu() -> NSMenu {
@@ -55,6 +64,9 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         func add(_ title: String, _ action: Selector, _ key: String = "") {
             menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
         }
+        #if HIERARCHY_PREVIEW
+        add("退出 " + HierarchyPreview.name, #selector(quit), "q")
+        #else
         add("打开运行概览", #selector(open))
         menu.addItem(.separator())
         add(model.recordingPaused ? "恢复记录与截图" : "暂停记录与截图", #selector(toggleRecording))
@@ -62,6 +74,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         menu.addItem(.separator())
         add("设置…", #selector(settings), ",")
         add("退出 My Daily Attention", #selector(quit), "q")
+        #endif
         return menu
     }
 
@@ -75,6 +88,9 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     var windowNumber: Int? { window?.windowNumber }
 
     func show(_ page: DashboardPage) {
+        #if HIERARCHY_PREVIEW
+        return
+        #else
         navigation.reset(page)
         if window == nil {
             let initial = NSSize(width: 440, height: 530)
@@ -99,6 +115,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         NSApp.activate()
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)
+        #endif
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
