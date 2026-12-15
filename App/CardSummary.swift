@@ -188,6 +188,11 @@ extension ProjectCardProgress {
     let names = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.name) })
     result += ProjectProgress.cardRecords(day: day, names: names, isToday: isToday)
     guard isToday else { return result }
+    for todo in day.todos {
+      guard let f=todo.followUp,let line=todo.sphereId,f.state != .released else {continue}
+      let text=f.summary
+      result.append(.init(line:line,id:"watch:"+f.step,source:"跟进",phase:f.requiresAttention ? .decision:.waiting,actor:.unknown,next:f.requiresAttention ? .user:.unknown,time:f.updated,detail:text,destination:.followUp(f.step)))
+    }
     if model.skydive.enabled {
       result += model.skydive.tasks.compactMap {
         ProjectProgress.delegation($0, now: day.now, dayStart: day.dayStart)
@@ -213,6 +218,12 @@ extension ProjectCardProgress {
     let child = card.children.first { $0.id == item.line }
     let prefix = child.map { $0.name + " · " } ?? ""
     switch item.destination {
+    case .followUp(let id):
+      if let todo=day.todos.first(where:{$0.id==id}),let f=todo.followUp {
+        let text=prefix+f.summary
+        return .custom(AnyView(FollowUpButton(model:model,todo:todo,label:text,inline:true)))
+      }
+      return nil
     case .dailyActivity(let summary):
       return .custom(AnyView(ChoreActivityLine(summary: summary, prefix: prefix)))
     case .nextStep(let id): return .next(id, prefix + item.detail)
@@ -229,6 +240,7 @@ extension ProjectCardProgress {
     }
     let facts = candidates.filter {
       if case .dailyActivity = $0.destination { return false }
+      if case .followUp = $0.destination { return false }
       return $0.line == item.line && ($0.expires ?? .distantFuture) > day.now
     }
     return .custom(

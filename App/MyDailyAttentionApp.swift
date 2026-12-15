@@ -634,6 +634,15 @@ final class AppModel {
             loadSettings(session.settings)
             #if HIERARCHY_PREVIEW
             try skydive.seedPreview(self)
+            let time=now()
+            try await session.db.writer.write { db in
+                let sample=try FollowUp.create(db,line:"demo-0",title:"复查样本外结果",condition:"等第 42 轮实验产出结果",now:time.addingTimeInterval(-1800))
+                let binding=try FollowUp.bind(db,step:sample.step,expected:sample.version,source:.experiment,target:"run-42",condition:sample.condition,review:nil,notify:false,now:time.addingTimeInterval(-1799))
+                try FollowUp.reconcile(db,now:time.addingTimeInterval(-180),receipts:[.init(run:binding.run,batch:"run-42",sequence:1,status:.ready)])
+                let manual=try FollowUp.create(db,line:"demo-2",title:"确定下一步开发计划",condition:"等你验收互动效果",now:time.addingTimeInterval(-60))
+                try FollowUp.bind(db,step:manual.step,expected:manual.version,source:.manual,target:nil,condition:manual.condition,review:time.addingTimeInterval(-2),notify:false,now:time.addingTimeInterval(-59))
+                try FollowUp.reconcile(db,now:time)
+            }
             projects.runningDemo = true
             projects.bindings = ["/Sample": "demo-1"]
             projects.events = [AgentActivity(client: "Codex", session: "example", folder: "/Sample", phase: .decision,
@@ -700,6 +709,11 @@ final class AppModel {
         guard let core else { return }
         let t = now()
         do {
+            if !isDemo {
+                do {
+                    try await core.db.refreshFollowUps(now:t,tasks:skydive.enabled && !recordingPaused ? skydive.tasks : nil)
+                } catch { inboxError = "跟进复核失败，将稍后重试" }
+            }
             var s = try await core.db.todaySnapshot(now: t)
             if lastError != nil { lastError = nil }
             if isDemo, showBand { s.band = DemoSeed.band() }

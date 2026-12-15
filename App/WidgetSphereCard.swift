@@ -40,6 +40,7 @@ struct SphereCardView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var editingBrief = false
+    @State private var newFollow = false
     @FocusState private var nameFocused: Bool
     /// A step of this card whose undo is on offer right now.
     var undoneStep: DoneStep? {
@@ -135,6 +136,7 @@ struct SphereCardView: View {
         }, isEnabled: !renaming)
         .allowsWindowActivationEvents()
         .help("最长连续 \(Fmt.minutes(card.longestRunSeconds)) · " + (isToday ? "单击高亮时间轴，再点恢复全览，右键查看项目记忆与 Agent" : "单击高亮时间轴，再点恢复全览"))
+        .popover(isPresented: $newFollow) { NewFollowUp(model:model,card:card) }
         .popover(isPresented: $editingBrief) { BriefEditor(model: model, card: card) }
         .contextMenu { cardActions }
         .alert("归入项目？", isPresented: Binding(get: { droppedChild != nil }, set: { if !$0 { droppedChild = nil } }),
@@ -218,6 +220,7 @@ struct SphereCardView: View {
     }
 
     @ViewBuilder private var cardActions: some View {
+        if isToday && !masked && card.status == "active" { Button("新建跟进…"){newFollow=true} }
         if isToday && model.skydive.enabled {
             Button("查看关联委托…") { model.skydive.filter = card.id; model.skydive.showing = true }
         }

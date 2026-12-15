@@ -64,6 +64,7 @@ private struct ProjectDetail: View {
     @State private var recalls: [ProjectRecall] = []
     @Binding var note: ProjectDraft
     @State private var editing = false
+    @State private var followNote: ProjectMemory.Note?
     @State private var foldersOpen = false
     @State private var showAll = false
     @State private var showHistory = false
@@ -146,6 +147,7 @@ private struct ProjectDetail: View {
             .onChange(of: typing) { _, active in if active { proxy.scrollTo("compose", anchor: .center) } }
             .onChange(of: card.id) { _, _ in proxy.scrollTo("heading", anchor: .top) }
         }
+        .popover(item:$followNote) { entry in NewFollowUp(model:model,card:card,note:entry) }
         .task(id: desk.reload) { await load() }
         .onChange(of: model.snapshot?.briefs[card.id]) { desk.reload += 1 }
         .onChange(of: card.children.map { [$0.id, $0.name] }) { desk.reload += 1 }
@@ -265,6 +267,7 @@ private struct ProjectDetail: View {
                         }.disabled(!note.draft.isEmpty)
                         Button("忽略") { retire(entry.id) }
                     } else if !entry.retired, entry.editable {
+                        Button("跟进"){followNote=entry}.controlSize(.small).disabled(model.blurWidgetContent)
                         Button(entry.kind == .blocker ? "已解除" : "不再采用") { retire(entry.id) }.controlSize(.small)
                     }
                 }.font(.caption)

@@ -48,10 +48,20 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// them itself (DueRemindersCard) until the user says 知道了.
     /// Each refresh asks ReminderPolicy what may go out now (conditions met; not in a focus block; at the computer)
     /// and sends it at once. Nothing is scheduled ahead: whether a reminder may go out depends on the user's state.
+    private var lastCleanup = Date.distantPast
     func sync(_ store: InboxStore, now: Date) async -> [String] {
         let due = await Task.detached(priority: .utility) {
             (try? store.dueReminders(now: now)) ?? []
         }.value
+        let since=lastCleanup
+        if let cancelled=await Task.detached(priority:.utility,operation:{try? store.cancelledReminderIDs(since:since)}).value {
+            let ids=cancelled.filter{$0.hasPrefix("follow-")}
+            if !ids.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers:ids)
+                center.removeDeliveredNotifications(withIdentifiers:ids)
+            }
+            lastCleanup=now
+        }
         guard !due.isEmpty else { return [] }
         // The widget can open System Settings without the dashboard ever becoming key.
         await refreshAuthorization()
@@ -63,23 +73,26 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         #endif
         guard authorized == true else { return due.map(\.id) }
-        for r in due { await add(r) }
-        await Task.detached(priority: .utility) {
-            try? store.markNotified(due.map(\.id), at: now)
-        }.value
-        return []
+        var fallback=[String]()
+        for r in due {
+            guard (try? store.reserveDelivery(r.id,at:now)) == true else {continue}
+            if !(await add(r)) {
+                try? store.releaseDelivery(r.id,at:now)
+                fallback.append(r.id)
+            }
+        }
+        return fallback
     }
 
-    private func add(_ r: InboxStore.Due) async {
-        let after: TimeInterval = 1, missed = r.missed
+    private func add(_ r: InboxStore.Due) async -> Bool {
+        let missed = r.missed
         let c = UNMutableNotificationContent()
         c.title = missed ? "错过的提醒" : "提醒"
         c.body = r.text
         c.sound = .default
-        let req = UNNotificationRequest(identifier: r.id, content: c,
-                                        trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, after), repeats: false))
-        do { try await center.add(req) } catch { SelfTest.log("notify add error \(error)") }
-        SelfTest.log("notify scheduled id=\(r.id) in=\(Int(after))s")
+        let req = UNNotificationRequest(identifier:r.id,content:c,trigger:nil)
+        do { try await center.add(req); return true }
+        catch { SelfTest.log("notify add error \(error)");return false }
     }
 
     // Show banners even while the app is frontmost.

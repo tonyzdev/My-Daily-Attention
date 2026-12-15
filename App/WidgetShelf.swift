@@ -113,7 +113,10 @@ struct ShelfRows: View {
                         .widgetHelp([t.sphereName ?? "未归线", t.timingDetail, t.reason.map { "安排理由：\($0)" }, t.hintByUser ? (t.originalRequest ?? t.whenHint).map { "你说：\($0)" } : nil]
                             .compactMap { $0 }.joined(separator: "\n"))
                     Spacer()
-                    RetimeButton(todo: t) { model.retimeTodo(t.id, when: $0) }
+                    FollowUpButton(model:model,todo:t)
+                    if t.followUp == nil || t.followUp?.state == .released {
+                        RetimeButton(todo: t) { model.retimeTodo(t.id, when: $0) }
+                    }
                     Button("不做") { model.dropTodo(t.id, text: t.text) }.buttonStyle(MiniButton(color: Theme.faint))
                 }
             }
