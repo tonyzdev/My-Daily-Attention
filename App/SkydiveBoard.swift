@@ -12,7 +12,8 @@ final class SkydiveBoard {
   private(set) var enabled = false
   private(set) var useAI = false
   var showing = false
-  var filter: String?
+  var filter: String? { didSet { focusedTask = nil } }
+  var focusedTask: String?
   private weak var owner: AppModel?
   private var loop: Task<Void, Never>?
   private var matching: Task<Void, Never>?

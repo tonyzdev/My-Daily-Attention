@@ -33,6 +33,11 @@ struct DashboardSettings: View {
                 }
             case .ai:
                 ConnectionSettings(model:model)
+                Section("项目现状") {
+                    Toggle("用 AI 提炼卡片上的现状", isOn: Binding(get:{ model.digests.enabled },set:{ model.digests.enable($0) })).disabled(model.isDemo)
+                    Text("仅在内容变化时发送项目名、已确认进展、待办和活动摘要到所选模型。已允许 AI 归线的 Skydive 委托仅使用标题。不会发送本地 Agent 对话或录音。关闭后仍显示本机记录。").font(.caption).foregroundStyle(.secondary)
+                    if let issue=model.digests.problem { Text(issue).foregroundStyle(Theme.warning) }
+                }
                 if model.customDefault == nil { Section("内置模型") { aiSettings } }
                 Section("任务") {
                     if let issue = model.aiIssue { Note(text: issue, color: Theme.error) }

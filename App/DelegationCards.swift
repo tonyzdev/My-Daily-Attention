@@ -43,7 +43,10 @@ struct DelegationList: View {
     let members = board.filter.map { id in
       snap.hierarchy.memberIDs(snap.hierarchy.parents[id] == nil ? .group(id) : .direct(id))
     }
-    let tasks = board.tasks.filter { item in members.map { ids in item.line.map(ids.contains) ?? false } ?? true }
+    let tasks = board.tasks.filter { item in
+      if let focus = board.focusedTask, focus != "sky:" + item.id { return false }
+      return members.map { ids in item.line.map(ids.contains) ?? false } ?? true
+    }
     let open = tasks.filter { !$0.phase.ended && $0.temporary == nil }
     let done = tasks.filter { $0.phase.ended && $0.temporary == nil }
     let groups = Dictionary(grouping: tasks.filter { $0.temporary != nil }, by: { $0.temporary! })

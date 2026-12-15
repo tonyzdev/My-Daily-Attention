@@ -306,7 +306,7 @@ extension DemoFragmentedDay {
   public static func delegationSample(now: Date) -> SkydiveFrame {
     let entries: [(String, String?, Delegation.Phase)] = [
       ("核对接口变更", "demo-1", .success),
-      ("评估宠物技术路线", "demo-3", .active),
+      ("测试互动效果", "demo-3", .active),
       ("配置模型工具", nil, .queued)
     ]
     let tasks = entries.enumerated().map { i, entry in
@@ -323,6 +323,7 @@ extension DemoFragmentedDay {
     try store.writer.write { db in
       try SegmentDraft(start: time.addingTimeInterval(-14400),end: time,
         bundleID: "demo",appName:"示例",windowTitle:nil,url:nil,tabTitle:nil,event:"start",idleSeconds:nil,extra:[:]).insert(db)
+      try ProjectMemory.add(db, sphere: "demo-0", kind: .progress, text: "上次核对了样本外收益", now: time.addingTimeInterval(-86400))
       try SkydiveStore.ingest(db,sample)
       for item in sample.tasks {
         if let line=item.line {try SkydiveStore.assign(db,id:item.id,line:line)}

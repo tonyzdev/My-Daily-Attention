@@ -3,11 +3,11 @@ import Foundation
 import MDACore
 
 enum HierarchyPreview {
-    static let name = "MDA · 整合预览 01"
+    static let name = "MDA · 现状预览 02"
     static let arguments = ["--demo", "--demo-hierarchy", "--demo-now", "16:08"]
 
     static func prepare() {
-        precondition(Bundle.main.bundleIdentifier == "dev.tonglin.MyDailyAttention.UnifiedPreview01")
+        precondition(Bundle.main.bundleIdentifier == "dev.tonglin.MyDailyAttention.ProjectStatusPreview02")
         // The database is in memory. Route auxiliary files (e.g. pasted images) away from daily data.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("MDAHierarchy-\(UUID())")
         guard setenv("MDA_SUPPORT_DIR", root.path, 1) == 0 else { fatalError("无法隔离预览目录") }

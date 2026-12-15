@@ -587,6 +587,14 @@ public enum Schema {
                 CREATE INDEX spheres_parent ON spheres(parent_id) WHERE parent_id IS NOT NULL;
                 """)
         }
+        m.registerMigration("v24_project_matter_links") { db in
+            try db.execute(sql: """
+                CREATE TABLE project_matter_links(
+                    line TEXT NOT NULL REFERENCES spheres(id), evidence TEXT NOT NULL,
+                    matter TEXT NOT NULL, PRIMARY KEY(line,evidence)
+                );
+                """)
+        }
         return m
     }
 }

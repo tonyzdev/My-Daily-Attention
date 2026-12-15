@@ -156,6 +156,7 @@ final class AppModel {
 
     let usage = UsageReview()
     let projects = ProjectDesk()
+    let digests = CardDigests()
     let skydive = SkydiveBoard()
     var snapshot: TodaySnapshot?
     private static let orderKey = "widget.workLineOrder.v1"
@@ -625,6 +626,10 @@ final class AppModel {
             loadSettings(session.settings)
             #if HIERARCHY_PREVIEW
             try skydive.seedPreview(self)
+            projects.runningDemo = true
+            projects.bindings = ["/Sample": "demo-1"]
+            projects.events = [AgentActivity(client: "Codex", session: "example", folder: "/Sample", phase: .decision,
+                                             time: now(), detail: "是否保留旧版接口？")]
             #endif
             #if !HIERARCHY_PREVIEW
             if isDemo {

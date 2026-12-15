@@ -252,6 +252,8 @@ public struct TodaySnapshot: Sendable, Equatable {
     /// M6 blue band: 72 values (15-min slots 06:00–24:00), 0…1. nil until 14 days of data.
     public var band: [Double]?
     /// Includes lines without a visible card.
+    public var matterLinks: [String:[String:String]] = [:]
+    public var projectMemory: [ProjectProgress] = []
     public var hierarchy = SphereHierarchy([])
     public var directStats: [String: SphereDayStats] = [:]
     /// Totals by root. Never add these to directStats.
@@ -691,6 +693,10 @@ public enum TodayReader {
             recent: items.recent,
             hasDaydreamReport: try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM daydream_reports)") ?? false,
             focus: cards.focus, band: nil)
+        if given == nil {
+            snap.matterLinks = try ProjectMatter.links(db)
+            snap.projectMemory = try ProjectProgress.memory(db,at:now,dayStart:t.period.start)
+        }
         snap.hierarchy = t.hierarchy
         snap.directStats = t.direct
         snap.perSphere = t.perSphere

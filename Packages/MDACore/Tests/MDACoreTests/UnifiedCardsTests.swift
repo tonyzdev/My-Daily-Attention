@@ -11,13 +11,17 @@ import Testing
     child.parentID = parent.id
     let tree = SphereHierarchy([parent, child])
     let direct = ProjectProgress(
-      line: "p", priority: .next, time: Date(), text: "next", destination: .nextStep("a"))
+      line: "p", id: "ref-next", source: "test", phase: .next, actor: .unknown, time: Date(),
+      detail: "next", destination: .nextStep("a"))
     let run = ProjectProgress(
-      line: "c", priority: .running, time: Date(), text: "running", destination: .delegation)
+      line: "c", id: "ref-running", source: "test", phase: .running, actor: .unknown, time: Date(),
+      detail: "running", destination: .delegation)
     let decision = ProjectProgress(
-      line: "c", priority: .decision, time: .distantPast, text: "approve", destination: .project)
+      line: "c", id: "ref-approve", source: "test", phase: .decision, actor: .unknown,
+      time: .distantPast, detail: "approve", destination: .project)
     let blank = ProjectProgress(
-      line: "p", priority: .decision, time: Date(), text: "  ", destination: .project)
+      line: "p", id: "ref-  ", source: "test", phase: .decision, actor: .unknown, time: Date(),
+      detail: "  ", destination: .project)
     let items = [blank, run, direct, decision]
     #expect(ProjectProgress.select(items, card: "p", expanded: false, hierarchy: tree) == decision)
     #expect(ProjectProgress.select(items, card: "p", expanded: true, hierarchy: tree) == direct)

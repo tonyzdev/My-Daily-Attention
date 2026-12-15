@@ -1,128 +1,234 @@
 import MDACore
 import SwiftUI
 
+@MainActor @Observable
+final class CardDigests {
+  private(set) var enabled = UserDefaults.standard.bool(forKey: "card.digest.enabled")
+  private(set) var problem: String?
+  private(set) var cache = [String: ProjectDigest.Output]()
+  @ObservationIgnored private var attempts = [String: Date]()
+  func enable(_ value: Bool) {
+    enabled = value
+    UserDefaults.standard.set(value, forKey: "card.digest.enabled")
+    if !value {
+      cache.removeAll()
+      problem = nil
+    }
+  }
+  func refine(_ request: ProjectDigest.Request, model: AppModel) async {
+    let key = request.revision
+    guard enabled, !model.isDemo, cache[key] == nil, let core = model.core else { return }
+    do {
+      try await Task.sleep(for: .seconds(3))
+      guard enabled, !model.aiPaused, !model.recordingPaused, !Task.isCancelled else { return }
+      let now = Date()
+      attempts = attempts.filter { now.timeIntervalSince($0.value) < 3600 }
+      guard attempts[key] == nil, attempts.count < 12 else { return }
+      attempts[key] = now
+      let output = try await core.runner.run(ProjectDigest(), request.input, timeout: 30).output
+      try Task.checkCancellation()
+      guard enabled, !model.aiPaused, !model.recordingPaused else { return }
+      if cache.count >= 96 { cache.removeAll() }
+      cache[key] = output
+      problem = nil
+    } catch {
+      if !Task.isCancelled { problem = "现状提炼暂不可用，已显示原始依据。" }
+    }
+  }
+}
+
 @MainActor
 extension ProjectCardProgress {
-  /// Called once per list update. Individual cards do not inspect backend state.
   static func candidates(model: AppModel, day: TodaySnapshot, isToday: Bool) -> [ProjectProgress] {
-    var result = [ProjectProgress]()
+    var result = isToday ? day.projectMemory : []
     let roots = isToday ? day.active : day.active + day.dayLines
-    for card in roots.flatMap({ [$0] + $0.children }) {
-      if let done = card.doneSteps.last {
+    let cards = roots.flatMap { [$0] + $0.children }
+    for card in cards {
+      if let done = card.doneSteps.max(by: { $0.at < $1.at }) {
         result.append(
           .init(
-            line: card.id, priority: .recent, time: done.at,
-            text: "已完成 · " + done.text, destination: .doneStep(done.id)))
+            line: card.id, id: "step:" + done.id, source: "待办", phase: .completed, actor: .unknown,
+            time: done.at, detail: done.text, destination: .doneStep(done.id)))
       }
       guard isToday else { continue }
       if let brief = day.briefs[card.id], !brief.waiting.isEmpty {
         result.append(
           .init(
-            line: card.id, priority: .waiting, time: .distantPast,
-            text: brief.waiting, destination: .brief))
+            line: card.id, id: "brief:" + card.id, source: "项目等待项", phase: .waiting,
+            actor: .unknown, time: .distantPast, detail: brief.waiting, destination: .brief))
       }
       if let step = card.nextStep, let id = card.nextStepID {
         result.append(
           .init(
-            line: card.id, priority: .next, time: .distantPast,
-            text: step, destination: .nextStep(id)))
+            line: card.id, id: "step:" + id, source: "待办", phase: .next, actor: .unknown,
+            time: .distantPast, detail: step, destination: .nextStep(id)))
       }
     }
-    // Use a recorded activity description only when it carries information
-    // beyond the title. This fallback never implies the task is complete.
     var seen = Set<String>()
-    let names = Dictionary(
-      uniqueKeysWithValues: roots.flatMap { [$0] + $0.children }.map { ($0.id, $0.name) })
+    let names = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.name) })
     for block in day.actual.reversed()
     where block.source == "ai_quick" || block.source == "daydream" {
       guard let id = block.sphereId, let name = names[id], let text = block.title,
         !text.isEmpty, text != name, !block.isAway, block.activityKind == .project,
-        !seen.contains(id)
+        seen.insert(id).inserted
       else { continue }
-      seen.insert(id)
       result.append(
         .init(
-          line: id, priority: .activity, time: block.end, text: "最近 · " + text,
-          destination: .project))
+          line: id, id: "activity:" + block.id, source: "活动归纳", phase: .observed, actor: .unknown,
+          time: block.end, detail: text, destination: .project))
     }
     guard isToday else { return result }
     if model.skydive.enabled {
-      for task in model.skydive.tasks {
-        guard let line = task.line, !task.title.isEmpty else { continue }
-        let state = task.status(at: day.now)
-        let priority: ProjectProgress.Priority
-        switch state {
-        case .active: priority = .running
-        case .queued: priority = .next
-        case .paused: priority = .recent
-        case .success: priority = .recent
-        case .unknown, .ended: continue
-        }
-        let at = Date(timeIntervalSince1970: task.changed)
-        guard priority != .recent || at >= day.dayStart else { continue }
-        let label = state == .active ? "Skydive 执行中" : state.label
-        result.append(
-          .init(
-            line: line, priority: priority, time: at, text: label + " · " + task.title,
-            destination: .delegation))
+      result += model.skydive.tasks.compactMap {
+        ProjectProgress.delegation($0, now: day.now, dayStart: day.dayStart)
       }
     }
     for event in model.projects.events {
-      guard let line = model.projects.bindings[event.folder] else { continue }
-      let phase = event.phase(at: day.now)
-      let priority: ProjectProgress.Priority
-      switch phase {
-      case .decision, .blocked: priority = .decision
-      case .running: priority = .running
-      case .completed: priority = .recent
-      default: continue
-      }
-      guard event.time >= day.dayStart || priority == .decision else { continue }
-      let title = event.title.isEmpty ? event.detail : event.title
-      guard !title.isEmpty else { continue }
-      result.append(
-        .init(
-          line: line, priority: priority, time: event.time,
-          text: event.client + " · " + phase.label + " · " + title, destination: .project))
+      guard let line = model.projects.bindings[event.folder],
+        let fact = ProjectProgress.agent(event, line: line, now: day.now, dayStart: day.dayStart)
+      else { continue }
+      result.append(fact)
     }
     return result
   }
 
   static func summary(
-    _ card: SphereCard, model: AppModel, day: TodaySnapshot,
-    candidates: [ProjectProgress], expanded: Bool, isToday: Bool
+    _ card: SphereCard, model: AppModel, day: TodaySnapshot, candidates: [ProjectProgress],
+    expanded: Bool, isToday: Bool
   ) -> Self? {
     guard
       let item = ProjectProgress.select(
-        candidates, card: card.id, expanded: expanded, hierarchy: day.hierarchy)
+        candidates, card: card.id, expanded: expanded, hierarchy: day.hierarchy, now: day.now)
     else { return nil }
     let child = card.children.first { $0.id == item.line }
     let prefix = child.map { $0.name + " · " } ?? ""
-    let owner = child ?? card
     switch item.destination {
-    case .nextStep(let id): return .next(id, prefix + item.text)
-    case .doneStep(let id):
-      if let done = owner.doneSteps.first(where: { $0.id == id }), child == nil {
-        return .done(done)
-      }
-    case .brief where child == nil: return .waiting(item.text)
+    case .nextStep(let id): return .next(id, prefix + item.detail)
+    case .brief where child == nil: return .waiting(item.detail)
+    case .doneStep(let id) where child == nil:
+      if let step = card.doneSteps.first(where: { $0.id == id }) { return .done(step) }
     default: break
     }
-    let title = prefix + (item.destination == .brief ? "等待 · " : "") + item.text
     if !isToday {
-      return .custom(AnyView(Text(title).font(Theme.font(.caption)).foregroundStyle(Theme.dim)))
+      return .custom(
+        AnyView(
+          Text(item.rendered(subject: nil, child: child?.name)).font(Theme.font(.caption))
+            .foregroundStyle(Theme.dim)))
     }
-    let view = Button {
-      if item.destination == .delegation {
-        model.skydive.filter = item.line
-        model.skydive.showing = true
-      } else {
-        model.projects.show(model, sphere: item.line)
-      }
+    let facts = candidates.filter {
+      $0.line == item.line && ($0.expires ?? .distantFuture) > day.now
+    }
+    return .custom(
+      AnyView(
+        StatusLine(
+          model: model, selected: item, child: child?.name, name: child?.name ?? card.name,
+          facts: facts, links: day.matterLinks[item.line] ?? [:]
+        ).id(item.id)))
+  }
+}
+
+private struct StatusLine: View {
+  let model: AppModel
+  let selected: ProjectProgress
+  let child: String?
+  let name: String
+  let facts: [ProjectProgress]
+  let links: [String: String]
+  @Environment(\.blurWidgetContent) private var masked
+  @State private var show = false
+  @State private var issue: String?
+  private func permitted(_ fact: ProjectProgress) -> Bool {
+    if fact.id.hasPrefix("agent:") { return false }
+    if fact.destination == .delegation { return model.skydive.useAI }
+    return true
+  }
+  private var request: ProjectDigest.Request? {
+    guard model.digests.enabled, !model.isDemo, !model.aiPaused, !model.recordingPaused, !masked,
+      permitted(selected), selected.detail.count > 16 || facts.filter(permitted).count > 1
+    else { return nil }
+    return ProjectDigest.Request(project: name, selected: selected, others: facts.filter(permitted))
+  }
+  var body: some View {
+    let batch = request
+    let output = batch.flatMap { model.digests.cache[$0.revision] }
+    let related = facts.filter { fact in
+      fact.id != selected.id && links[selected.id] != nil && links[fact.id] == links[selected.id]
+    }
+    let previous = related.filter { $0.phase == .completed }.max { $0.time < $1.time }
+    let title = selected.rendered(subject: output?.subject, child: child, preceding: previous)
+    Button {
+      show = true
     } label: {
       Text(title).font(Theme.font(.caption)).lineLimit(1).truncationMode(.tail)
-        .foregroundStyle(item.priority == .decision ? Theme.warning : Theme.dim)
-    }.buttonStyle(.plain).widgetHelp(title)
-    return .custom(AnyView(view))
+        .foregroundStyle(selected.needsUser ? Theme.warning : Theme.dim)
+    }.buttonStyle(.plain).widgetHelp(title).disabled(masked)
+      .accessibilityHidden(masked)
+      .task(id: batch?.revision) {
+        if let batch { await model.digests.refine(batch, model: model) }
+      }
+      .onChange(of: masked) { _, value in if value { show = false } }
+      .popover(isPresented: $show) {
+        if !masked {
+          VStack(alignment: .leading, spacing: 10) {
+            Text(name).font(.headline)
+            Text(selected.text).fixedSize(horizontal: false, vertical: true)
+            Text(
+              selected.source
+                + (selected.time == .distantPast ? "" : " · " + BeijingTime.iso(selected.time))
+            ).font(.caption).foregroundStyle(.secondary)
+            if let issue { Text(issue).foregroundStyle(Theme.warning) }
+            if facts.count > 1 {
+              Divider()
+              Text(related.isEmpty ? "同一项目的其他记录" : "同一事项另有 " + String(related.count) + " 条记录").font(
+                .caption
+              ).foregroundStyle(.secondary)
+              ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                  ForEach(related + facts.filter { $0.id != selected.id && !related.contains($0) })
+                  { fact in
+                    let joined = links[selected.id] != nil && links[selected.id] == links[fact.id]
+                    let suggested =
+                      output?.related.contains(where: { batch?.evidence[$0].id == fact.id }) == true
+                    HStack {
+                      Text(fact.text).lineLimit(2).help(fact.text)
+                      Spacer()
+                      Button(joined ? "拆开" : suggested ? "建议归为一件" : "同一事项") {
+                        link(fact, joined: joined)
+                      }.fixedSize()
+                    }
+                  }
+                }
+              }.frame(height: min(155, CGFloat(facts.count - 1) * 46))
+            }
+            HStack {
+              Button(selected.destination == .delegation ? "查看委托" : "项目记忆与 Agent") {
+                show = false
+                if selected.destination == .delegation {
+                  model.skydive.filter = selected.line
+                  model.skydive.focusedTask = selected.id
+                  model.skydive.showing = true
+                } else {
+                  model.projects.show(model, sphere: selected.line)
+                }
+              }
+              Spacer()
+              Button("关闭") { show = false }
+            }
+          }.padding(14).frame(width: 340).themedPopover()
+        }
+      }
+  }
+  private func link(_ other: ProjectProgress, joined: Bool) {
+    guard let core = model.core else { return }
+    do {
+      try core.db.writer.write { db in
+        if joined {
+          try ProjectMatter.separate(db, other)
+        } else {
+          try ProjectMatter.join(db, selected, other)
+        }
+      }
+      Task { await model.refresh() }
+    } catch { issue = "未保存关联，请重试" }
   }
 }
