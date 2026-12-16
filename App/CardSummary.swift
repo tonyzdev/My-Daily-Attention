@@ -19,7 +19,7 @@ final class CardDigests {
     UserDefaults.standard.set(value, forKey: "conversation.review.deepseek")
     resetContext()
     if !value, let core = model.core {
-      do { try core.db.writer.write { try $0.execute(sql:"DELETE FROM conversation_reviews") } }
+      do { try core.db.writer.write { try $0.execute(sql:"DELETE FROM conversation_reviews; DELETE FROM conversation_cursors") } }
       catch { reviewProblem = "未能清除本机建议" }
     }
     Task { await model.refresh() }

@@ -286,7 +286,8 @@ final class QuotaFake: LLMBackend, @unchecked Sendable {
         let db = try AppDatabase.inMemory()
         let codex = QuotaFake(reset: Date().addingTimeInterval(3600)) { _, _ in "{}" }
         let core = await AppCore(db: db, backend: codex, archiveRoot: nil)
-        let now = Date()
+        // Isolate quota recovery from the independent late-evening auto trigger.
+        let now = try Date("2026-12-16T09:00:00+08:00", strategy: .iso8601)
         let d0 = TodayReader.dayStart(for: now).addingTimeInterval(-86_400)
         try await db.writer.write { db in
             try SegmentDraft(start: d0.addingTimeInterval(36_000), end: d0.addingTimeInterval(39_600), bundleID: "a", appName: "A", windowTitle: "w",

@@ -63,4 +63,51 @@ import Testing
       #expect(try batch.cached(db) == nil)
     }
   }
+  @Test func cursorSurvivesToolFloodAndPartialLine() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let a = AgentActivity(
+      client: "Codex", session: "a", folder: "/p", phase: .ended, time: now, detail: "")
+    let first =
+      #"{"timestamp":"2026-12-16T04:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"等对比结果出来再复查"}}"#
+    let last = first.replacingOccurrences(of: "等对比结果出来再复查", with: "结束后交给我验收")
+    try Data((first + "\n" + String(repeating: "x", count: 7 * 1024 * 1024) + "\n" + last).utf8)
+      .write(to: url)
+    func read(_ c: AgentMonitor.Cursor) throws -> AgentMonitor.Cursor {
+      let h = try FileHandle(forReadingFrom: url)
+      defer { try? h.close() }
+      return try AgentMonitor.advance(
+        h, prior: c, activity: a, from: now.addingTimeInterval(-172800), now: now, includeUser: true
+      )
+    }
+    let c = try read(.init())
+    #expect(c.rows.map(\.text) == ["等对比结果出来再复查"])
+    let out = try FileHandle(forWritingTo: url)
+    try out.seekToEnd()
+    try out.write(contentsOf: Data([10]))
+    try out.close()
+    let updated = try read(JSON.decode(AgentMonitor.Cursor.self, JSON.string(c)))
+    #expect(try read(updated).rows.count == 2)
+    try Data((last + "\n").utf8).write(to: url)
+    #expect(try read(updated).rows.map(\.text) == ["结束后交给我验收"])
+  }
+
+  @Test func retainedUntilLaterEvidence() {
+    let text = "等作者交付后检查实验结果"
+    let prior = ConversationReview.Choice(index: 0, title: "复查实验", condition: "等作者交付", quote: text)
+    let rows = (0...180).map { i in
+      ConversationBatch.Evidence(
+        client: "Codex", thread: "t", text: i == 0 ? text : "复核已经完成",
+        at: now.addingTimeInterval(Double(i)), user: i == 0)
+    }
+    let b = ConversationBatch(line: "s", project: "实验", existing: [], rows: rows, prior: [prior])
+    #expect(b.rows.first?.text == text)
+    #expect(ConversationCheck.Output(keep: []).retain(prior, previous: true, rows: b.rows))
+    #expect(
+      ConversationCheck.Output(keep: [], resolved: [.init(index: 0, later: 1, quote: "错误的引文示例")])
+        .retain(prior, previous: true, rows: b.rows))
+    #expect(
+      !ConversationCheck.Output(keep: [], resolved: [.init(index: 0, later: 1, quote: "复核已经完成")])
+        .retain(prior, previous: true, rows: b.rows))
+  }
 }

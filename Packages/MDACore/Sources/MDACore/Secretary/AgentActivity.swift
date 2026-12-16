@@ -256,6 +256,7 @@ public actor AgentMonitor {
         var activity: AgentActivity?
         var threadID: String?
         var codexFolder: String?
+        var reviewSource: AgentActivity?
     }
     var cache: [URL: Cached] = [:]
     var lastScan = Date.distantPast
@@ -372,7 +373,9 @@ public actor AgentMonitor {
                 }
                 next[file] = Cached(modified: modified, size: size, activity: activity ?? cache[file]?.activity,
                                     threadID: client == "Codex" ? (threadID ?? String(id.suffix(36))) : nil,
-                                    codexFolder: client == "Codex" ? folder : nil)
+                                    codexFolder: client == "Codex" ? folder : nil,
+                                    reviewSource: AgentActivity(client: client, session: id, folder: folder,
+                                                              phase: .stale, time: modified, detail: ""))
             } catch { return }
         }
         if recent {
