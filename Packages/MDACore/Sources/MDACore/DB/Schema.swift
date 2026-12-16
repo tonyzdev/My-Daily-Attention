@@ -649,6 +649,13 @@ public enum Schema {
                 BEGIN DELETE FROM conversation_reviews WHERE line=OLD.sphere_id; END;
                 """)
         }
+        m.registerMigration("v28_conversation_cursors") { db in
+            try db.execute(sql: """
+                CREATE TABLE conversation_cursors(id TEXT PRIMARY KEY, line TEXT NOT NULL REFERENCES spheres(id) ON DELETE CASCADE, payload TEXT NOT NULL, updated REAL NOT NULL);
+                CREATE TRIGGER forget_conversation_cursor AFTER DELETE ON project_folders
+                BEGIN DELETE FROM conversation_cursors WHERE line=OLD.sphere_id; END;
+                """)
+        }
         return m
     }
 }
