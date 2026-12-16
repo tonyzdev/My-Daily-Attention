@@ -102,12 +102,43 @@ import Testing
     }
     let b = ConversationBatch(line: "s", project: "实验", existing: [], rows: rows, prior: [prior])
     #expect(b.rows.first?.text == text)
-    #expect(ConversationCheck.Output(keep: []).retain(prior, previous: true, rows: b.rows))
+    #expect(ConversationCheck.EvidenceCheck(keep: []).retain(prior, previous: true, rows: b.rows))
     #expect(
-      ConversationCheck.Output(keep: [], resolved: [.init(index: 0, later: 1, quote: "错误的引文示例")])
-        .retain(prior, previous: true, rows: b.rows))
+      ConversationCheck.EvidenceCheck(
+        keep: [], resolved: [.init(index: 0, later: 1, quote: "错误的引文示例")]
+      )
+      .retain(prior, previous: true, rows: b.rows))
     #expect(
-      !ConversationCheck.Output(keep: [], resolved: [.init(index: 0, later: 1, quote: "复核已经完成")])
-        .retain(prior, previous: true, rows: b.rows))
+      !ConversationCheck.EvidenceCheck(
+        keep: [], resolved: [.init(index: 0, later: 1, quote: "复核已经完成")]
+      )
+      .retain(prior, previous: true, rows: b.rows))
+  }
+
+  @Test func supersessionRequiresLaterEvidenceAndDoesNotBlockNewRequest() throws {
+    let (store, line) = try ReplanTests().fixture()
+    let original = "请按新流程启动下一轮验证"
+    let prior = ConversationReview.Choice(
+      index: 0, title: "推进验证", condition: "等待启动", quote: original)
+    let rows = [original, "新流程已跑完，结果已提交", original].enumerated().map { i, text in
+      ConversationBatch.Evidence(
+        client: "Codex", thread: i == 1 ? "other" : "main", text: text,
+        at: now.addingTimeInterval(Double(i)), user: i != 1)
+    }
+    let batch = ConversationBatch(line: line.id, project: line.name, existing: [], rows: rows)
+    for index in [0, 1, 4] {
+      let proof = ConversationCheck.Verdict(latest: index, finding: "已推进", state: .superseded)
+        .evidence(for: prior, rows: rows)
+      #expect(proof.hasProof(prior, rows: rows) == (index == 1))
+    }
+    try store.writer.write { db in
+      try db.execute(
+        sql: "INSERT INTO conversation_decisions(id,at) VALUES(?,?)",
+        arguments: [batch.closureKey(rows[0]), now.unix])
+      let repeated = ConversationReview.Choice(
+        index: 2, title: prior.title, condition: prior.condition, quote: original)
+      #expect(try batch.suggestions(db, .init(items: [prior])).isEmpty)
+      #expect(try batch.suggestions(db, .init(items: [repeated])).count == 1)
+    }
   }
 }
