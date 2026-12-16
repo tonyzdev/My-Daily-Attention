@@ -105,6 +105,9 @@ public struct LLMRunner: Sendable {
             case .wait(let b, let until): throw LLMError.waiting(backend: b, until: until)
             case .run(let b, let m): (be, model) = (b, m)
             }
+            if (T.name == ConversationReview.name || T.name == ConversationCheck.name) && !(be is DeepSeekBackend) {
+                throw LLMError.backendUnavailable("会话跟进仅允许内置 DeepSeek")
+            }
             // Jobs turn images / links into local text for a text-only backend; anything left is a bug, not a call.
             if (!images.isEmpty && !be.supportsImages(model: model.model)) || (search && !be.supportsWebSearch) {
                 throw LLMError.backendUnavailable("\(be.name) can't take images or read links (\(T.name))")

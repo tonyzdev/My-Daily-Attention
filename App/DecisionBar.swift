@@ -10,6 +10,10 @@ struct DecisionBar: View {
         snap.plan.filter { $0.end > snap.now && !$0.stepDone }
     }
 
+    private var suggestion: ConversationSuggestion? {
+        guard snap.focus == nil, !model.projects.quiet, !model.aiPaused, !model.recordingPaused, !model.blurWidgetContent else { return nil }
+        return model.digests.suggestions.first { snap.now.timeIntervalSince($0.at) <= 172800 }
+    }
     private var follow: TodoItem? {
         guard snap.focus == nil else {return nil}
         return snap.todos.filter { $0.followUp?.requiresAttention == true }
@@ -29,6 +33,8 @@ struct DecisionBar: View {
                 Text(todo.text + " · " + question).widgetContent().lineLimit(1).widgetHelp(question)
                 Spacer(minLength: 0)
                 RetimeButton(todo: todo) { model.retimeTodo(todo.id, when: $0) }
+            } else if let suggestion {
+                ConversationOffer(model:model, item:suggestion).id(suggestion.id)
             } else if let todo = snap.todos.first(where: { !$0.isDeferred && snap.briefs[$0.sphereId ?? ""]?.waiting.isEmpty != false }) {
                 Text(todo.awaitingReplan ? (model.aiPaused ? "AI 已暂停" : "待 AI 排程") : todo.hintByUser ? "暂未排入" : "待办")
                     .foregroundStyle(Theme.dim).fixedSize()
@@ -208,5 +214,37 @@ struct RelatedNotesButton: View {
                     }
                 }.padding().frame(width: 340).themedPopover()
             }
+    }
+}
+
+
+private struct ConversationOffer: View {
+    let model: AppModel
+    let item: ConversationSuggestion
+    @State private var open = false
+    @State private var error: String?
+    var body: some View {
+        Text("建议跟进").foregroundStyle(Theme.dim).fixedSize()
+        Text(item.title).widgetContent().lineLimit(1)
+        Spacer(minLength: 0)
+        Button("查看") { open = true }.buttonStyle(MiniButton(color: Theme.ink))
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(item.project + " · " + item.client + " · " + item.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(.secondary)
+                    Text(item.title).font(.headline)
+                    Text(item.condition)
+                    Text((item.fromUser ? "你说过" : "助手回复") + "「" + item.evidence + "」").foregroundStyle(.secondary)
+                    if let error { Text(error).foregroundStyle(Theme.error) }
+                    HStack {
+                        Button("忽略") { decide(false) }
+                        Spacer()
+                        Button("加入待办，核对条件") { decide(true) }.buttonStyle(.borderedProminent)
+                    }
+                }.fixedSize(horizontal:false, vertical:true).frame(width:320).padding()
+            }
+    }
+    private func decide(_ add: Bool) {
+        do { try model.digests.decide(item,add:add,model:model); open = false }
+        catch { self.error = "建议已变化，请稍后再看。" }
     }
 }

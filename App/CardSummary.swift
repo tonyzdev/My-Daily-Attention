@@ -8,6 +8,63 @@ final class CardDigests {
   private(set) var context: ProjectContext?
   private(set) var saved = [String: ProjectRecall]()
   @ObservationIgnored private var generation = 0
+  private(set) var reviewEnabled = UserDefaults.standard.bool(forKey: "conversation.review.deepseek")
+  private(set) var suggestions = [ConversationSuggestion]()
+  private(set) var reviewProblem: String?
+  @ObservationIgnored private var reviewTask: Task<Void, Never>?
+  @ObservationIgnored private var reviewTimes = [Date]()
+
+  func allowReview(_ value: Bool, model: AppModel) {
+    reviewEnabled = value
+    UserDefaults.standard.set(value, forKey: "conversation.review.deepseek")
+    resetContext()
+    if !value, let core = model.core {
+      do { try core.db.writer.write { try $0.execute(sql:"DELETE FROM conversation_reviews") } }
+      catch { reviewProblem = "未能清除本机建议" }
+    }
+    Task { await model.refresh() }
+  }
+  func decide(_ item: ConversationSuggestion, add: Bool, model: AppModel) throws {
+    guard let core = model.core, suggestions.contains(item), reviewEnabled, contextual,
+      !model.recordingPaused, !model.blurWidgetContent else { throw FollowUp.Failure.changed }
+    try core.db.writer.write { try item.decide($0, add:add, now:model.now()) }
+    reviewTask?.cancel()
+    suggestions.removeAll { $0.id == item.id }
+    Task { await model.refresh() }
+  }
+  private func review(_ model: AppModel, day: TodaySnapshot, bindings: [String:String]) {
+    guard reviewEnabled, !model.aiPaused, let core = model.core, reviewTask == nil else { return }
+    let ticket = generation
+    reviewTask = Task {
+      defer { if ticket == generation { reviewTask = nil } }
+      @MainActor func allowed() -> Bool {
+        ticket == generation && reviewEnabled && contextual && !Task.isCancelled &&
+          !model.aiPaused && !model.recordingPaused && !model.blurWidgetContent &&
+          model.projects.bindings == bindings
+      }
+      do {
+        let batches = try await core.agents.conversationBatches(db:core.db,bindings:bindings,now:day.now,includeUser:true)
+        var next = [ConversationSuggestion]()
+        var issue: String?
+        for batch in batches {
+          guard allowed() else { return }
+          do {
+            if let cached = try await core.db.writer.read({ try batch.cached($0) }) {
+              next += cached
+              continue
+            }
+            reviewTimes.removeAll { day.now.timeIntervalSince($0) >= 3600 }
+            guard allowed(), reviewTimes.count < 12 else { continue }
+            reviewTimes.append(day.now)
+            next += try await batch.review(using:core.runner,now:day.now)
+          } catch { issue = "会话跟进暂不可用，请检查内置 DeepSeek 连接。" }
+        }
+        guard allowed() else { return }
+        suggestions = next.sorted { $0.at > $1.at }
+        reviewProblem = issue
+      } catch { if allowed() { reviewProblem = "暂时无法读取会话跟进记录" } }
+    }
+  }
   func forget(_ recall: ProjectRecall, model: AppModel) {
     guard let core = model.core else { return }
     do {
@@ -34,6 +91,10 @@ final class CardDigests {
   var contextual: Bool { enabled && includeContext }
   func resetContext() {
     generation += 1
+    reviewTask?.cancel()
+    reviewTask = nil
+    suggestions = []
+    reviewProblem = nil
     saved.removeAll()
     load?.cancel()
     load = nil
@@ -50,6 +111,7 @@ final class CardDigests {
     Task { await model.refresh() }
   }
   func updateContext(_ model: AppModel, day: TodaySnapshot, bindings: [String: String]) {
+    if model.aiPaused { reviewTask?.cancel(); if !suggestions.isEmpty { suggestions = [] } }
     guard contextual, !model.isDemo, !model.recordingPaused,
       !model.blurWidgetContent, let core = model.core
     else {
@@ -93,6 +155,7 @@ final class CardDigests {
       saved = Dictionary(uniqueKeysWithValues: history.map { ($0.id, $0) })
       context = ProjectContext(
         day: day, events: events, bindings: bindings, previous: prior ?? [], memory: memory)
+      review(model,day:day,bindings:bindings)
       if model.skydive.useAI { model.skydive.retry() }
     }
   }

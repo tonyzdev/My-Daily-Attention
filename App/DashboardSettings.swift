@@ -38,6 +38,12 @@ struct DashboardSettings: View {
                     Text("仅在内容变化时发送项目名、已确认进展、待办和活动摘要到所选模型。已允许 AI 归线的 Skydive 委托仅使用标题。默认不发送本地会话，不发送录音。关闭后仍显示本机记录。").font(.caption).foregroundStyle(.secondary)
                     Toggle("结合项目记忆和相关会话",isOn:Binding(get:{model.digests.includeContext},set:{model.digests.allowContext($0,model:model)})).disabled(model.isDemo || !model.digests.enabled)
                     Text("额外向对应任务的模型发送已确认记录、近期活动归纳和已绑定目录下 Codex、Claude 的相关最终回复节选，用于卡片和已开启的 Skydive 归线。仅回看近 48 小时的回复，过滤路径和疑似密钥，内容仍可能涉及隐私。提取的短语和来源指纹保存在本机，可在项目记忆中查看或忘记。").font(.caption).foregroundStyle(.secondary)
+                    Toggle("从 Codex 和 Claude 会话发现待跟进事项", isOn: Binding(
+                        get: { model.digests.reviewEnabled },
+                        set: { model.digests.allowReview($0, model:model) }
+                    )).disabled(model.isDemo || !model.digests.contextual)
+                    Text("仅使用内置 DeepSeek。发送已绑定项目名、已有事项和近 48 小时脱敏的简短本人发言与最终回复。过滤路径、疑似密钥和工具消息，仍可能含私人信息。建议和短引文暂存在本机，关闭此开关可清除建议。").font(.caption).foregroundStyle(.secondary)
+                    if let issue=model.digests.reviewProblem { Text(issue).foregroundStyle(Theme.warning) }
                     if let issue=model.digests.problem { Text(issue).foregroundStyle(Theme.warning) }
                 }
                 if model.customDefault == nil { Section("内置模型") { aiSettings } }
