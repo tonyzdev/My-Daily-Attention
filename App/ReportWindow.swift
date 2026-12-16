@@ -50,6 +50,9 @@ struct ReportView: View {
                 VStack(alignment: .leading, spacing: Space.s6) {
                     header(r)
                     if let snap = model.snapshot { DecisionBar(model: model, snap: snap) }
+                    if let snap=model.snapshot, !model.blurWidgetContent {
+                        CommitmentReviewList(model:model,day:snap)
+                    }
                     if !r.mismatch.isEmpty { findings(r) }
                     if let q = r.question { question(q, stored.answers) }
                     DisclosureGroup("查看对账和最初建议", isExpanded: $details) {
@@ -331,5 +334,48 @@ struct ReportView: View {
             }
             .frame(height: 12)
         }
+    }
+}
+
+
+private struct CommitmentReviewList:View {
+    let model:AppModel
+    let day:TodaySnapshot
+    @State private var items=[FollowUpReview]()
+    @State private var issue:String?
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            if !items.isEmpty {Text("还要继续吗？").font(.headline)}
+            ForEach(items) { item in
+                if let todo=day.todos.first(where:{$0.id==item.id}) {
+                    Text([todo.sphereName,todo.text].compactMap{$0}.joined(separator:" · ")).fontWeight(.medium)
+                    Text(item.reason).foregroundStyle(.secondary)
+                    if let context=item.context {Text(context).font(.caption).foregroundStyle(.secondary)}
+                    HStack {
+                        FollowUpButton(model:model,todo:todo,label:todo.followUp == nil ? "设置跟进":"核对条件")
+                        RetimeButton(todo:todo) { model.retimeTodo(todo.id,when:$0) }
+                        Button("明天再看"){deferReview(item,days:1)}
+                        Button("一周后再看"){deferReview(item,days:7)}
+                        Button("完成"){model.completeStep(todo.id,text:todo.text)}
+                    }.controlSize(.small)
+                    Divider()
+                }
+            }
+            if let issue { Text(issue).foregroundStyle(Theme.error) }
+        }.task(id:day.todos) {
+            guard let core=model.core else{return}
+            let snapshot=day
+            do {
+                let result=try await core.db.writer.read{ try FollowUpReview.items($0,day:snapshot,now:snapshot.now) }
+                if !Task.isCancelled { items=result }
+            } catch {issue="暂时无法读取跟进事项"}
+        }
+    }
+    func deferReview(_ item:FollowUpReview,days:Int) {
+        guard let core=model.core else{return}
+        do {
+            try core.db.writer.write{try item.revisit($0,now:model.now(),days:days)}
+            items.removeAll{$0.id==item.id}
+        } catch {issue="未能更新复核时间"}
     }
 }

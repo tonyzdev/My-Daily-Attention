@@ -48,6 +48,7 @@ private struct FollowUpPanel: View {
   @State private var error: String?
   @State private var slot: FollowUpSlot?
   @State private var copied = false
+  @State private var context: String?
 
   init(model: AppModel, todo: TodoItem) {
     self.model = model
@@ -101,6 +102,8 @@ private struct FollowUpPanel: View {
         else { return }
         let id = todo.id
         let now = model.now()
+        let allowed=model.digests.reviewEnabled && model.digests.contextual && !model.recordingPaused
+        context=try? await core.db.writer.read{try watch.context($0,now:now,allowSession:allowed)}
         let candidate = try? await core.db.writer.read {
           try FollowUpSlot.preview($0, for: id, now: now)
         }
@@ -149,6 +152,9 @@ private struct FollowUpPanel: View {
   }
   @ViewBuilder private func status(_ f: FollowUp) -> some View {
     Text(f.summary).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+    if let context {
+      Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+    }
     if let target = f.target {
       Text(
         f.source.label + " · "

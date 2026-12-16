@@ -42,7 +42,7 @@ struct DashboardSettings: View {
                         get: { model.digests.reviewEnabled },
                         set: { model.digests.allowReview($0, model:model) }
                     )).disabled(model.isDemo || !model.digests.contextual)
-                    Text("仅使用内置 DeepSeek。发送已绑定项目名、已有事项和近 48 小时脱敏的简短本人发言与最终回复。过滤路径、疑似密钥和工具消息，仍可能含私人信息。脱敏片段在本机滚动保留 48 小时，关闭此开关可清除片段和建议。").font(.caption).foregroundStyle(.secondary)
+                    Text("仅使用内置 DeepSeek。发送已绑定项目名、已有事项、人工确认的等待条件和近 48 小时脱敏的简短本人发言与最终回复。新回复可提示进展、阻塞或待验收，验收由你确认。过滤路径、疑似密钥和工具消息，仍可能含私人信息。脱敏片段在本机滚动保留 48 小时，关闭此开关可清除片段和建议。").font(.caption).foregroundStyle(.secondary)
                     if let issue=model.digests.reviewProblem { Text(issue).foregroundStyle(Theme.warning) }
                     if let issue=model.digests.problem { Text(issue).foregroundStyle(Theme.warning) }
                 }

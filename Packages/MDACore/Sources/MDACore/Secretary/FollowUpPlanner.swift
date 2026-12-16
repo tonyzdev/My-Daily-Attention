@@ -19,7 +19,9 @@ public struct FollowUpSlot: Equatable, Sendable {
     let state = try SecretaryState.compute(db, now: now)
     guard state.currentBlock?.isFocus != true else { return nil }
     let current = try FollowUp.load(db, target)
-    guard let current, current.skipUntil.map({ $0 <= now }) ?? true else { return nil }
+    guard let current, current.state != .proposed, current.proposedChange == nil,
+      current.skipUntil.map({ $0 <= now }) ?? true
+    else { return nil }
     let alternate = current.state != .ready && current.state != .released
     let blocked = try DecisionHabits.cooldowns(db, now: now)
     let plans = try TodayReader.planRows(db, from: now.unix, to: state.planningEnd)
@@ -96,15 +98,29 @@ public struct FollowUpSlot: Equatable, Sendable {
       let row = try Row.fetchOne(
         db,
         sql: """
-          SELECT n.text,n.sphere_id,n.hint_at FROM next_steps n LEFT JOIN spheres s ON s.id=n.sphere_id
+          SELECT n.text,n.sphere_id,n.hint_at,n.estimate_min,
+          (SELECT min(due_at) FROM reminders r WHERE r.entry_id=n.source_entry_id AND r.kind='deadline' AND cancelled_at IS NULL) deadline
+          FROM next_steps n LEFT JOIN spheres s ON s.id=n.sphere_id
           WHERE n.id=? AND n.done_at IS NULL AND n.dropped_at IS NULL AND (n.sphere_id IS NULL OR s.status='active')
             AND NOT EXISTS (SELECT 1 FROM project_briefs b WHERE b.sphere_id=n.sphere_id AND b.waiting<>'')
           """, arguments: [step]), (row["text"] as String) == text,
       (row["sphere_id"] as String?) == line,
-      (row["hint_at"] as Double?) == hint
+      (row["hint_at"] as Double?) == hint,
+      (row["deadline"] as Double?) == deadline,
+      end.timeIntervalSince(start) == Double(max(15, row["estimate_min"] as Int? ?? 25)) * 60
     else { throw FollowUp.Failure.changed }
+    let state = try SecretaryState.compute(db, now: now)
+    guard state.currentBlock?.isFocus != true,
+      state.freeGaps.contains(where: { $0.start <= start && $0.end >= end }),
+      try !TodayReader.planRows(db, from: now.unix, to: state.planningEnd).contains(where: { r in
+        (r["next_step_id"] as String?) == step
+          || ((r["start_at"] as Double) < end.unix && (r["end_at"] as Double) > start.unix)
+      })
+    else { throw FollowUp.Failure.busy }
     let watch = try FollowUp.load(db, step)
-    guard watch?.version == version else { throw FollowUp.Failure.changed }
+    guard watch?.version == version,
+      try watch?.state == .ready || !DecisionHabits.cooldowns(db, now: now).contains(step)
+    else { throw FollowUp.Failure.changed }
     let released = watch?.state == .ready ? try watch?.act(db, .release, now: now) : nil
     guard
       try Replan.suggest(

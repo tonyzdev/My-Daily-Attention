@@ -51,6 +51,11 @@ public struct FollowUp: Codable, Sendable, Equatable, Identifiable {
   public private(set) var sequence = 0
   public private(set) var acknowledged = false
   private var reminder: String?
+  public private(set) var checkedThrough: Date?
+  public private(set) var signalSummary: String?
+  private var signalHash: String?
+  private var signalKind: String?
+  public private(set) var signalAt: Date?
   public private(set) var originNote: String?
   public private(set) var proposedChange: String?
   static func proposeChange(_ db: Database, id: String, text: String, now: Date) throws -> Bool {
@@ -79,7 +84,7 @@ public struct FollowUp: Codable, Sendable, Equatable, Identifiable {
     if acknowledged, let review { return "推迟到 " + BeijingTime.iso(review) + " 再看" }
     switch state {
     case .proposed: return "等你确认跟进条件"
-    case .waiting, .review: return condition
+    case .waiting, .review: return signalSummary ?? condition
     case .failed, .finished, .offline, .ready, .released: return evidence ?? state.label
     }
   }
@@ -245,6 +250,7 @@ public struct FollowUp: Codable, Sendable, Equatable, Identifiable {
       condition: text, notify: notify,
       state: proposal ? .proposed : .waiting, review: review, updated: now)
     f.originNote = prior?.originNote
+    f.checkedThrough = now
     try db.execute(
       sql: """
         INSERT INTO todo_intents(step,revision,raw,said,state,explanation,review) VALUES (?,?,?,?,'follow',?,?)
@@ -456,5 +462,100 @@ extension AppDatabase {
     try await writer.write {
       try FollowUp.reconcile($0, now: now, receipts: receipts, tasks: tasks)
     }
+  }
+}
+
+extension FollowUp {
+  func applySignal(
+    _ db: Database, check: ConversationBatch.Check, output: FollowUpSignal.Signal, now: Date
+  ) throws {
+    guard var f = try Self.load(db, step), f.version == version, check.watch == f,
+      source == .manual,
+      let last = check.rows.last, last.at <= now,
+      let line = try Self.openStep(db, step)["sphere_id"] as String?, line == check.line
+    else { return }
+    try FollowUpSignal().validate(
+      .init(events: output.kind == .none ? [] : [output]), for: check.input)
+    f.checkedThrough = last.at
+    guard output.kind != .none else {
+      try f.save(db)
+      return
+    }
+    let row = check.rows[output.index]
+    guard row.at > (checkedThrough ?? updated), !row.user else {
+      try f.save(db)
+      return
+    }
+    if output.kind == .progress && state == .finished {
+      try f.save(db)
+      return
+    }
+    let prefix: String
+    switch output.kind {
+    case .delivered: prefix = "待验收"
+    case .blocked: prefix = "受阻"
+    case .progress: prefix = "进行中"
+    case .none: return
+    }
+    let same = f.signalKind == output.kind.rawValue
+    f.signalKind = output.kind.rawValue
+    f.signalSummary = prefix + " · " + output.summary
+    f.signalHash = ProjectRecall.hash(row.thread + row.text)
+    f.signalAt = row.at
+    f.version = IDs.new()
+    if output.kind == .progress || same {
+      if output.kind == .progress && signalKind == FollowUpSignal.Kind.blocked.rawValue
+        && state == .review
+      {
+        try f.clearNotification(db, now: now)
+        f.state = .waiting
+        f.evidence = nil
+      } else if state == .finished {
+        f.evidence = f.signalSummary
+      }
+      try f.save(db)
+      return
+    }
+    let snoozed = acknowledged && (review ?? .distantPast) > now
+    try f.transition(
+      db, output.kind == .delivered ? .finished : .review, why: f.signalSummary!, now: now,
+      alert: !snoozed)
+    if snoozed {
+      f.acknowledged = true
+      f.review = review
+      try f.save(db)
+    }
+  }
+}
+
+extension FollowUp {
+  /// Resolve excerpts on demand so disabling conversation review or rolling
+  /// past its retention window removes the text without losing the decision.
+  public func context(_ db: Database, now: Date, allowSession: Bool) throws -> String? {
+    guard let line = try Self.openStep(db, step)["sphere_id"] as String? else { return nil }
+    var parts = [String]()
+    if let originNote,
+      let note = try String.fetchOne(
+        db,
+        sql: "SELECT body FROM project_history WHERE id=? AND sphere_id=? AND retired_at IS NULL",
+        arguments: [originNote, line])
+    {
+      parts.append("原笔记 · " + String(note.prefix(180)))
+    }
+    if allowSession, let signalAt, let signalHash, now.timeIntervalSince(signalAt) <= 172800 {
+      for data in try String.fetchAll(
+        db, sql: "SELECT payload FROM conversation_cursors WHERE line=?", arguments: [line])
+      {
+        let cursor = try JSON.decode(AgentMonitor.Cursor.self, data)
+        if let row = cursor.rows.first(where: {
+          ProjectRecall.hash($0.thread + $0.text) == signalHash
+            && abs($0.at.timeIntervalSince(signalAt)) < 0.01
+        }) {
+          parts.append(row.client + " · " + BeijingTime.iso(signalAt) + " · " + row.text)
+          break
+        }
+      }
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: "\n")
   }
 }
