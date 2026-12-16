@@ -49,6 +49,13 @@ final class CardDigests {
         for batch in batches {
           guard allowed() else { return }
           do {
+            reviewTimes.removeAll { day.now.timeIntervalSince($0) >= 3600 }
+            let checks = try await core.db.writer.read {try batch.checks($0)}
+            for check in checks {
+              guard allowed(),reviewTimes.count<12 else{break}
+              reviewTimes.append(day.now)
+              try await check.run(using:core.runner,now:day.now)
+            }
             if let cached = try await core.db.writer.read({ try batch.cached($0) }) {
               next += cached
               continue

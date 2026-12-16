@@ -6,6 +6,21 @@ struct DecisionBar: View {
     let model: AppModel
     let snap: TodaySnapshot
     @State private var expanded = false
+    @State private var offer: FollowUpSlot?
+    private struct Refresh:Equatable {
+        let minute:Int
+        let plans:[TimelineBlock]
+        let todos:[TodoItem]
+        let quiet:Bool
+    }
+    private var quiet:Bool {
+        snap.focus != nil || model.projects.quiet || model.recordingPaused || model.blurWidgetContent
+    }
+    private var waiting:TodoItem? {
+        guard !quiet,let offer,offer.start>snap.now,
+          snap.todos.contains(where:{$0.id==offer.step && !$0.isDeferred}) else{return nil}
+        return snap.todos.first{$0.id==offer.waitingStep && $0.followUp?.state == .waiting}
+    }
     private var blocks: [TimelineBlock] {
         snap.plan.filter { $0.end > snap.now && !$0.stepDone }
     }
@@ -26,6 +41,11 @@ struct DecisionBar: View {
                 Text(todo.text).widgetContent().lineLimit(1).widgetHelp(watch.evidence ?? watch.condition)
                 Spacer(minLength:0)
                 FollowUpButton(model:model,todo:todo,label:watch.state == .proposed ? "核对":"处理")
+            } else if let todo=waiting,let offer {
+                Text("空档可做").foregroundStyle(Theme.dim).fixedSize()
+                Text(Fmt.hm(offer.start)+" · "+offer.text).widgetContent().lineLimit(1)
+                Spacer(minLength:0)
+                FollowUpButton(model:model,todo:todo,label:"查看")
             } else if let b = blocks.first {
                 PlanChoice(model: model, block: b, now: snap.now)
             } else if let todo = snap.todos.first(where: { $0.timing == .clarify }), let question = todo.timingDetail {
@@ -46,7 +66,7 @@ struct DecisionBar: View {
                 Text("暂无安排").foregroundStyle(Theme.dim)
                 Spacer()
             }
-            if blocks.count > 1 || (follow != nil && !blocks.isEmpty) {
+            if blocks.count > 1 || ((follow != nil || waiting != nil) && !blocks.isEmpty) {
                 Button("全部 \(blocks.count)") { expanded.toggle(); if expanded { model.countUsage(.expandPlan) } }
                     .buttonStyle(MiniButton(color: Theme.dim))
                     .popover(isPresented: $expanded) {
@@ -58,6 +78,12 @@ struct DecisionBar: View {
         .font(Theme.font(.body)).foregroundStyle(Theme.ink)
         .padding(.horizontal, Space.margin).frame(height: WidgetGrid.band)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .task(id:Refresh(minute:Int(snap.now.timeIntervalSince1970/60),plans:snap.plan,todos:snap.todos,quiet:quiet)) {
+            guard !quiet, let core=model.core, snap.todos.contains(where:{$0.followUp?.state == .waiting}) else {offer=nil;return}
+            let snapshot=snap
+            let fresh=try? await core.db.writer.read { try FollowUpSlot.opportunity($0,day:snapshot,now:snapshot.now) }
+            if !Task.isCancelled {offer=fresh}
+        }
     }
 }
 
