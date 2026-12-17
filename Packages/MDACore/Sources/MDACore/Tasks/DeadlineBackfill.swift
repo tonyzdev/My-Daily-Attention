@@ -42,6 +42,7 @@ public enum DeadlineBackfill {
             guard let item else { return [] }
             var wrote: [String] = []
             let intents = (item.intents ?? []).compactMap(QuickTidy.Intent.init(rawValue:))
+            guard intents.contains(.deadline) || intents.contains(.remind) || intents.contains(.todo) else { return [] }
             if intents.contains(.deadline), let due = QuickTidyJob.parseTime(item.due_at), due > now {
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO reminders (id, entry_id, kind, text, due_at, sphere_id, created_at) VALUES (?, ?, 'deadline', ?, ?, ?, ?)

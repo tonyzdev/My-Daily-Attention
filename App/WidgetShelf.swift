@@ -29,6 +29,7 @@ struct FoldLabel: View {
 /// How a paste's intents read in one word ("待办·提醒").
 enum IntentText {
     static func label(_ raw: [String]) -> String? {
+        if raw == ["question"] { return "历史记录" }
         let xs = raw.compactMap(QuickTidy.Intent.init(rawValue:))
         guard !xs.isEmpty else { return nil }
         // "在做" alongside something else says nothing extra.
@@ -39,7 +40,7 @@ enum IntentText {
         let xs = Set(raw.compactMap(QuickTidy.Intent.init(rawValue:)))
         if xs.contains(.remind) || xs.contains(.deadline) { return Theme.warning }
         if xs.contains(.todo) { return Theme.success }
-        if xs.contains(.question) || xs.contains(.preference) { return Theme.accent }
+        if xs.contains(.inquiry) || xs.contains(.preference) { return Theme.accent }
         return Theme.dim
     }
 }

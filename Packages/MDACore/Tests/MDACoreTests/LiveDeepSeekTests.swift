@@ -55,9 +55,9 @@ import Testing
     @Test(.enabled(if: enabled)) func quickTidy() async throws {
         for a in try Self.archived(QuickTidy.name, limit: 6) {
             let (runner, db) = try Self.runner()
-            // Inputs archived before openSteps / recentTime existed: fill them in empty.
+            // Inputs archived before openSteps / recentSaid existed: fill them in empty.
             var obj = try JSONSerialization.jsonObject(with: Data(a.input.utf8)) as! [String: Any]
-            for k in ["openSteps", "recentTime"] where obj[k] == nil { obj[k] = [Any]() }
+            for k in ["openSteps", "recentSaid"] where obj[k] == nil { obj[k] = [Any]() }
             let input = try JSONDecoder().decode(QuickTidy.Input.self, from: try JSONSerialization.data(withJSONObject: obj))
             let codex = try JSON.decode(QuickTidy.Output.self, a.output)
             let out = try await runner.run(QuickTidy(), input).output

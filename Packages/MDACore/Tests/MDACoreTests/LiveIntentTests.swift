@@ -26,12 +26,11 @@ import Testing
             now: BeijingTime.iso(Date()),
             items: entries.map { .init(entryId: $0.id, kind: "text", text: $0.text, url: nil, imageIndex: nil) },
             spheres: spheres.map { .init(id: $0.id, name: $0.name, status: "active") },
-            profile: [], imagePaths: [],
-            recentTime: ["\(DayKey.string(for: Date()))（今天，到现在）：在电脑前 6.4h；杂务 2.0h · 量化策略研究 0.5h · Kaggle 竞赛 0.6h"])
+            profile: [], imagePaths: [])
         let out = try await runner.run(QuickTidy(), input).output
         let name = Dictionary(uniqueKeysWithValues: spheres.map { ($0.id, $0.name) })
         for (e, i) in zip(entries, out.items) {
-            print("LIVE \(e.text!.prefix(16)) | intents=\(i.intents ?? []) line=\(i.sphere_id.flatMap { name[$0] } ?? "-") proposed=\(i.proposed_sphere_name ?? "-") next=\(i.next_step ?? "-") remind=\(i.remind_at ?? "-") due=\(i.due_at ?? "-") pref=\(i.preference ?? "-") answer=\(i.answer ?? "-")")
+            print("LIVE \(e.text!.prefix(16)) | intents=\(i.intents ?? []) line=\(i.sphere_id.flatMap { name[$0] } ?? "-") proposed=\(i.proposed_sphere_name ?? "-") next=\(i.next_step ?? "-") remind=\(i.remind_at ?? "-") due=\(i.due_at ?? "-") pref=\(i.preference ?? "-")")
         }
         let note = try #require(out.items.first { $0.entry_id == entries[0].id })
         #expect(note.sphere_id == nil && (note.intents ?? []).contains("note"))

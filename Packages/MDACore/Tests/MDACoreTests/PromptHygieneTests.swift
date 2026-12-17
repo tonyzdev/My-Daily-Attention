@@ -22,7 +22,7 @@ import Testing
         let now = "<现在>"
         let tidy = QuickTidy.Input(now: now, items: [.init(entryId: "e1", kind: "text", text: "x", url: nil, imageIndex: nil)],
                                    spheres: [.init(id: "s1", name: "线A", status: "active")], profile: ["p"], imagePaths: [],
-                                   recentTime: ["r"], recentSaid: ["s"])
+                                   recentSaid: ["s"])
         var tidyLocal = tidy; tidyLocal.localInputs = true
         let sub = SubtitleAttribution.Input(batchID: "b", subtitles: "{}", lineCount: 3, spheres: [.init(id: "s1", name: "线A", status: "active")],
                                             previous: nil, hints: [], profile: [])

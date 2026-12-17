@@ -151,7 +151,7 @@ public struct TidiedItem: Sendable, Equatable, Identifiable {
     public var completed: [DoneStep] = []
     /// QuickTidy.Intent raw values (empty for tidies made before intents existed).
     public var intents: [String] = []
-    public var answer: String? = nil
+    public var originalText: String? = nil
     public var remindAt: Date? = nil
     public var dueAt: Date? = nil
     /// Waiting in the inbox (no line, not filed yet).
