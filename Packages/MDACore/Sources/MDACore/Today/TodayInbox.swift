@@ -38,7 +38,7 @@ extension TodayReader {
                               sphereStatus: sid.flatMap { byID[$0]?.status.rawValue }, contentRead: !(r["has_content"] as Bool? ?? false) || !tags.contains("未读到内容"),
                               completed: doneByEntry[eid] ?? [],
                               intents: (try? JSON.decode([String].self, r["intents"] as String? ?? "[]")) ?? [],
-                              answer: r["answer"],
+                              originalText: r["e_text"],
                               remindAt: remindersByEntry[eid]?["remind"], dueAt: remindersByEntry[eid]?["deadline"],
                               inInbox: (r["filed_at"] as Double?) == nil)
         }

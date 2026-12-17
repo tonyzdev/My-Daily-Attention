@@ -177,23 +177,22 @@ public enum DemoFragmentedDay {
             // Pasted material: tidied with intents (one note without a line waits in the inbox), one untidied.
             let tidy = Derivation(kind: "entry_tidy", producer: .aiQuick, promptVersion: "demo")
             try tidy.insert(db)
-            let pasted: [(Double, Entry.Kind, String?, String?, String?, String, String, [String], [String], String?)] = [
-                (10.2, .link, nil, "https://arxiv.org/abs/2612.01234", "s1", "paper", "Test-time training 在 ARC 上的消融", ["论文"], ["note"], nil),
-                (13.4, .text, "编程提示词示例", nil, nil, "other", "编程提示词示例", [], ["note"], nil),
-                (15.1, .text, "放量突破后的样本单独回测", nil, "s6", "idea", "放量突破样本单独回测", ["想法"], ["draft"], nil),
-                (15.5, .text, "今天 Kaggle 花了多少时间", nil, nil, "other", "今天 Kaggle 用时", [], ["question"],
-                 "今天到现在 Kaggle 竞赛记录了 1.2 小时，最长一段 18 分钟。"),
-                (15.6, .text, "17:30 提醒我给房东打电话", nil, nil, "task", "给房东打电话", [], ["todo", "remind"], nil),
-                (19.6, .link, nil, "https://www.xiaohongshu.com/explore/demo", "s8", "reference", "北欧风客厅布光参考", ["参考", "未读到内容"], ["note"], nil),
+            let pasted: [(Double, Entry.Kind, String?, String?, String?, String, String, [String], [String])] = [
+                (10.2, .link, nil, "https://arxiv.org/abs/2612.01234", "s1", "paper", "Test-time training 在 ARC 上的消融", ["论文"], ["note"]),
+                (13.4, .text, "编程提示词示例", nil, nil, "other", "编程提示词示例", [], ["note"]),
+                (15.1, .text, "放量突破后的样本单独回测", nil, "s6", "idea", "放量突破样本单独回测", ["想法"], ["draft"]),
+                (15.5, .text, "不同复习间隔会影响记忆吗？", nil, "s1", "idea", "复习间隔会影响记忆吗？", [], ["inquiry"]),
+                (15.6, .text, "17:30 提醒我给房东打电话", nil, nil, "task", "给房东打电话", [], ["todo", "remind"]),
+                (19.6, .link, nil, "https://www.xiaohongshu.com/explore/demo", "s8", "reference", "北欧风客厅布光参考", ["参考", "未读到内容"], ["note"]),
             ]
-            for (h, kind, text, url, tok, type, title, tags, intents, answer) in pasted where h < nowH {
+            for (h, kind, text, url, tok, type, title, tags, intents) in pasted where h < nowH {
                 let e = Entry(createdAt: Date(timeIntervalSince1970: t(h)), kind: kind, text: text, url: url, source: "demo")
                 try e.insert(db)
                 try db.execute(sql: """
-                    INSERT INTO entry_tidies (id, derivation_id, entry_id, sphere_id, material_type, title, summary, tags, intents, answer)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
-                    """, arguments: [IDs.new(), tidy.id, e.id, tok.flatMap { ids[$0] }, type, title, title, try JSON.string(tags), try JSON.string(intents), answer])
-                if tok != nil || intents == ["question"] {
+                    INSERT INTO entry_tidies (id, derivation_id, entry_id, sphere_id, material_type, title, summary, tags, intents)
+                    VALUES (?,?,?,?,?,?,?,?,?)
+                    """, arguments: [IDs.new(), tidy.id, e.id, tok.flatMap { ids[$0] }, type, title, title, try JSON.string(tags), try JSON.string(intents)])
+                if tok != nil {
                     try db.execute(sql: "INSERT INTO entry_filings (entry_id, filed_at) VALUES (?, ?)", arguments: [e.id, t(h)])
                 }
                 if intents.contains("remind") {

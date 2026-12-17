@@ -241,7 +241,7 @@ struct ShelfBar: View {
     }
 }
 
-/// Show only whole entries inline. All recent entries remain available in the popover.
+/// Only new captures get a brief receipt. Opening or browsing a day never replays it.
 struct CaptureArea: View {
     let model: AppModel
     let snap: TodaySnapshot
@@ -249,6 +249,8 @@ struct CaptureArea: View {
     var day: TodaySnapshot
     var isToday = true
     @State private var showRecent = false
+    @State private var receiptID: String?
+    @Environment(\.blurWidgetContent) private var masked
     @State private var draft = ""
     @FocusState private var boxFocused: Bool
     @State private var boxHover = false
@@ -283,8 +285,8 @@ struct CaptureArea: View {
             Text(Fmt.hm(r.at)).font(Theme.num(.caption)).foregroundStyle(Theme.dim).fixedSize()
             VStack(alignment: .leading, spacing: Space.s1) {
                 summary(r).widgetContent()
-                if let answer = r.answer {
-                    Text(answer).widgetContent().foregroundStyle(Theme.accent)
+                if detailed, let original = r.originalText, original != r.title {
+                    Text(original).widgetContent().foregroundStyle(Theme.dim)
                 }
             }
             .lineLimit(detailed ? nil : 1)
@@ -303,17 +305,8 @@ struct CaptureArea: View {
         .foregroundStyle(Theme.ink.opacity(0.85))
     }
 
-    private func recentRows(_ count: Int) -> some View {
-        VStack(alignment: .leading, spacing: Space.s1) {
-            ForEach(day.recent.prefix(count).reversed()) { item in
-                row(item, detailed: false)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
     private var history: some View {
-        Button { showRecent.toggle() } label: {
+        Button { receiptID = nil; showRecent.toggle() } label: {
             Image(systemName: "clock.arrow.circlepath")
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
@@ -345,24 +338,17 @@ struct CaptureArea: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, -Space.margin)
-            if !day.recent.isEmpty {
-                ViewThatFits(in: .vertical) {
-                    recentRows(day.recent.count)
-                    if day.recent.count > 2 { recentRows(2) }
-                    if day.recent.count > 1 { recentRows(1) }
-                    Color.clear.frame(height: 0)
-                }
-            } else if !isToday {
-                Text("这天没有粘贴的内容").font(Theme.font(.caption)).foregroundStyle(Theme.dim)
+            if isToday, !masked, !showRecent, let receiptID, let item = day.recent.first(where: { $0.id == receiptID }) {
+                row(item, detailed: false)
             }
             if let e = model.inboxError { Text(e).font(Theme.font(.caption)).foregroundStyle(Theme.error).lineLimit(2) }
             let dropping = model.dropTargeted
             let active = boxFocused || !draft.isEmpty
             HStack(spacing: Space.s1) {
-                if !day.recent.isEmpty { history }
+                if !day.recent.isEmpty { history.disabled(masked) }
                 HStack(spacing: Space.s1) {
                     Image(systemName: "square.and.pencil").font(.caption).foregroundStyle(Theme.dim)
-                    TextField(isToday ? "输入或粘贴…" : "粘贴到今天…", text: $draft, axis: .vertical)
+                    TextField(isToday ? "随手记或粘贴…" : "粘贴到今天…", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...4)
                         .font(Theme.font(.body)).foregroundStyle(Theme.ink)
                         .focused($boxFocused)
@@ -389,6 +375,18 @@ struct CaptureArea: View {
                         .help("停止粘贴 20 秒后开始整理")
                 }
             }
+        }
+        .onChange(of: snap.recent.first?.id) { _, id in
+            guard isToday, !masked, !showRecent, let item = snap.recent.first,
+                  (0...180).contains(snap.now.timeIntervalSince(item.at)) else { receiptID = nil; return }
+            receiptID = id
+        }
+        .onChange(of: isToday) { _, _ in receiptID = nil; showRecent = false }
+        .onChange(of: masked) { _, _ in receiptID = nil; showRecent = false }
+        .task(id: receiptID) {
+            guard let id = receiptID else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if receiptID == id { receiptID = nil }
         }
     }
 
